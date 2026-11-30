@@ -50,7 +50,7 @@ export const LOCALES = ["ja", "zh", "ko", "es", "ru"];
 
 /** Paths that are not one-to-one translations of an English page. */
 const EXEMPT_PATTERNS: RegExp[] = [
-  /^pricing\.mdx$/, // pricing is translated by hand, allowed to differ
+  /(^|\/)pricing\.mdx$/, // pricing pages are translated by hand, allowed to differ
   /(^|\/)api-reference\//, // generated from the OpenAPI spec
   /^snippets\//, // snippets are imported, not standalone pages
   /^comfy-router-[^/]+\.mdx$/, // legacy orphans with no English source
