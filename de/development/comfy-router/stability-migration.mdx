@@ -1,0 +1,273 @@
+---
+title: "Von der Stability API zu Comfy Router migrieren"
+sidebarTitle: "Von der Stability API migrieren"
+description: "Stellen Sie Stability-API-Aufrufe auf Comfy um: Basis-URL auf stability.comfy.org ändern oder Stability-Modelle nativ per Modell-ID auf Comfy Router aufrufen."
+translationSourceHash: 9303aa63
+translationFrom: development/comfy-router/stability-migration.mdx
+translationBlockHashes:
+  "_intro": 3932068a
+  "Choose your path": 47c4a8c6
+  "Compatibility service": 2872842c
+  "Endpoint mapping": 3cd57c30
+  "Native Comfy Router": 2538b4d7
+  "Pricing": aa411b56
+  "Next": a94dfc18
+---
+Stability API-Integrationen lassen sich auf zwei Wegen zu Comfy verschieben. Beide führen dieselben Stability-Modelle aus und berechnen dieselben Comfy-Credits. Sie unterscheiden sich darin, wie viel Ihres Codes geändert werden muss.
+
+## Ihren Weg wählen
+
+| | Kompatibilitätsdienst | Nativer Comfy Router |
+| --- | --- | --- |
+| Basis-URL | `https://stability.comfy.org` | `https://api.comfy.org` |
+| Pfade | Die eigenen von Stability (`/v1/generation/...`, `/v2beta/...`) | `POST /v2/models/stability/<slug>` |
+| Request-Body | Stabilitys Multipart-Formular oder JSON, unverändert | JSON, mit Bildern als von Comfy signierte Asset-URLs |
+| Antwort | Stabilitys Formen: rohe Bild-Bytes, Stability-JSON mit base64 oder ein GLB-Body für 3D | JSON mit einer von Comfy signierten URL: `image` für Bildmodelle, `model` (ein GLB) für 3D-Modelle |
+| Fehler | Stabilitys Fehler-Envelope | [Router-Fehler](/de/development/comfy-router/errors) |
+| Codeänderungen | Nur Basis-URL und API-Schlüssel | Handhabung von Anfrage und Antwort |
+| Geeignet für | Bestehende Stability-Integrationen und die Stability-Nodes von ComfyUI | Neue Integrationen |
+
+**Verwenden Sie den Kompatibilitätsdienst**, wenn Sie funktionierenden Stability-API-Code haben und ihn ohne weitere Änderungen auf Comfy betreiben möchten.
+
+**Verwenden Sie den nativen Comfy Router** für neue Integrationen. Er ist dieselbe API wie bei jedem anderen Modell auf Router, mit den Comfy SDKs, [Zustellung über die Warteschlange](/de/development/comfy-router/queue), idempotenten Wiederholungen und einem einheitlichen Fehlerformat.
+
+Beide Wege benötigen einen Comfy API-Schlüssel. Erstellen Sie einen in [Ihrem Comfy Workspace](https://platform.comfy.org/profile/api-keys?onboarding=router) und exportieren Sie ihn:
+
+```bash
+export COMFY_API_KEY="comfyui-..."
+```
+
+Behalten Sie API-Schlüssel auf Ihrem Server oder in Ihrer lokalen Umgebung, nicht in Browser-JavaScript.
+
+## Kompatibilitätsdienst
+
+Der Kompatibilitätsdienst unter `https://stability.comfy.org` akzeptiert die Pfade und Request-Bodies von Stability, führt jeden Aufruf über Comfy Router aus und antwortet in den Response- und Fehlerformaten von Stability. Für die Migration ändern Sie zwei Dinge:
+
+1. Die Basis-URL: von `https://api.stability.ai` auf `https://stability.comfy.org`.
+2. Der Schlüssel im `Authorization: Bearer`-Header: von Ihrem Stability-Schlüssel auf Ihren Comfy-API-Schlüssel.
+
+Alles andere bleibt gleich: Pfade, Formularfelder, der `Accept`-Header und die Art, wie Sie die Response lesen.
+
+### Vorher und nachher
+
+<CodeGroup>
+```bash cURL (before)
+curl -f -sS https://api.stability.ai/v2beta/stable-image/generate/core \
+  -H "Authorization: Bearer $STABILITY_API_KEY" \
+  -H "Accept: image/*" \
+  -F prompt="a lighthouse on a cliff at sunset, oil painting" \
+  -F output_format=png \
+  -o lighthouse.png
+```
+
+```bash cURL (after)
+curl -f -sS https://stability.comfy.org/v2beta/stable-image/generate/core \
+  -H "Authorization: Bearer $COMFY_API_KEY" \
+  -H "Accept: image/*" \
+  -F prompt="a lighthouse on a cliff at sunset, oil painting" \
+  -F output_format=png \
+  -o lighthouse.png
+```
+</CodeGroup>
+
+<CodeGroup>
+```python Python (before)
+import os
+import requests
+
+BASE_URL = "https://api.stability.ai"
+API_KEY = os.environ["STABILITY_API_KEY"]
+
+response = requests.post(
+    f"{BASE_URL}/v2beta/stable-image/generate/core",
+    headers={"Authorization": f"Bearer {API_KEY}", "Accept": "image/*"},
+    files={"none": ""},
+    data={"prompt": "a lighthouse on a cliff at sunset, oil painting", "output_format": "png"},
+)
+response.raise_for_status()
+with open("lighthouse.png", "wb") as f:
+    f.write(response.content)
+```
+
+```python Python (after)
+import os
+import requests
+
+BASE_URL = "https://stability.comfy.org"
+API_KEY = os.environ["COMFY_API_KEY"]
+
+response = requests.post(
+    f"{BASE_URL}/v2beta/stable-image/generate/core",
+    headers={"Authorization": f"Bearer {API_KEY}", "Accept": "image/*"},
+    files={"none": ""},
+    data={"prompt": "a lighthouse on a cliff at sunset, oil painting", "output_format": "png"},
+)
+response.raise_for_status()
+with open("lighthouse.png", "wb") as f:
+    f.write(response.content)
+```
+</CodeGroup>
+
+Bildeingaben werden so gesendet, wie Stability sie erwartet: als Multipart-Dateiteile. Der Kompatibilitätsdienst lädt jede davon vor dem Aufruf in den Comfy-Speicher hoch.
+
+### Authentifizierung
+
+Senden Sie Ihren Comfy-API-Schlüssel als `Authorization: Bearer <key>` in demselben Header, den Stability verwendet. Eine Anfrage ohne Bearer-Token oder mit einem Schlüssel, den Comfy ablehnt, antwortet mit `401` und setzt `name` auf `unauthorized`.
+
+`GET /v1/engines/list`, `GET /v1/user/account` und `GET /v1/user/balance` antworten, damit Stability-SDKs, die sie beim Start aufrufen, weiter funktionieren. Sie geben festes JSON im Stability-Format zurück: Das Guthaben ist immer `0` und entspricht nicht Ihrem Comfy-Credit-Guthaben. Die Generierung hängt nicht davon ab. Wenn Ihre Credits aufgebraucht sind, antwortet eine Generierung mit `402`. Prüfen Sie Guthaben und Nutzung in [Ihrem Comfy Workspace](https://platform.comfy.org).
+
+### Antwortformate
+
+Die Responses folgen den Regeln von Stability für jede API-Version:
+
+- **`/v2beta/...`** gibt die rohen Bildbytes zurück, wenn `Accept` `image/*` ist oder nicht gesetzt wird, und `{"image": "<base64>", "finish_reason": "...", "seed": N}`, wenn `Accept` `application/json` ist.
+- **`/v1/generation/...`** gibt standardmäßig `{"artifacts": [{"base64": "...", "seed": N, "finishReason": "..."}]}` zurück, mit einem Artefakt pro Bild, und rohe Bytes, wenn `Accept` `image/png` ist.
+- **`/v2beta/3d/...`** gibt das 3D-Modell als binären glTF-Body (`.glb`) zurück.
+
+Ein `Accept`-Wert, den der Pfad nicht beantworten kann, wird mit `406` abgelehnt.
+
+### Asynchrone Endpunkte
+
+Zwei Pfade laufen asynchron, wie bei Stability: `/v2beta/stable-image/edit/replace-background-and-relight` und `/v2beta/stable-image/upscale/creative`. Der Submit-Aufruf antwortet mit `200` und liefert eine `id` für die Generierung. Fragen Sie `GET /v2beta/results/{id}` mit demselben Schlüssel ab, bis das Ergebnis zurückkommt:
+
+| Status | Bedeutung |
+| --- | --- |
+| `202` | Läuft noch. Fragen Sie später erneut ab. |
+| `200` | Fertig. Der Body ist das Bild, in dem Format, das Ihr `Accept`-Header angefordert hat. |
+| `404` | Die id ist unbekannt oder abgelaufen. |
+| Jeder andere Fehler | Die Generierung ist fehlgeschlagen. Der Body ist ein Stability-Fehler. |
+
+```bash
+# 1. Absenden. Die Response ist {"id": "...", "status": "in-progress"}.
+curl -f -sS https://stability.comfy.org/v2beta/stable-image/upscale/creative \
+  -H "Authorization: Bearer $COMFY_API_KEY" \
+  -F image=@source.png \
+  -F prompt="a detailed photo of a cat" \
+  -F output_format=png
+
+# 2. Abfragen, bis der Status 200 ist, dann das Bild speichern.
+GENERATION_ID="<id from step 1>"
+curl -sS https://stability.comfy.org/v2beta/results/$GENERATION_ID \
+  -H "Authorization: Bearer $COMFY_API_KEY" \
+  -H "Accept: image/*" \
+  -o upscaled.png -w "%{http_code}\n"
+```
+
+### Fehler
+
+Fehler nutzen den Envelope von Stability. Ein Pfad `/v1/...` antwortet mit `{"id": "...", "name": "...", "message": "..."}`. Ein Pfad `/v2beta/...` antwortet mit `{"id": "...", "name": "...", "errors": ["..."]}`. Die Meldung enthält das Fehlerdetail von Router. Eine Validierungsfehlermeldung enthält einen Eintrag pro ungültigem Feld, als `field: message`.
+
+Router-Fehler werden so auf Stability-Status und -Namen abgebildet:
+
+| Router-Fehlertyp | Stability-Status | `name` |
+| --- | --- | --- |
+| `invalid_input` | `400` | `bad_request` |
+| Validierungsfehler der Anfrage | `422` | `invalid_request` |
+| `unauthorized` | `401` | `unauthorized` |
+| `insufficient_credits` | `402` | `payment_required` |
+| `forbidden`, oder `not_enabled` mit `403` beantwortet | `403` | `forbidden` |
+| `content_policy_violation` | `403` | `content_moderation` |
+| `model_not_found` | `404` | `not_found` |
+| `rate_limited`, `concurrency_limit_exceeded` | `429` | `rate_limit_exceeded` |
+| `service_unavailable`, `provider_timeout`, `deadline_exceeded`, `queue_timeout`, oder `not_enabled` mit einem anderen Status beantwortet | `503` | `service_unavailable` |
+| Request-Body zu groß | `413` | `payload_too_large` |
+| Alles andere, einschließlich `provider_error` | `500` | `internal_error` |
+
+Eine `429` oder `503` enthält den `Retry-After`-Header von Router, wenn Router einen gesendet hat. Warten Sie so lange, bevor Sie es erneut versuchen.
+
+## Endpunktzuordnung
+
+Alle Stability-Endpunkte, die auf Comfy verfügbar sind, mit ihrem Kompatibilitätspfad und ihrer nativen Router-Modell-ID. Der Kompatibilitätspfad ist der Stability-Pfad auf `https://stability.comfy.org`. Die drei SD3.5-Modelle und SD3.5 Flash teilen sich Stabilitys `generate/sd3`-Pfad und werden über das Formularfeld `model` ausgewählt, das standardmäßig auf `sd3.5-large` steht.
+
+„Async“ bedeutet, dass der Kompatibilitätspfad mit einer `id` antwortet, die Sie unter `/v2beta/results/{id}` abfragen. Auf dem nativen Router antwortet jedes Modell auf der synchronen Route und kann außerdem [in die Warteschlange gestellt werden](/de/development/comfy-router/queue).
+
+| Endpunkt | Kompatibilitätspfad | Router-Modell-ID | Kompatibilitätsmodus |
+| --- | --- | --- | --- |
+| [SDXL 1.0 text-to-image](/de/development/comfy-router/models/stability/sdxl-1-0-text-to-image/code) | `/v1/generation/stable-diffusion-xl-1024-v1-0/text-to-image` | `stability/sdxl-1.0-text-to-image` | Sync |
+| [SDXL 1.0 image-to-image](/de/development/comfy-router/models/stability/sdxl-1-0-image-to-image/code) | `/v1/generation/stable-diffusion-xl-1024-v1-0/image-to-image` | `stability/sdxl-1.0-image-to-image` | Sync |
+| [SDXL 1.0 masking](/de/development/comfy-router/models/stability/sdxl-1-0-masking/code) | `/v1/generation/stable-diffusion-xl-1024-v1-0/image-to-image/masking` | `stability/sdxl-1.0-masking` | Sync |
+| [Stable Image Core](/de/development/comfy-router/models/stability/generate-core/code) | `/v2beta/stable-image/generate/core` | `stability/generate-core` | Sync |
+| [Stable Image Ultra](/de/development/comfy-router/models/stability/generate-ultra/code) | `/v2beta/stable-image/generate/ultra` | `stability/generate-ultra` | Sync |
+| [SD3.5 Large](/de/development/comfy-router/models/stability/sd3-5-large/code) | `/v2beta/stable-image/generate/sd3` mit `model=sd3.5-large` | `stability/sd3.5-large` | Sync |
+| [SD3.5 Large Turbo](/de/development/comfy-router/models/stability/sd3-5-large-turbo/code) | `/v2beta/stable-image/generate/sd3` mit `model=sd3.5-large-turbo` | `stability/sd3.5-large-turbo` | Sync |
+| [SD3.5 Medium](/de/development/comfy-router/models/stability/sd3-5-medium/code) | `/v2beta/stable-image/generate/sd3` mit `model=sd3.5-medium` | `stability/sd3.5-medium` | Sync |
+| [SD3.5 Flash](/de/development/comfy-router/models/stability/sd3-5-flash/code) | `/v2beta/stable-image/generate/sd3` mit `model=sd3.5-flash` | `stability/sd3.5-flash` | Sync |
+| [Erase](/de/development/comfy-router/models/stability/edit-erase/code) | `/v2beta/stable-image/edit/erase` | `stability/edit-erase` | Sync |
+| [Inpaint](/de/development/comfy-router/models/stability/edit-inpaint/code) | `/v2beta/stable-image/edit/inpaint` | `stability/edit-inpaint` | Sync |
+| [Outpaint](/de/development/comfy-router/models/stability/edit-outpaint/code) | `/v2beta/stable-image/edit/outpaint` | `stability/edit-outpaint` | Sync |
+| [Search and Replace](/de/development/comfy-router/models/stability/edit-search-and-replace/code) | `/v2beta/stable-image/edit/search-and-replace` | `stability/edit-search-and-replace` | Sync |
+| [Search and Recolor](/de/development/comfy-router/models/stability/edit-search-and-recolor/code) | `/v2beta/stable-image/edit/search-and-recolor` | `stability/edit-search-and-recolor` | Sync |
+| [Remove Background](/de/development/comfy-router/models/stability/edit-remove-background/code) | `/v2beta/stable-image/edit/remove-background` | `stability/edit-remove-background` | Sync |
+| [Replace Background and Relight](/de/development/comfy-router/models/stability/edit-replace-background-and-relight/code) | `/v2beta/stable-image/edit/replace-background-and-relight` | `stability/edit-replace-background-and-relight` | Async |
+| [Sketch](/de/development/comfy-router/models/stability/control-sketch/code) | `/v2beta/stable-image/control/sketch` | `stability/control-sketch` | Sync |
+| [Structure](/de/development/comfy-router/models/stability/control-structure/code) | `/v2beta/stable-image/control/structure` | `stability/control-structure` | Sync |
+| [Style Guide](/de/development/comfy-router/models/stability/control-style/code) | `/v2beta/stable-image/control/style` | `stability/control-style` | Sync |
+| [Style Transfer](/de/development/comfy-router/models/stability/control-style-transfer/code) | `/v2beta/stable-image/control/style-transfer` | `stability/control-style-transfer` | Sync |
+| [Fast Upscaler](/de/development/comfy-router/models/stability/upscale-fast/code) | `/v2beta/stable-image/upscale/fast` | `stability/upscale-fast` | Sync |
+| [Conservative Upscaler](/de/development/comfy-router/models/stability/upscale-conservative/code) | `/v2beta/stable-image/upscale/conservative` | `stability/upscale-conservative` | Sync |
+| [Creative Upscaler](/de/development/comfy-router/models/stability/upscale-creative/code) | `/v2beta/stable-image/upscale/creative` | `stability/upscale-creative` | Async |
+| [Stable Fast 3D](/de/development/comfy-router/models/stability/stable-fast-3d/code) | `/v2beta/3d/stable-fast-3d` | `stability/stable-fast-3d` | Sync |
+| [Stable Point Aware 3D](/de/development/comfy-router/models/stability/stable-point-aware-3d/code) | `/v2beta/3d/stable-point-aware-3d` | `stability/stable-point-aware-3d` | Sync |
+
+Ein Stability-Pfad, der nicht in dieser Tabelle aufgeführt ist, ist auf Comfy nicht verfügbar.
+
+## Nativer Comfy Router
+
+Aufrufe des nativen Routers senden einen JSON-Body an `POST https://api.comfy.org/v2/models/stability/<slug>` mit Ihrem Schlüssel in `X-API-Key`. Der Body verwendet die Feldnamen von Stability. Bildeingaben sind von Comfy signierte Asset-URLs und keine Datei-Uploads; die Antwort ist JSON mit einer von Comfy signierten URL, die bis zu 24 Stunden gültig ist. Bildmodelle geben die URL in `image` zurück. Wenn eine SDXL-Anfrage mehr als ein Bild zurückgibt (`samples` größer als 1), enthält die Antwort zusätzlich `images`, wo alle von Comfy signierten Bild-URLs in Ausgabereihenfolge aufgelistet sind. `image` enthält nur das erste Bild; lesen Sie `images`, um alle Ergebnisse zu erhalten. Die beiden 3D-Modelle (`stability/stable-fast-3d` und `stability/stable-point-aware-3d`) geben stattdessen die GLB-URL in `model` zurück. Laden Sie jedes Ergebnis herunter, bevor seine URL abläuft.
+
+Jede [Modellseite](#endpunktzuordnung) enthält das vollständige Anfrageschema, Python- und TypeScript-SDK-Snippets sowie die Variante für die Warteschlange für dieses Modell.
+
+### Synchrones Beispiel
+
+`stability/generate-core`:
+
+```bash
+curl https://api.comfy.org/v2/models/stability/generate-core \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"aspect_ratio": "16:9", "prompt": "a lighthouse on a cliff at sunset, oil painting", "seed": 12345}'
+```
+
+```json Response
+{
+  "finish_reason": "SUCCESS",
+  "image": "https://example.invalid/stability/image.png",
+  "seed": 12345
+}
+```
+
+### Asynchrones Beispiel
+
+`stability/upscale-creative` läuft bei Stability asynchron. Auf der synchronen Route sendet der Router die Aufgabe ab und fragt ihren Status für Sie ab; anschließend antwortet er mit dem abgeschlossenen Ergebnis in derselben Form wie oben. Die Abrechnung erfolgt einmalig, wenn die Aufgabe erfolgreich abgeschlossen ist. Für eine lange Ausführung oder um das Ergebnis aus einem anderen Prozess abzuholen, stellen Sie sie stattdessen in die Warteschlange:
+
+```bash
+BASE="https://api.comfy.org/v2/models/stability/upscale-creative"
+
+# 1. Absenden. Router antwortet mit 201 und einer request_id.
+curl "$BASE/requests" \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"creativity": 0.3, "image": "https://storage.googleapis.com/example-bucket/source.png", "prompt": "a detailed photo of a cat", "seed": 12345}'
+
+# 2. Status abfragen, bis er COMPLETED ist; warten Sie dabei jeweils die in der Antwort genannten Retry-After-Sekunden ab.
+REQUEST_ID="<request_id from the 201 body>"
+curl -i "$BASE/requests/$REQUEST_ID/status" -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. Abholen. 200 mit dem Ergebnis, 202, solange die Aufgabe noch läuft.
+curl "$BASE/requests/$REQUEST_ID" -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Das abgeholte Ergebnis hat dieselbe Form wie die synchrone Antwort. Der Wert von `image` in diesen Beispielen ist ein Platzhalter; ein echter Aufruf muss eine von Comfy signierte Asset-URL übergeben.
+
+## Preise
+
+Beide Wege rechnen Ihre Comfy Workspace-Credits pro Generierung ab. Die aktuellen Preise pro Modell finden Sie unter [Comfy Router Preise](/de/development/comfy-router/pricing).
+
+## Next
+
+- [Comfy Router: Schnellstart](/de/development/comfy-router/quickstart)
+- [Anfragen in der Warteschlange](/de/development/comfy-router/queue)
+- [Fehler und Wiederholungsversuche](/de/development/comfy-router/errors)
+- [Alle Modelle](/de/development/comfy-router/models)
