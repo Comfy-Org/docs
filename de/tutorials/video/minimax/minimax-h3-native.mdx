@@ -2,14 +2,14 @@
 title: "MiniMax H3 in ComfyUI: Text zu Video, Bild zu Video und Referenz zu Video"
 description: "MiniMax-H3-Workflows nativ in ComfyUI: Guide-Verankerung und Latent-Rauschmasken für feinere Kontrolle über die Videogenerierung."
 sidebarTitle: "Native Workflows"
-translationSourceHash: 9e8d385c
+translationSourceHash: 411b92e0
 translationFrom: tutorials/video/minimax/minimax-h3-native.mdx
 translationBlockHashes:
-  "_intro": 4f5274f5
-  "MiniMax H3 Text to Video (T2V)": 8807c872
-  "MiniMax H3 Image to Video (I2V)": c59554b0
-  "MiniMax H3 Reference to Video (R2V)": 961829df
-  "Advanced workflows with the native nodes": 37164e51
+  "_intro": dde651e5
+  "MiniMax H3 Text to Video (T2V)": 0cbf3427
+  "MiniMax H3 Image to Video (I2V)": 2a06e3fa
+  "MiniMax H3 Reference to Video (R2V)": 3faa7b7c
+  "Advanced workflows with the native nodes": c9f41881
 ---
 Diese Seite behandelt die drei MiniMax H3-Basisvorlagen sowie fortgeschrittene Techniken mit nativen Nodes. Zu Funktionen, Feinabstimmung und Geschwindigkeitsoptimierungen siehe die [MiniMax H3-Übersicht](/de/tutorials/video/minimax/minimax-h3).
 
@@ -252,8 +252,83 @@ Dies ist Konditionierung, nicht Video-zu-Video: Das Sampling startet weiterhin v
 
 Siehe die Vorlage [Multiframe Reference](/de/tutorials/video/minimax/minimax-h3-multiframe).
 
+### Längere Clips mit Kontextfenstern (#17425)
+
+`MiniMaxH3ContextWindows` tastet eine Aufnahme in überlappenden Fenstern ab und führt so einen Clip über die ~362 Frames hinaus, auf die das Modell für einen einzelnen Durchlauf trainiert wurde. Fügen Sie den Node im Modellpfad zwischen dem Modell-Loader und dem Sampler ein. Er erfordert ComfyUI **0.44.0** oder später.
+
+Beide Längen werden in echten Frames gezählt und müssen **17k+5** ergeben: `context_length` (Standard **124**, Minimum **22**) ist das Fenster, `context_overlap` (Standard **39**) gibt an, wie viel davon sich im nächsten Fenster wiederholt. Der Node begrenzt die Überlappung auf einen 17-Frame-Block unterhalb des Fensters, sodass die Fenster immer weiterlaufen. Eine `length` von 1654 Frames (etwa 69 Sekunden bei 24fps) wird mit **362 / 39** in fünf Fenstern gesampelt.
+
+Das Sampling läuft Fenster für Fenster, daher wird der VRAM-Verbrauch vom Fenster und nicht von der Clip-Länge bestimmt. Das vollständige Latent und Rauschen, die Sampler-Akkumulatoren und das VAE dekodieren wachsen weiterhin mit dem Clip. Audio wird an denselben Grenzen aufgeteilt, wodurch der Ton über die Nahtstellen hinweg synchron bleibt.
+
+Zwei Einschränkungen ergeben sich aus der Art, wie die Fenster aufgebaut sind:
+
+- Eine Vorgabe konditioniert nur die Fenster, deren Frames sie überlappt. Aufnahmen mit First-/Last-Frame lassen die mittleren Fenster ohne Vorgabe, und sie driften oder halluzinieren, daher gehört eine lange Aufnahme, die eine Figur oder eine Stimme halten muss, in [R2V](#minimax-h3-referenz-zu-video-r2v): Referenzen sind nicht an eine Position auf der Timeline gebunden und erreichen mit ausgeschaltetem `split_conds_to_windows` (dem Standard) jedes Fenster.
+- Überlappende Frames werden überblendet, aber jedes Fenster sagt seine eigene Fortsetzung voraus, daher kann sich der Hintergrund an einer Nahtstelle verschieben, wenn die Kamera sich durch einen Raum bewegt. Statische Einstellungen und langsame Bewegungen lassen sich sauber verlängern.
+
+#### Ein eigener Prompt für jeden Abschnitt
+
+Geben Sie jedem Abschnitt einer langen Aufnahme seinen eigenen Prompt: Kodieren Sie jeden Abschnitt mit seinem eigenen `MiniMax H3 Image to Video`-Node (oder `MiniMax H3 Reference to Video`-Node), verketten Sie die `positive`-Ausgänge in Clip-Reihenfolge über `ConditioningCombine` und aktivieren Sie dann `split_conds_to_windows` (Erweitert) am Kontextfenster-Node. Jeder dieser Nodes gibt außerdem ein Latent aus, und nur das im Sampler verdrahtete wird verwendet.
+
+Die Prompts dividieren die Aufnahme in gleich lange Zeitabschnitte, und jedes Fenster sampelt mit der Konditionierung des Abschnitts, in den sein Zentrum fällt. Die Anzahl der Abschnitte folgt der Anzahl der Prompts, nicht der Anzahl der Fenster: **1654** Frames bei **362 / 39** ergeben fünf gleichmäßig verteilte Fenster, sodass fünf Prompts eins zu eins abgebildet werden, während eine Länge, die nicht auf einer Fenstergrenze endet, die letzten Fenster zusammenstaucht und einen Abschnitt ungenutzt lässt.
+
+Jeder Abschnitt sieht nur die Referenzen seines eigenen Nodes, wiederholen Sie daher eine Referenz auf jedem Prompt-Node, wenn die Identität über die gesamte Aufnahme hinweg erhalten bleiben soll. Das Ausschalten des Flags führt nicht dazu, dass die Prompts zu einem zusammengeführt werden. Jeder Prompt gilt dann für jedes Fenster, sodass jeder Schritt alle berücksichtigt und das Sampling langsamer wird, je mehr Prompt-Nodes Sie hinzufügen.
+
 ### Inpainting und Erweiterung mit Latent-Rausch-Maskierungen (#15375)
 
 [Per-Token-Rausch-Maskierungen](https://github.com/Comfy-Org/ComfyUI/pull/15375) auf Video- und Audio-Latents ermöglichen es Ihnen, einen Teil eines Clips neu zu generieren.
 
 Verbinden Sie eine Maskierung mit dem Sampler-`denoise_mask`: **0** = behalten, **1** = neu generieren. Video-Maskierungen rasten auf dem 2×2-Latent-Patch-Raster ein; Audio-Maskierungen auf ganzen Latent-Frames. Verwenden Sie dies zum Inpainting, Entfernen oder Erweitern, während der Rest stabil bleibt.
+
+### Lange Clips mit Kontextfenstern (#17425)
+
+[`MiniMaxH3ContextWindows`](https://github.com/Comfy-Org/ComfyUI/pull/17425) tastet einen langen Clip in überlappenden Fenstern ab, sodass jeder Schritt das Modell auf einem Fenster statt auf dem gesamten Clip ausführt. Verbinden Sie es zwischen dem Turbo-LoRA-Umschalter (`ComfySwitchNode`) und `BasicGuider`, Modell-Eingang und Modell-Ausgang. `BasicScheduler` übernimmt die Ausgabe des Umschalters und benötigt den Patch nicht.
+
+| Steuerung | Bedeutung | Standard |
+| --- | --- | --- |
+| `context_length` | Fenstergröße in Frames, **17n+5** | **124**, die 5-s-Dauer der Vorlage auf das Raster gerundet |
+| `context_overlap` | Von benachbarten Fenstern geteilte Frames, **17n+5** | **39** |
+| `fuse_method` | Wie überlappende Fenster kombiniert werden: `pyramid`, `relative`, `flat`, `overlap-linear` | `pyramid` |
+| `freenoise` | Mischt Rauschen über die Fenster hinweg, um sie zu verschmelzen | An |
+
+Fenster beginnen auf den 17-Frame-Chunks des Modells, sodass Video und Audio über eine Grenze hinweg im Takt bleiben. `context_overlap` ist auf die Fensterlänge minus **17** Frames begrenzt, und ein größerer Wert wird ohne Warnung gekappt. Ein 5-s-Clip passt bei den standardmäßigen **124** in ein Fenster, und die erste Länge, die ein zweites Fenster öffnet, ist **141** Frames. Senken Sie `context_length`, um den Speicher zu verringern, den jeder Schritt benötigt. Erhöhen Sie es für mehr Kontext pro Schritt, zu höheren Kosten.
+
+`context_length` begrenzt, wie viel des Clips jeder Sampling-Schritt sieht, nicht wie lang der Clip ist. Die Clip-Länge ist die `length`-Eingabe (eine Frame-Anzahl bei 24 fps) am H3-Node, sodass ein Clip, der länger als ein Fenster ist, trotzdem von Anfang bis Ende gesampelt wird, jeweils ein Fenster auf einmal, und die eingestellte Dauer behält. Der trainierte Bereich liegt bei etwa **124** bis **362** Frames bei 24 fps (**5** bis **15** s); längere Clips sind ungetestet.
+
+Ein langer Clip ist als zwei Durchgänge günstiger. Rendern Sie einen Durchgang mit niedriger Auflösung und langen Fenstern, um Bewegung und Ton zu festigen, dann einen Durchgang mit höherer Auflösung und kurzen Fenstern, um Details hinzuzufügen. Die Fensterlänge steht in einem Spannungsverhältnis zur Prompt-Treue: jedes Fenster wird als eine Einstellung gesampelt, und je länger es läuft, desto früher hört der Clip auf, dem Prompt zu folgen.
+
+Der Speicher sinkt pro Schritt, nicht insgesamt. Das vollständige Latent, die Puffer, die die Fenster verschmelzen, und das Dekodieren skalieren weiterhin mit der Clip-Länge, sodass einem Clip, dem beim Dekodieren der Speicher ausgeht, auch weiterhin der Speicher ausgeht.
+
+Das Sampling mit Fenstern bringt zwei Einschränkungen mit sich:
+
+- **Jedes Fenster erhält den vollständigen Prompt.** Schreiben Sie bei aktiven Fenstern eine durchgehende Szene statt einer zeitlich getakteten Schnittliste: jedes Fenster sieht den gesamten Prompt, sodass die Schnittzeiten nicht mehr übereinstimmen.
+- **Fenster werden verschmolzen, nicht aneinandergefügt.** Inhalte, die über eine Grenze hinweg exakt gleich bleiben müssen (Text im Bild, Set-Details, ein Gesicht), können driften.
+
+Damit eignen sich Kontextfenster für eine lange Einstellung einer Szene, die ruhig bleibt: eine feststehende Kamera, ein gleichbleibendes Motiv, ein Hintergrund, der sich nicht viel verändert. Eine Kamerafahrt durch ein Set oder ein Motiv, das an einem Hintergrund vorbeigeht, gibt jedem Fenster eine andere Sicht auf diesen Hintergrund, und die Übergänge zeigen sich als Morphing. Für so einen Clip rendern Sie kürzere Clips und fügen sie zusammen.
+
+### Soundtrack zuerst generieren
+
+Audio und Video werden gemeinsam denoised, daher dämpfen kurze Schedules oder ein Turbo-LoRA die Tonspur zusammen mit dem Bild. Zwei Durchläufe trennen beides: Zuerst wird das Audio auf einem kleinen Canvas festgelegt, dann wird das Video darauf konditioniert.
+
+1. **Günstiger Audio-Durchlauf**: Führen Sie einen Text-zu-Video-Durchlauf mit **32×32** aus, `Boolean (Enable Lightning LoRA)` ausgeschaltet, **40–50** Schritten und der Dauer, die die finale Einstellung benötigt. Audio-Latent-Frames richten sich nach der Cliplänge, nicht nach der Canvas-Größe, daher erzeugt dieser Durchlauf eine Tonspur in voller Länge für deutlich weniger Aufwand als ein Rendering in voller Auflösung. Trennen Sie die Verbindung zur Auflösungsauswahl und tragen Sie die Größe in ihre Ziele `width` und `height` ein; die Auswahl reicht minimal bis **0.1** Megapixel. Die Schritte liegen auf dem `PrimitiveInt`, der im Subgraph auf **20** gesetzt ist. Der andere `PrimitiveInt` ist die Anzahl der Turbo-Schritte, die das Subgraph-Widget auf **8** setzt. Behalten wird nur das Audio.
+2. **Tonspur speichern**: Der Subgraph dekodiert Audio intern und gibt nur das Video nach außen, daher fügen Sie im Subgraph einen `SaveAudioAdvanced`-Node hinzu und verbinden `VAEDecodeAudio` damit.
+3. **Zweiten Durchlauf konditionieren**: Im R2V-Workflow fügen Sie `LoadAudio` hinzu, verbinden es mit `ref_audio` und lassen `audio_vae` verbunden. Verweisen Sie auf die Tonspur als `<Audio 1>` und geben Sie die Beziehung an: `reference` behält Timbre, Rhythmus und Vortrag bei, ohne das Signal zu kopieren, `fully_copy` macht sie zur vollständigen finalen Tonspur, `partially_copy` behält einen Teil der Zeitachse oder ausgewählte Ebenen, und `weak_reference` behält nur eine grobe Ähnlichkeit. Der zweite Durchlauf startet mit einer bereits festgelegten Stimme und einem festgelegten Timing, statt Sprache aus dem Nichts zu erfinden. Für die identische Datei verbinden Sie `LoadAudio` mit `CreateVideo`, statt sich auf den Prompt zu verlassen.
+
+Die Canvas-Größe tauscht Stimmqualität gegen Renderzeit. Ein Durchlauf mit 32×32 ist nahezu kostenlos, doch Stimmen können bei dieser Größe einen roboterhaften Klang annehmen. Erhöhen Sie den Canvas, wenn die Stimme im finalen Schnitt überzeugen soll, und rechnen Sie damit, dass der Durchlauf dann mehr kostet. Sprache und Gesang überstehen den kleinen Canvas in der Regel. Soundeffekte und Filmmusik, die an die Handlung im Bild gebunden sind, nicht, daher rendern Sie diese im zweiten Durchlauf und lassen Sie sie von `partially_copy` mit der ersten Tonspur kombinieren.
+
+### Schnelleres Sampling mit Modell-Sparse-Attention (#16072)
+
+[`Model Sparse Attention`](https://github.com/Comfy-Org/ComfyUI/pull/16072) führt block-sparse Attention anstelle von voller Attention aus. Verbinden Sie ihn auf der Modelllinie, zwischen dem Turbo-LoRA-Umschalter (`ComfySwitchNode`) und `BasicGuider`, Model in und Model out. Er benötigt ComfyUI **0.35.0+**, CUDA und eine GPU mit einem kompilierten `sol-attn`-Kernel. Andernfalls fällt jeder Aufruf auf dichte Attention zurück, und `verbose` protokolliert den Grund. Kurze Sequenzen sind dicht meist schneller, daher wächst der Gewinn mit Canvas- und Clip-Länge.
+
+| `method` | Benötigte Gewichte |
+| --- | --- |
+| `sol-attn` | Keine. Läuft mit jedem H3-Checkpoint |
+| `sla` | Ein auf diese Auswahl destilliertes Modell, kein Basis-H3-Checkpoint |
+| `vsa` | FastH3-VSA-Checkpoints aus dem [FastVideo-Speedup](/de/tutorials/video/minimax/minimax-h3-fastvideo)-Workflow |
+
+`start_percent` und `end_percent` begrenzen, wo die Sparsifizierung greift. Außerhalb des Fensters läuft die Attention dicht, und der Node kommt mit `start_percent` **0.2** und `end_percent` **1.0**, was die letzten Schritte sparse lässt. Beenden Sie bei **0.9**, damit die abschließenden Schritte mit voller Attention denoised werden, und starten Sie früher als 0.2, wenn Sie mehr Einsparung möchten: Die Mitte des Zeitplans verträgt die Sparsifizierung besser als beide Enden.
+
+`tau` (Standard **1.3**) ist der Regler für Geschwindigkeit und Qualität bei `sol-attn`. Höher bedeutet sparsamer: **1.0** hält etwa 16 % der Key-Blöcke exakt, **1.5** etwa 7 %, **2.0** etwa 2.7 %. Es gibt keinen besten Wert, nur einen Punkt auf dieser Abwägung. `sla` und `vsa` tauschen `tau` gegen `keep_percent` (Standard **10**), den Anteil der Key-Blöcke, den jeder Query-Block exakt behält.
+
+`min_tokens` (**12288**) lässt kürzere Sequenzen stillschweigend dicht. Auf dem 16:9-Canvas der Vorlage mit **864×480** bringt ein 5-s-Clip etwa **15k** Token unter und läuft sparse, während ein 3-s-Clip bei etwa **9k** bleibt und nichts gewinnt, bis Sie `min_tokens` senken. Die Zahl gilt pro Forward-Pass, also mit verbundenen Kontextfenstern pro Fenster, und ein Durchlauf mit niedriger Auflösung kann unter die Schwelle fallen. Setzen Sie `verbose`, um zu protokollieren, ob jede Form sparse lief und warum sie dicht blieb.
+
+`sink_conditioning` hält die gepackten Text-, Audio- und Referenzzeilen von H3 exakt. Der Standard `exact_kv_and_rows` lässt auch die Query-Zeilen des generierten Audios dicht laufen, damit die Tonspur standhält, während die Video-Attention sparsifiziert wird.
