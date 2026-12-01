@@ -151,6 +151,14 @@ const MODEL_TITLE: Record<string, string> = {
   "openai/o4-mini": "o4-mini",
   "beeble/switchx": "SwitchX",
   "wan/wan2.7-videoedit": "Wan 2.7 Video Edit",
+  // Tencent's 3D family is branded Hy3D, renamed from Hunyuan 3D. The model ids
+  // keep the old spelling, so the derived title reads "Hunyuan 3D Part" without
+  // these rows.
+  "tencent/hy-3d-3.6": "Hy3D 3.6",
+  "tencent/hunyuan-3d-part": "Hy3D Part",
+  "tencent/hunyuan-3d-smart-topology": "Hy3D Smart Topology",
+  "tencent/hunyuan-3d-texture-edit": "Hy3D Texture Edit",
+  "tencent/hunyuan-3d-uv": "Hy3D UV",
 };
 
 /** Tokens whose casing the generic title-case rule gets wrong. */
