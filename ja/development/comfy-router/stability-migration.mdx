@@ -1,0 +1,273 @@
+---
+title: "Stability API から Comfy Router への移行"
+sidebarTitle: "Stability API からの移行"
+description: "Stability API の呼び出しを Comfy に移行します。ベース URL を stability.comfy.org に切り替えるか、Comfy Router 上でモデル ID を指定して Stability のモデルをネイティブに呼び出します。"
+translationSourceHash: ed029f2e
+translationFrom: development/comfy-router/stability-migration.mdx
+translationBlockHashes:
+  "_intro": 3932068a
+  "Choose your path": 47c4a8c6
+  "Compatibility service": 2872842c
+  "Endpoint mapping": 3cd57c30
+  "Native Comfy Router": 2538b4d7
+  "Pricing": aa411b56
+  "Next": a94dfc18
+---
+Stability API の連携は、2 つの方法のいずれかで Comfy に移行できます。どちらの方法でも同じ Stability モデルが実行され、同じ Comfy クレジットが請求されます。両者の違いは、変更が必要なコードの量にあります。
+
+## パスを選択する
+
+| | 互換サービス | ネイティブ Comfy Router |
+| --- | --- | --- |
+| ベースURL | `https://stability.comfy.org` | `https://api.comfy.org` |
+| パス | Stability 独自のパス（`/v1/generation/...`、`/v2beta/...`） | `POST /v2/models/stability/<slug>` |
+| リクエストボディ | Stability の multipart フォームまたは JSON をそのまま | JSON。画像は Comfy 署名付きアセットURLとして指定 |
+| レスポンス | Stability のレスポンス形式: 生の画像バイト列、base64 を含む Stability JSON、3D の場合は GLB ボディ | Comfy 署名付きURLを含む JSON: 画像モデルは `image`、3D モデルは `model`（GLB） |
+| エラー | Stability のエラーエンベロープ | [Router のエラー](/ja/development/comfy-router/errors) |
+| コードの変更 | ベースURLとAPIキーのみ | リクエストとレスポンスの処理 |
+| 適している用途 | 既存の Stability 連携と ComfyUI の Stability ノード | 新規の連携 |
+
+動作する Stability API のコードがすでにあり、他の変更なしで Comfy 上で動かしたい場合は、**互換サービスを使用してください**。
+
+新規の連携には**ネイティブ Comfy Router を使用してください**。これは Router 上の他のすべてのモデルと同じ API であり、Comfy SDK、[キュー配信](/ja/development/comfy-router/queue)、冪等なリトライ、単一のエラー形式を備えています。
+
+どちらのパスにも Comfy APIキーが必要です。[Comfy ワークスペース](https://platform.comfy.org/profile/api-keys?onboarding=router)で作成し、エクスポートします:
+
+```bash
+export COMFY_API_KEY="comfyui-..."
+```
+
+APIキーはブラウザの JavaScript に置かず、サーバーまたはローカル環境に保管してください。
+
+## 互換サービス
+
+`https://stability.comfy.org` の互換サービスは、Stability のパスとリクエストボディをそのまま受け取り、各呼び出しを Comfy Router 上で実行し、Stability のレスポンス形式とエラー形式で応答します。移行には 2 点だけ変更します：
+
+1. ベース URL を `https://api.stability.ai` から `https://stability.comfy.org` に変更します。
+2. `Authorization: Bearer` ヘッダーのキーを、Stability のキーから Comfy API キーに変更します。
+
+それ以外はすべて同じです。パス、フォームフィールド、`Accept` ヘッダー、レスポンスの読み取り方は変わりません。
+
+### 変更前と変更後
+
+<CodeGroup>
+```bash cURL (before)
+curl -f -sS https://api.stability.ai/v2beta/stable-image/generate/core \
+  -H "Authorization: Bearer $STABILITY_API_KEY" \
+  -H "Accept: image/*" \
+  -F prompt="a lighthouse on a cliff at sunset, oil painting" \
+  -F output_format=png \
+  -o lighthouse.png
+```
+
+```bash cURL (after)
+curl -f -sS https://stability.comfy.org/v2beta/stable-image/generate/core \
+  -H "Authorization: Bearer $COMFY_API_KEY" \
+  -H "Accept: image/*" \
+  -F prompt="a lighthouse on a cliff at sunset, oil painting" \
+  -F output_format=png \
+  -o lighthouse.png
+```
+</CodeGroup>
+
+<CodeGroup>
+```python Python (before)
+import os
+import requests
+
+BASE_URL = "https://api.stability.ai"
+API_KEY = os.environ["STABILITY_API_KEY"]
+
+response = requests.post(
+    f"{BASE_URL}/v2beta/stable-image/generate/core",
+    headers={"Authorization": f"Bearer {API_KEY}", "Accept": "image/*"},
+    files={"none": ""},
+    data={"prompt": "a lighthouse on a cliff at sunset, oil painting", "output_format": "png"},
+)
+response.raise_for_status()
+with open("lighthouse.png", "wb") as f:
+    f.write(response.content)
+```
+
+```python Python (after)
+import os
+import requests
+
+BASE_URL = "https://stability.comfy.org"
+API_KEY = os.environ["COMFY_API_KEY"]
+
+response = requests.post(
+    f"{BASE_URL}/v2beta/stable-image/generate/core",
+    headers={"Authorization": f"Bearer {API_KEY}", "Accept": "image/*"},
+    files={"none": ""},
+    data={"prompt": "a lighthouse on a cliff at sunset, oil painting", "output_format": "png"},
+)
+response.raise_for_status()
+with open("lighthouse.png", "wb") as f:
+    f.write(response.content)
+```
+</CodeGroup>
+
+画像入力は Stability が期待する形式、つまり multipart のファイルパートとして送信されます。互換サービスは呼び出しを実行する前に、各画像を Comfy ストレージへアップロードします。
+
+### 認証
+
+Comfy API キーを `Authorization: Bearer <key>` として送信します。これは Stability が使用するヘッダーと同じです。Bearer トークンがないリクエスト、または Comfy が拒否するキーを使ったリクエストには `401` を返し、`name` は `unauthorized` になります。
+
+`GET /v1/engines/list`、`GET /v1/user/account`、`GET /v1/user/balance` は、起動時にこれらを呼び出す Stability SDK が動作し続けるように応答します。返るのは固定の Stability 形式の JSON で、残高は常に `0` であり、Comfy のクレジット残高ではありません。生成はこの値で制限されません。クレジットを使い切ると、生成は `402` を返します。残高と使用量は[Comfy ワークスペース](https://platform.comfy.org)で確認してください。
+
+### レスポンス形式
+
+レスポンスは API バージョンごとの Stability の規則に従います：
+
+- **`/v2beta/...`** は、`Accept` が `image/*` または未設定の場合に画像の生バイトを返し、`Accept` が `application/json` の場合は `{"image": "<base64>", "finish_reason": "...", "seed": N}` を返します。
+- **`/v1/generation/...`** は既定で `{"artifacts": [{"base64": "...", "seed": N, "finishReason": "..."}]}` を返し、画像ごとに 1 つの artifact を含みます。`Accept` が `image/png` の場合は生バイトを返します。
+- **`/v2beta/3d/...`** は 3D モデルをバイナリ glTF（`.glb`）のボディとして返します。
+
+そのパスで応答できない `Accept` 値は `406` で拒否されます。
+
+### 非同期エンドポイント
+
+Stability と同様に、2 つのパスは非同期で実行されます：`/v2beta/stable-image/edit/replace-background-and-relight` と `/v2beta/stable-image/upscale/creative` です。送信呼び出しは `200` と生成 `id` を返します。同じキーで `GET /v2beta/results/{id}` をポーリングし、結果が返るまで待ちます：
+
+| ステータス | 意味 |
+| --- | --- |
+| `202` | 実行中です。しばらくしてから再度ポーリングしてください。 |
+| `200` | 完了。ボディは画像で、`Accept` ヘッダーが求めた形式です。 |
+| `404` | id が不明か、期限切れです。 |
+| その他のエラー | 生成に失敗しました。ボディは Stability のエラーです。 |
+
+```bash
+# 1. Submit. The response is {"id": "...", "status": "in-progress"}.
+curl -f -sS https://stability.comfy.org/v2beta/stable-image/upscale/creative \
+  -H "Authorization: Bearer $COMFY_API_KEY" \
+  -F image=@source.png \
+  -F prompt="a detailed photo of a cat" \
+  -F output_format=png
+
+# 2. Poll until the status is 200, then save the image.
+GENERATION_ID="<id from step 1>"
+curl -sS https://stability.comfy.org/v2beta/results/$GENERATION_ID \
+  -H "Authorization: Bearer $COMFY_API_KEY" \
+  -H "Accept: image/*" \
+  -o upscaled.png -w "%{http_code}\n"
+```
+
+### エラー
+
+エラーは Stability のエンベロープを使います。`/v1/...` パスは `{"id": "...", "name": "...", "message": "..."}` を返します。`/v2beta/...` パスは `{"id": "...", "name": "...", "errors": ["..."]}` を返します。message には Router のエラー詳細が入ります。検証エラーでは、無効なフィールドごとに `field: message` の形式で 1 件ずつ列挙されます。
+
+Router のエラーは次のように Stability のステータスと名前に対応します：
+
+| Router のエラータイプ | Stability のステータス | `name` |
+| --- | --- | --- |
+| `invalid_input` | `400` | `bad_request` |
+| リクエスト検証エラー | `422` | `invalid_request` |
+| `unauthorized` | `401` | `unauthorized` |
+| `insufficient_credits` | `402` | `payment_required` |
+| `forbidden`、または `403` で応答された `not_enabled` | `403` | `forbidden` |
+| `content_policy_violation` | `403` | `content_moderation` |
+| `model_not_found` | `404` | `not_found` |
+| `rate_limited`、`concurrency_limit_exceeded` | `429` | `rate_limit_exceeded` |
+| `service_unavailable`、`provider_timeout`、`deadline_exceeded`、`queue_timeout`、または別のステータスで応答された `not_enabled` | `503` | `service_unavailable` |
+| リクエストボディが大きすぎる | `413` | `payload_too_large` |
+| その他すべて（`provider_error` を含む） | `500` | `internal_error` |
+
+`429` または `503` は、Router が `Retry-After` ヘッダーを送った場合にそれを伴います。その時間だけ待ってから再試行してください。
+
+## エンドポイントマッピング
+
+Comfy で利用できるすべての Stability エンドポイントを、互換パスおよびネイティブ Router モデル ID とともに示します。互換パスは `https://stability.comfy.org` 上の Stability パスです。3 つの SD3.5 モデルと SD3.5 Flash は Stability の `generate/sd3` パスを共有し、デフォルトで `sd3.5-large` となる `model` フォームフィールドによって選択されます。
+
+「Async」は、互換パスが `id` を返し、それを `/v2beta/results/{id}` でポーリングすることを意味します。ネイティブ Router では、すべてのモデルが同期ルートで応答し、[キューに追加](/ja/development/comfy-router/queue)することもできます。
+
+| エンドポイント | 互換パス | Router モデル ID | 互換モード |
+| --- | --- | --- | --- |
+| [SDXL 1.0 テキストから画像へ](/ja/development/comfy-router/models/stability/sdxl-1-0-text-to-image/code) | `/v1/generation/stable-diffusion-xl-1024-v1-0/text-to-image` | `stability/sdxl-1.0-text-to-image` | 同期 |
+| [SDXL 1.0 画像から画像へ](/ja/development/comfy-router/models/stability/sdxl-1-0-image-to-image/code) | `/v1/generation/stable-diffusion-xl-1024-v1-0/image-to-image` | `stability/sdxl-1.0-image-to-image` | 同期 |
+| [SDXL 1.0 マスキング](/ja/development/comfy-router/models/stability/sdxl-1-0-masking/code) | `/v1/generation/stable-diffusion-xl-1024-v1-0/image-to-image/masking` | `stability/sdxl-1.0-masking` | 同期 |
+| [Stable Image Core](/ja/development/comfy-router/models/stability/generate-core/code) | `/v2beta/stable-image/generate/core` | `stability/generate-core` | 同期 |
+| [Stable Image Ultra](/ja/development/comfy-router/models/stability/generate-ultra/code) | `/v2beta/stable-image/generate/ultra` | `stability/generate-ultra` | 同期 |
+| [SD3.5 Large](/ja/development/comfy-router/models/stability/sd3-5-large/code) | `model=sd3.5-large` を指定した `/v2beta/stable-image/generate/sd3` | `stability/sd3.5-large` | 同期 |
+| [SD3.5 Large Turbo](/ja/development/comfy-router/models/stability/sd3-5-large-turbo/code) | `model=sd3.5-large-turbo` を指定した `/v2beta/stable-image/generate/sd3` | `stability/sd3.5-large-turbo` | 同期 |
+| [SD3.5 Medium](/ja/development/comfy-router/models/stability/sd3-5-medium/code) | `model=sd3.5-medium` を指定した `/v2beta/stable-image/generate/sd3` | `stability/sd3.5-medium` | 同期 |
+| [SD3.5 Flash](/ja/development/comfy-router/models/stability/sd3-5-flash/code) | `model=sd3.5-flash` を指定した `/v2beta/stable-image/generate/sd3` | `stability/sd3.5-flash` | 同期 |
+| [Erase](/ja/development/comfy-router/models/stability/edit-erase/code) | `/v2beta/stable-image/edit/erase` | `stability/edit-erase` | 同期 |
+| [Inpaint](/ja/development/comfy-router/models/stability/edit-inpaint/code) | `/v2beta/stable-image/edit/inpaint` | `stability/edit-inpaint` | 同期 |
+| [Outpaint](/ja/development/comfy-router/models/stability/edit-outpaint/code) | `/v2beta/stable-image/edit/outpaint` | `stability/edit-outpaint` | 同期 |
+| [Search and Replace](/ja/development/comfy-router/models/stability/edit-search-and-replace/code) | `/v2beta/stable-image/edit/search-and-replace` | `stability/edit-search-and-replace` | 同期 |
+| [Search and Recolor](/ja/development/comfy-router/models/stability/edit-search-and-recolor/code) | `/v2beta/stable-image/edit/search-and-recolor` | `stability/edit-search-and-recolor` | 同期 |
+| [Remove Background](/ja/development/comfy-router/models/stability/edit-remove-background/code) | `/v2beta/stable-image/edit/remove-background` | `stability/edit-remove-background` | 同期 |
+| [Replace Background and Relight](/ja/development/comfy-router/models/stability/edit-replace-background-and-relight/code) | `/v2beta/stable-image/edit/replace-background-and-relight` | `stability/edit-replace-background-and-relight` | Async |
+| [Sketch](/ja/development/comfy-router/models/stability/control-sketch/code) | `/v2beta/stable-image/control/sketch` | `stability/control-sketch` | 同期 |
+| [Structure](/ja/development/comfy-router/models/stability/control-structure/code) | `/v2beta/stable-image/control/structure` | `stability/control-structure` | 同期 |
+| [Style Guide](/ja/development/comfy-router/models/stability/control-style/code) | `/v2beta/stable-image/control/style` | `stability/control-style` | 同期 |
+| [Style Transfer](/ja/development/comfy-router/models/stability/control-style-transfer/code) | `/v2beta/stable-image/control/style-transfer` | `stability/control-style-transfer` | 同期 |
+| [Fast Upscaler](/ja/development/comfy-router/models/stability/upscale-fast/code) | `/v2beta/stable-image/upscale/fast` | `stability/upscale-fast` | 同期 |
+| [Conservative Upscaler](/ja/development/comfy-router/models/stability/upscale-conservative/code) | `/v2beta/stable-image/upscale/conservative` | `stability/upscale-conservative` | 同期 |
+| [Creative Upscaler](/ja/development/comfy-router/models/stability/upscale-creative/code) | `/v2beta/stable-image/upscale/creative` | `stability/upscale-creative` | Async |
+| [Stable Fast 3D](/ja/development/comfy-router/models/stability/stable-fast-3d/code) | `/v2beta/3d/stable-fast-3d` | `stability/stable-fast-3d` | 同期 |
+| [Stable Point Aware 3D](/ja/development/comfy-router/models/stability/stable-point-aware-3d/code) | `/v2beta/3d/stable-point-aware-3d` | `stability/stable-point-aware-3d` | 同期 |
+
+この表にない Stability パスは Comfy では利用できません。
+
+## ネイティブ Comfy Router
+
+ネイティブ Router の呼び出しは、`X-API-Key` にキーを設定し、JSON ボディを `POST https://api.comfy.org/v2/models/stability/<slug>` へ送信します。ボディは Stability のフィールド名を使用します。画像入力はファイルアップロードではなく Comfy 署名済みのアセット URL で、レスポンスは最大 24 時間有効な Comfy 署名済み URL を含む JSON です。画像モデルは `image` でそれを返します。SDXL リクエストが複数の画像を返す場合（`samples` が 1 より大きい場合）、レスポンスには `images` も含まれ、出力順にすべての Comfy 署名済み画像 URL が並びます。`image` には最初の 1 件のみが入るため、すべての結果を取得するには `images` を読み取ってください。2 つの 3D モデル（`stability/stable-fast-3d` と `stability/stable-point-aware-3d`）は代わりに GLB URL を `model` で返します。各結果は URL が失効する前にダウンロードしてください。
+
+各[モデルページ](#エンドポイントマッピング)には、そのモデルの完全なリクエストスキーマ、Python および TypeScript SDK のスニペット、キュー版が記載されています。
+
+### 同期実行の例
+
+`stability/generate-core`:
+
+```bash
+curl https://api.comfy.org/v2/models/stability/generate-core \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"aspect_ratio": "16:9", "prompt": "a lighthouse on a cliff at sunset, oil painting", "seed": 12345}'
+```
+
+```json Response
+{
+  "finish_reason": "SUCCESS",
+  "image": "https://example.invalid/stability/image.png",
+  "seed": 12345
+}
+```
+
+### 非同期実行の例
+
+`stability/upscale-creative` は Stability 側で非同期に実行されます。同期ルートでは、Router がジョブを送信してポーリングを代行し、上記と同じ形式で完了した結果を返します。課金はジョブが成功した時点で 1 回だけ行われます。長時間の実行の場合や、別のプロセスから結果を取得する場合は、代わりにキューに入れてください:
+
+```bash
+BASE="https://api.comfy.org/v2/models/stability/upscale-creative"
+
+# 1. 送信。Router は request_id とともに 201 を返します。
+curl "$BASE/requests" \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"creativity": 0.3, "image": "https://storage.googleapis.com/example-bucket/source.png", "prompt": "a detailed photo of a cat", "seed": 12345}'
+
+# 2. ステータスが COMPLETED になるまでポーリングします。各レスポンスが示す Retry-After 秒だけ待機してください。
+REQUEST_ID="<request_id from the 201 body>"
+curl -i "$BASE/requests/$REQUEST_ID/status" -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 取得。結果があれば 200、まだ実行中なら 202 を返します。
+curl "$BASE/requests/$REQUEST_ID" -H "X-API-Key: $COMFY_API_KEY"
+```
+
+取得した結果は同期レスポンスと同じ形式です。これらの例の `image` の値はプレースホルダーです。実際の呼び出しでは Comfy 署名済みのアセット URL を渡す必要があります。
+
+## 料金
+
+どちらのパスも、生成ごとに Comfy ワークスペースのクレジットが請求されます。現在のモデルごとの料金については、[Comfy Router の料金](/ja/development/comfy-router/pricing)をご覧ください。
+
+## 次のステップ
+
+- [Comfy Router クイックスタート](/ja/development/comfy-router/quickstart)
+- [キュー中のリクエスト](/ja/development/comfy-router/queue)
+- [エラーとリトライ](/ja/development/comfy-router/errors)
+- [すべてのモデル](/ja/development/comfy-router/models)
