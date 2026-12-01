@@ -50,6 +50,12 @@ DOC_PATH_PATTERNS = (
 # Shared asset paths that localized docs may reference without a locale prefix.
 SHARED_PATH_PREFIXES = ('/images/',)
 
+# Snippet sources generated outside the translation pipeline and shared by every
+# locale. `snippets/rankings/rankings-data.jsx` is rewritten daily by
+# .github/workflows/rankings-data-refresh.yml, and its chart component reads
+# that one file, so a per-locale copy would go stale the next morning.
+SHARED_SNIPPET_PREFIXES = ('/snippets/rankings/',)
+
 FENCE_LINE_RE = re.compile(r'^(```+|~~~+)')
 
 errors: List[Dict[str, Any]] = []
@@ -209,6 +215,8 @@ def is_english_snippet_import(import_path: str) -> bool:
     """Snippet import under /snippets/ without a locale subdirectory."""
     normalized = import_path.replace('\\', '/')
     if not normalized.startswith('/snippets/'):
+        return False
+    if normalized.startswith(SHARED_SNIPPET_PREFIXES):
         return False
     remainder = normalized[len('/snippets/'):]
     return not remainder.startswith(('zh/', 'ja/', 'ko/'))
