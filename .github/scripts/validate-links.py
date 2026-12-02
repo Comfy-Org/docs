@@ -42,10 +42,15 @@ LOCALES = {
         'doc_dirs': ('de', 'snippets/de'),
         'link_prefixes': ('/de/', '/snippets/de/', '/images/de/'),
     },
+    'ru': {
+        'name': 'Russian',
+        'doc_dirs': ('ru', 'snippets/ru'),
+        'link_prefixes': ('/ru/', '/snippets/ru/'),
+    },
 }
 
 DOC_PATH_PATTERNS = (
-    'zh/', 'ja/', 'ko/', 'de/',
+    'zh/', 'ja/', 'ko/', 'de/', 'ru/',
     'tutorials/', 'built-in-nodes/', 'interface/', 'installation/',
     'development/', 'custom-nodes/', 'troubleshooting/', 'registry/', 'specs/',
     'get_started/', 'changelog/', 'comfy-cli/', 'snippets/', 'community/',
