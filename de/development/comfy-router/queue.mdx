@@ -2,7 +2,7 @@
 title: "Comfy Router-Anfragen in die Warteschlange stellen"
 sidebarTitle: "Anfragen in Warteschlange"
 description: "Comfy Router-Lauf absenden, Status abfragen und später über Warteschlangen-Routen oder Python- und TypeScript-SDKs abrufen oder abbrechen."
-translationSourceHash: 2d60a78d
+translationSourceHash: 1cb97acd
 translationFrom: development/comfy-router/queue.mdx
 translationBlockHashes:
   "_intro": bb9adff0
@@ -10,8 +10,9 @@ translationBlockHashes:
   "Queue routes": e666df87
   "Submit and collect a request": 8e776a91
   "Queue response shapes": 5d24692b
-  "Idempotency and billing": b03b4156
-  "Queue error responses": 01118a93
+  "Save outputs to your workspace": fd6ac22c
+  "Idempotency and billing": 13db3c04
+  "Queue error responses": 20a13cff
   "Next": af716b3d
 ---
 
@@ -266,11 +267,41 @@ Eine Anfrage, die ohne Erfolg abgeschlossen wurde, ist `COMPLETED` mit einem `er
 
 **Abbrechen.** `202` mit `CANCELLATION_REQUESTED` bedeutet, dass die Anfrage akzeptiert wurde, nicht dass der Lauf gestoppt ist. Ein Lauf, der beim Partner bereits auf dem Weg ist, kann trotzdem abgeschlossen werden, und eine beim Partner abgeschlossene Generierung wird in Rechnung gestellt, unabhängig davon, ob jemand sie abruft. Lesen Sie danach den Status: Eine wirksam gewordene Stornierung erscheint als `COMPLETED` mit `error_type: cancelled`. Eine Anfrage, die vor der Ausführung abgelaufen ist, zeigt auf dieselbe Weise `queue_timeout`. Eine bereits abgeschlossene Anfrage antwortet mit `409` und `ALREADY_COMPLETED`.
 
+## Ausgaben im Workspace speichern
+
+Ergebnis-Links aus der Warteschlange laufen nach 24 Stunden ab. Wenn Sie die generierten Dateien in Ihrem Comfy-Cloud-Workspace behalten möchten, senden Sie `persist_outputs=true` beim Absenden in die Warteschlange:
+
+```bash
+curl "$BASE/requests?persist_outputs=true" \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "a red teapot on a windowsill, morning light"}'
+```
+
+Verwenden Sie dasselbe `$BASE` wie unter [Anfrage einreichen und Ergebnis abholen](#anfrage-einreichen-und-ergebnis-abholen): `https://api.comfy.org/v2/models/{provider}/{model}`. Der Request-Body bleibt unverändert.
+
+Nach einem erfolgreichen Lauf kopiert Router jede generierte Mediendatei in die Assets dieses Workspace. Die Dateien heißen `output-1.jpg`, `output-2.png` und so weiter. Die Nummer ist die Position der Ausgabe, und die Dateiendung entspricht der jeweiligen Datei. Jedes Asset trägt das Tag `source:router-api` und Metadaten von `router` (`model`, `request_id` und `output_index`), damit Sie es wieder der Anfrage zuordnen können. Die Dateien werden wie andere Ausgabe-Assets des Workspace aufbewahrt; sie laufen nicht mit den 24-Stunden-Ergebnis-Links ab.
+
+Die Generierung wird genauso abgerechnet wie ein Lauf in der Warteschlange ohne dieses Flag. Das Speichern erfolgt, nachdem die Anfrage bereits abgeschlossen und abgerechnet ist, ein fehlgeschlagenes Speichern ändert daher weder die Abbuchung noch den Status der Anfrage oder das Ergebnis, das Sie abholen. Die Status- und Ergebnisantworten enthalten weder Asset-IDs noch einen Speicherstatus. Suchen Sie die Dateien unter den Assets des Workspace. Holen Sie das Ergebnis zügig ab, wenn Sie die kurzlebigen Links noch benötigen.
+
+Das Speichern gilt für Läufe in der Warteschlange, deren abgeschlossene Ausgabe eine generierte Medien-URL enthält. Einige Modelle lassen sich so nicht speichern, etwa solche, die nur Inline-Bytes zurückgeben. Lässt sich ein Lauf nicht speichern, wird die Generierung trotzdem abgeschlossen und kann wie gewohnt abgeholt werden. Pro Anfrage werden höchstens 16 Dateien gespeichert, und jede Datei kann bis zu 512 MiB groß sein.
+
+Weggelassen oder `false` (der Standard): Es wird nichts gespeichert. Akzeptiert werden nur `true` und `false`; jeder andere Wert wird mit `400` und `error_type: invalid_input` abgelehnt. Die synchrone Route unterstützt die Option nicht: `persist_outputs=true` bei `POST /v2/models/{provider}/{model}` wird mit `400` und `error_type: invalid_input` abgelehnt. Verwenden Sie das Absenden in die Warteschlange.
+
+Ein Workspace, in dem die Null-Datenaufbewahrung (Zero Data Retention) aktiviert ist, kann niemals Ausgaben speichern und wird mit `403` und `error_type: persist_outputs_forbidden` abgelehnt. Es wird nichts in die Warteschlange gestellt und nichts berechnet. Senden Sie erneut ohne `persist_outputs`, um die Anfrage ohne Speichern auszuführen, oder fragen Sie einen Workspace-Administrator nach der Aufbewahrungseinstellung des Workspace. Lässt sich die Aufbewahrungseinstellung des Workspace noch nicht bestätigen, wird das Absenden mit `503` und `error_type: service_unavailable` abgelehnt; versuchen Sie es mit Backoff erneut.
+
+Ein erneutes Absenden mit demselben `Idempotency-Key` muss denselben Wert für `persist_outputs` senden wie das Original, sonst wird es mit `409` abgelehnt.
+
+Die `submit()`-Helfer der Python- und TypeScript-SDKs nehmen diese Option nicht an. Senden Sie sie als Query-Parameter beim Absenden in die Warteschlange, wie im curl-Beispiel oben.
+
+Die [API-Referenz](/de/development/comfy-router/reference#endpoints) dokumentiert den Parameter beim Absenden in die Warteschlange.
+
 ## Idempotenz und Abrechnung
 
 - **Gleiche Abbuchung wie bei der synchronen Route.** Abgerechnet wird, wenn der Anbieter Comfy abrechnet. Die Zeit, die in der Warteschlange verbracht wird, wird nicht berechnet.
 - **Ein `Idempotency-Key` pro Absenden.** Das SDK erzeugt für jeden `submit`-Aufruf einen neuen Schlüssel, sodass zwei bewusste Absenden derselben Eingabe zwei Anfragen sind. Ein erneuter Versuch desselben Aufrufs unter demselben Schlüssel stellt keinen zweiten Lauf in die Warteschlange: Er gibt das ursprüngliche Handle mit `Idempotent-Replayed: true` zurück. Übergeben Sie Ihren eigenen Schlüssel, wenn eine verlorene Antwort Sie den `request_id` kosten könnte. Siehe [Headers](/de/development/comfy-router/headers).
-- **Ergebnisse laufen ab.** Eine abgeschlossene Anfrage wird nach ihrem Abschluss 24 Stunden lang aufbewahrt. Danach antworten der Status- und der Ergebnis-Abruf mit `410`, und das Ergebnis ist nicht mehr vorhanden. Holen Sie die Ergebnisse zeitnah ab und laden Sie alle Asset-URLs herunter, die die Ausgabe enthält.
+- **Ergebnisse laufen ab.** Eine abgeschlossene Anfrage wird nach ihrem Abschluss 24 Stunden lang aufbewahrt. Danach antworten der Status- und der Ergebnis-Abruf mit `410`, und das Ergebnis ist nicht mehr vorhanden. Holen Sie die Ergebnisse zeitnah ab und laden Sie alle Asset-URLs herunter, die die Ausgabe enthält. Um die Dateien stattdessen in Ihrem Workspace zu behalten, siehe [Ausgaben im Workspace speichern](#ausgaben-im-workspace-speichern).
 - **Auch Polls sind Anfragen.** Status- und Ergebnis-Abrufe zählen zur [Anfrage-Rate pro Aufrufer](/de/development/comfy-router/limitations#anfragen-sind-pro-aufrufer-ratenbegrenzt). Beachten Sie `Retry-After`, statt in einem festen kurzen Intervall zu pollen.
 
 ## Fehlerantworten der Warteschlange
@@ -278,7 +309,8 @@ Eine Anfrage, die ohne Erfolg abgeschlossen wurde, ist `COMPLETED` mit einem `er
 | Status | `X-Comfy-Error-Type` | Bedeutung |
 | --- | --- | --- |
 | `402` | `insufficient_credits` | Der Workspace kann den Lauf nicht finanzieren. Es wird nichts in die Warteschlange gestellt und nichts berechnet, und derselbe `Idempotency-Key` kann erneut gesendet werden, sobald er gedeckt ist. |
-| `403` | `not_enabled` | Dieser Aufrufer kann die Warteschlange nicht nutzen: ein Schlüssel ohne dahinterliegenden Workspace (Legacy-Schlüssel, die älter sind als Workspaces), eine Bring-your-own-Key-Anfrage oder ein Modell, das die Warteschlange nicht ausführen kann. Endgültig für diese Anfrage, nicht erneut versuchen. |
+| `403` | `not_enabled` | Dieser Aufrufer kann die Warteschlange nicht nutzen: ein Schlüssel ohne dahinterliegenden Workspace (Legacy-Schlüssel, die älter sind als Workspaces), eine Bring-your-own-Key-Anfrage oder ein Modell, das die Warteschlange nicht ausführen kann. Derselbe Fehler-Bucket wird auch zurückgegeben, wenn `persist_outputs=true` gesetzt ist und das Speichern von Ausgaben in dieser Umgebung nicht aktiviert ist; senden Sie erneut ohne das Flag, um die Anfrage ohne Speichern auszuführen. Endgültig für diese Anfrage, nicht erneut versuchen. |
+| `403` | `persist_outputs_forbidden` | Für den Workspace ist die Null-Datenaufbewahrung aktiviert, daher kann die Ausgabe nicht gespeichert werden. Es wird nichts in die Warteschlange gestellt und nichts berechnet. Senden Sie erneut ohne `persist_outputs`, oder fragen Sie einen Workspace-Administrator nach der Aufbewahrungseinstellung des Workspace. |
 | `404` | `model_not_found` | Die ID `{provider}/{model}` verweist auf kein Router-Modell. |
 | `404` | `request_not_found` | Für diesen Aufrufer und dieses Modell existiert keine Anfrage mit dieser ID. |
 | `409` | `concurrency_limit_exceeded` | Derselbe `Idempotency-Key` wird noch aufgenommen. Warten Sie `Retry-After` ab und senden Sie denselben Schlüssel erneut, um das ursprüngliche Handle zu erhalten. |
