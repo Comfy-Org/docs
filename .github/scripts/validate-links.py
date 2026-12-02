@@ -40,7 +40,7 @@ LOCALES = {
     'ru': {
         'name': 'Russian',
         'doc_dirs': ('ru', 'snippets/ru'),
-        'link_prefixes': ('/ru/', '/snippets/ru/', '/images/ru/'),
+        'link_prefixes': ('/ru/', '/snippets/ru/'),
     },
 }
 
