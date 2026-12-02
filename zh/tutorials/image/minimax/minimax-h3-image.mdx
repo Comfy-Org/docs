@@ -1,0 +1,248 @@
+---
+title: "MiniMax-H3-Image：在 ComfyUI 中实现 16 MP 文生图与图像编辑"
+description: "在 ComfyUI 中运行 MiniMax-H3-Image：一个开放权重 checkpoint，即可在约 16 MP 下完成文生图与提示词驱动的图像编辑，并蒸馏至 6 步采样器步数。"
+sidebarTitle: "MiniMax H3 Image"
+translationSourceHash: 963a3caa
+translationFrom: tutorials/image/minimax/minimax-h3-image.mdx
+translationBlockHashes:
+  "_intro": 42477b29
+  "Key features": 6c823c76
+  "Templates": 5725ae7b
+  "Model downloads": 52fc666f
+  "Sampling and canvas size": 4f403250
+  "Reference images in image editing": 85ebff35
+  "Chaining edits": af25cc3c
+  "Prompt expander": 3a3bd375
+---
+
+import UpdateReminder from "/snippets/zh/tutorials/update-reminder.mdx"
+
+**MiniMax-H3-Image** 是 MiniMax 的开放权重图像模型，一个 checkpoint 同时覆盖文生图与图像编辑。其扩散 Transformer 为 33.1B 参数，采用 BF16 精度，并蒸馏为无需 CFG 的 6 步采样器。原生输出约为 16 MP，因此 4096 x 4096 的图像只需一次生成，而无需经过 upscale 链路。
+
+**相关链接**
+
+- [MiniMaxAI/MiniMax-H3-Image (Hugging Face)](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image)：官方模型卡与权重
+- [MiniMax-H3-Image (ModelScope)](https://modelscope.cn/models/minimax/MiniMax-H3-Image)：面向中国大陆的官方镜像
+- [MiniMax-AI/MiniMax-H3-Image (GitHub)](https://github.com/MiniMax-AI/MiniMax-H3-Image)：官方示例与 skill
+- [Comfy-Org/MiniMax-H3-Image (Hugging Face)](https://huggingface.co/Comfy-Org/MiniMax-H3-Image)：扩散模型与图像 VAE
+- [Comfy-Org/MiniMax-H3 (Hugging Face)](https://huggingface.co/Comfy-Org/MiniMax-H3)：该模型使用的 Qwen3-VL-32B 文本编码器
+- [MiniMaxAI/MiniMax-H3-Image-PE (Hugging Face)](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image-PE)：官方提示词扩展器
+
+## 主要特性
+
+- **在一个 checkpoint 中完成文生图与图像编辑**：无需加载单独的编辑模型
+- **6 步采样**：引导固定为 1，因此没有 CFG 计算，也不需要负面提示词
+- **原生约 16 MP**：4096 x 4096 至 6272 x 2688，无需额外的放大流程
+- **多参考图**：最多 16 张输入图像，在提示词中从 `<Picture 1>` 起依次引用
+- **可选的提示词扩展器**：将简短的请求转换为模型最容易理解的详细描述
+- **开放权重**：在 ComfyUI 中完全本地可控
+
+<UpdateReminder />
+
+## 模板
+
+该模型附带三个模板工作流。三者都需要 ComfyUI **0.45.0+**。文生图与图像编辑模板需要模板包 **0.11.104+**，角色替换模板需要 **0.11.115+**。
+
+### MiniMax-H3-Image 文生图 {#image_minimax_h3_image_t2i}
+
+用文本提示词生成图像。模板打开时即为 16 MP（1:1 时为 4096 x 4096），这是模型所针对的分辨率。如果 GPU 显存较小，或希望运行更快，可在分辨率选择器中把 `megapixels` 降到约 4 MP。
+
+<img src="https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/image_minimax_h3_image_t2i-1.webp" alt="MiniMax-H3-Image 文生图示例输出" />
+
+<CardGroup cols={1}>
+  <Card title="下载工作流" icon="download" href="https://github.com/Comfy-Org/workflow_templates/blob/main/templates/image_minimax_h3_image_t2i.json">
+    下载 JSON，或在模板库中搜索 “MiniMax-H3-Image: Text to Image”
+  </Card>
+</CardGroup>
+
+#### 对比设置
+
+下方网格展示了同一提示词和种子在不同 CFG 值和步数下的结果，采样器和调度器分别固定为 res_multistep 和 simple。带框的图像使用模板默认设置。模板没有 CFG 设置，相当于这里的 CFG 1。横向看一行，可以看到 CFG 变化带来的影响；纵向看一列，可以看到增加步数带来的变化。
+
+![MiniMax-H3-Image 在 CFG 1 到 10、四种步数下的结果，使用 res_multistep 和 simple。模板默认设置已用框标出。](/images/tutorial/settings-grids/minimax-h3.webp)
+
+Comfy Hub 上的完整网格包含 CFG、步数、采样器和调度器的所有组合。选择将哪两个设置分别排成行和列，设置另外两个，然后点击图像放大查看，或将两张图并排对比。将任意图像拖入 ComfyUI，即可加载使用这些设置的工作流。
+
+<Card title="打开完整设置网格" icon="table-cells" href="https://comfy.org/hub/workflows/minimax-h3-image-text-to-image-73f7d9c137e4?tab=grid&utm_source=docs&utm_medium=referral&utm_campaign=minimax-h3-image">
+  Comfy Hub 上此工作流的 4,400 张图像，使用同一提示词和种子。
+</Card>
+
+### MiniMax-H3-Image 图像编辑 {#image_minimax_h3_image_edit}
+
+通过描述改动来编辑图片。模板将来源图像加载为 `<Picture 1>`，根据你的指令生成能感知参考图的描述文本，并以一个前后对比节点收尾。
+
+<img src="https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/image_minimax_h3_image_edit-1.webp" alt="MiniMax-H3-Image 图像编辑示例输出" />
+
+<CardGroup cols={1}>
+  <Card title="下载工作流" icon="download" href="https://github.com/Comfy-Org/workflow_templates/blob/main/templates/image_minimax_h3_image_edit.json">
+    下载 JSON，或在模板库中搜索 “MiniMax-H3-Image: Image Edit”
+  </Card>
+</CardGroup>
+
+**输入素材**
+
+模板自带一张来源图像，在其 `Load Image` 节点中加载为 `<Picture 1>`。
+
+<CardGroup cols={1}>
+  <Card title="vintage_yellow_taxi.png" icon="image" href="https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/input/vintage_yellow_taxi.png">
+    模板所编辑的来源图像
+  </Card>
+</CardGroup>
+
+### MiniMax-H3-Image 角色替换 {#image_minimax_h3_image_character_swap}
+
+将照片中的人物替换为参考图像中的角色。模板将照片读作 `<Picture 1>`、将角色读作 `<Picture 2>`，保留照片的姿势、构图和光线，并沿用参考角色的面部、服装和材质。它使用同一个 checkpoint，并叠加强度为 1.0 的角色替换适配器。
+
+<img src="https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/image_minimax_h3_image_character_swap-1.webp" alt="MiniMax-H3-Image 角色替换：来源照片与替换结果" />
+
+<CardGroup cols={1}>
+  <Card title="下载工作流" icon="download" href="https://github.com/Comfy-Org/workflow_templates/blob/main/templates/image_minimax_h3_image_character_swap.json">
+    下载 JSON，或在模板库中搜索 “MiniMax-H3-Image: Character Swap”
+  </Card>
+</CardGroup>
+
+它与另外两个模板有两点不同。来源照片会缩放到 1 MP，使用示例图像时为 864 x 1152，这个尺寸同时就是输出尺寸。它也没有提示词扩展器：适配器是在简短编辑指令上训练的，因此请自行编写指令并指明引用对象，例如 “把 `<Picture 1>` 中的人物替换为 `<Picture 2>` 中的角色，保留场景、构图以及目标对象的姿势。”
+
+**输入素材**
+
+模板自带一张来源照片和一个参考角色。
+
+<CardGroup cols={2}>
+  <Card title="h3_char_swap_source.png" icon="image" href="https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/input/h3_char_swap_source.png">
+    待编辑的照片，读作第一张图
+  </Card>
+  <Card title="h3_char_swap_reference.png" icon="image" href="https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/input/h3_char_swap_reference.png">
+    要替换成的角色，读作第二张图
+  </Card>
+</CardGroup>
+
+## 模型下载
+
+文生图与图像编辑模板使用这四个文件，全部来自 Comfy-Org 镜像仓库。角色替换模板不使用提示词扩展器，另需一个由适配器作者发布的文件。
+
+<CardGroup cols={2}>
+  <Card title="扩散模型：minimax_h3_image_pruned_int8_convrot.safetensors" icon="download" href="https://huggingface.co/Comfy-Org/MiniMax-H3-Image/blob/main/diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors">
+    剪枝 INT8 DiT，21 GB。放入 <code>ComfyUI/models/diffusion_models/</code>
+  </Card>
+  <Card title="文本编码器：qwen3vl_32b_minimax_h3_int8_convrot.safetensors" icon="download" href="https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors">
+    Qwen3-VL-32B，INT8，25.28 GB。放入 <code>ComfyUI/models/text_encoders/</code>
+  </Card>
+  <Card title="提示词扩展器：qwen3.5_9b_w4a8_gptq.safetensors" icon="download" href="https://huggingface.co/Comfy-Org/Qwen3.5/blob/main/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors">
+    Qwen3.5 9B W4A8，7.34 GB。放入 <code>ComfyUI/models/text_encoders/</code>。仅文生图与图像编辑模板使用
+  </Card>
+  <Card title="VAE：minimax_h3_image_vae_fp16.safetensors" icon="download" href="https://huggingface.co/Comfy-Org/MiniMax-H3-Image/blob/main/vae/minimax_h3_image_vae_fp16.safetensors">
+    图像 VAE，FP16，1.17 GB。放入 <code>ComfyUI/models/vae/</code>
+  </Card>
+  <Card title="角色替换适配器：h3_image_character_swap_v1.safetensors" icon="download" href="https://huggingface.co/akatz-ai/MiniMax-H3-Image-Character-Swap-LoRA/resolve/main/h3_image_character_swap_v1.safetensors">
+    Rank-16 LoRA，155 MB，来自适配器的原始仓库。放入 <code>ComfyUI/models/loras/</code>
+  </Card>
+</CardGroup>
+
+**模型存储位置**
+
+```
+📂 ComfyUI/
+├── 📂 models/
+│   ├── 📂 diffusion_models/
+│   │   └── minimax_h3_image_pruned_int8_convrot.safetensors
+│   ├── 📂 loras/
+│   │   └── h3_image_character_swap_v1.safetensors
+│   ├── 📂 text_encoders/
+│   │   ├── qwen3vl_32b_minimax_h3_int8_convrot.safetensors
+│   │   └── qwen3.5_9b_w4a8_gptq.safetensors
+│   └── 📂 vae/
+│       └── minimax_h3_image_vae_fp16.safetensors
+```
+
+适配器位于 [akatz-ai/MiniMax-H3-Image-Character-Swap-LoRA](https://huggingface.co/akatz-ai/MiniMax-H3-Image-Character-Swap-LoRA)，基于 140 组配对编辑训练，并在上面的 INT8 checkpoint 上评估。使用适配器需遵循 MiniMax H3 Image 社区许可协议。
+
+## 采样与画布尺寸 {#sampling-and-canvas-size}
+
+所有模板均采用蒸馏调度方案：
+
+| 设置 | 值 |
+| --- | --- |
+| 采样器 | euler |
+| 调度器 | simple |
+| 步数 | 6 |
+| 引导（CFG） | 1 |
+| 降噪 | 1 |
+
+引导值为 1 时不存在无分类器引导（classifier-free guidance）过程，因此模板中不携带负面提示词。请把所有你想要的内容，包括需要避免的内容，都写进正向提示词中。
+
+原生输出约为 16 MP。每条边都生成于 32 px 的倍数，任意宽度和高度均可接受。以下尺寸覆盖了常见的比例：
+
+| 宽高比 | 尺寸（宽度 x 高度） |
+| --- | --- |
+| 1:1 | 4096 x 4096 |
+| 4:3 | 4736 x 3552 |
+| 3:4 | 3552 x 4736 |
+| 3:2 | 5024 x 3360 |
+| 2:3 | 3360 x 5024 |
+| 16:9 | 5472 x 3072 |
+| 9:16 | 3072 x 5472 |
+| 21:9 | 6272 x 2688 |
+
+更小的画布同样可行，且耗时更少。在文生图模板中，分辨率选择器分别设置宽高比和目标百万像素数，因此从 4 MP 起、直到选择器上限 16 MP 的任意尺寸，都只需调整一处设置。
+
+## 图像编辑中的参考图像
+
+图像编辑模板会将来源图像作为 `<Picture 1>` 发送给模型。额外图像会按顺序标记为 `<Picture 2>`、`<Picture 3>`，最多支持 16 个参考图像，提示词通过各自的标签来引用。第一张图像是待编辑的图像，其余图像提供身份、道具、材质或构图，因此简短的指令就够了：把 `<Picture 1>` 中的车辆换成 `<Picture 2>` 中的车辆。
+
+要添加参考图像，请在工作流中再放置一个 `Load Image` 节点，并将其同时连接到提示词生成步骤和条件节点。请保持条件节点上的 VAE 输入已连接：模板已经接好，接入 VAE 时参考图还会作为图像 latent 参与条件，编辑结果更贴合来源图像。参考图的短边至少要有 1024 px，需要保住身份时用 2048 px：节点会自行缩放，低于 1024 px 的图像会被放大（多出来的像素只是插值），超过 2048 px 的细节会被丢弃。
+
+不启用缩放节点时，编辑结果与来源图像同样大小。启用后可以按设定的目标尺寸生成：在当前模板包中是 16 MP，而模板包 0.11.104 中它处于旁路状态、目标值为 1 MP，需要选中后按 `Ctrl-B` 启用再设置目标值。内存不足时在采样前降低目标值。
+
+模型读取要编辑的图像时短边最多 2048 px，相当于 1:1 约 4 MP、16:9 约 7 MP。目标尺寸超过这个范围时，多出来的是模型生成的细节，而不是来源图像的细节；需要细节时把目标设成这个大小，之后再放大结果。
+
+### 编写编辑提示词
+
+扩展器开着时，一句简短指令就够了：它会把你的文字改写成模型最好读的结构。关掉扩展器自己写时，沿用同样的结构。
+
+1. **先讲元素，再给它编号**：`The woman in a red coat in <Picture 1> is <Subject 1>`，带上足够指认出她的可见细节。每个定义都要写明对应的 `<Picture N>`。
+2. **描述目标图像，再逐个说明主体的结果**：`<Subject 1> is fully preserved`，或 `<Subject 1> is partially preserved; her face and coat remain, while her pose changes to a lean toward <Subject 2>`。
+3. **只写改动的和新增的内容**：被删除对象留下的表面写在这里，编辑要加的文字也写在这里。
+
+参考图里没有来源的内容不占主体编号。被删除的元素用 `<Picture N>` 在目标描述里提一次，然后写它留下的区域。
+
+`<Subject N>` 只是文本编码器读到的措辞，采样器并不强制执行，真正约束编辑的是描述本身。要写明什么改、什么不变，不要指望参考图自动带过去。官方编辑示例展示了完整结构：[revised_prompt.edit.txt](https://github.com/MiniMax-AI/MiniMax-H3-Image/blob/main/examples/revised_prompt.edit.txt)。
+
+### 放大与修复图片
+
+编辑工作流也能自己完成第二遍放大，不需要另加放大模型。在带 `scale total pixels` 的 `Resize Image/Mask` 节点上设置目标尺寸（模板里是 16 MP），并关掉 `Boolean (Enable PE?)` 节点的开关。如果你的模板包把这个节点设为旁路，先选中它按 `Ctrl-B` 启用。
+
+```text
+Re-render and sharpen as if the photo were taken with a 50 mm lens. Remove noise and compression artifacts. Improve skin, hair, eye and fabric detail while keeping pose, identity, and colors.
+```
+
+镜头描述按原图的拍摄条件来写。关闭扩展器后指令原样送进模型；开启时扩展器会写出一张新图的描述，还会加入你没有要求的内容。
+
+整帧是重新生成而不是局部修补，所以这是带新增细节的放大，不是忠实复制。目标尺寸接近模型读取原图的大小（1:1 约 4 MP）时，姿态、身份和颜色更容易保住，因为超过 2048 px 短边的部分都是生成的。提示词没写到的部分都可能变化，目标尺寸大时皮肤质感可能变得油亮、显老。
+
+### 保持画面局部不变
+
+采样器在遮罩为 `0` 的位置返回原 latent，其余重新生成，这是保住画面一部分的唯一方式。
+
+1. 在 MaskEditor 里把要重新生成的区域涂成白色（右键 `Load Image` 节点，选 **Open in MaskEditor**），把它的 **MASK** 输出接到 `Set Latent Noise Mask`。原图没有 alpha 通道时读到的是全黑遮罩，等于整帧都保留。
+2. 用 `VAE Encode` 编码条件节点图像输入上已有的那张图。条件节点输出的 `LATENT` 只是按 `width`、`height` 生成的空画布；接到 `latent_image` 上的 latent 才决定输出尺寸。
+3. `positive` 保持连接，把遮罩后的 latent 接到采样器的 `latent_image`。
+
+遮罩会重采样到 latent 网格，一格 16 px，所以比物体向外扩约 16 px 并羽化边缘，接触阴影才会留在重新生成的范围内。
+
+提示词仍然描述整张成品图，遮罩只决定哪些像素被复制。保留的像素来自 VAE 往返，是重新编码后的结果而不是原始像素。按模型读取原图的大小（1:1 约 4 MP）跑，保留区和重新生成区的细节才在同一水平。
+
+## 连续编辑
+
+每次编辑都是完整重绘，而不是局部修补：采样器以你的图像为参考，用 denoise 1 从零生成一张新图。把编辑结果再送回去，整幅画面就会以它为参考重新绘制，叠加几轮后会逐渐偏移，最明显的是背景高光过曝。
+
+让 `<Picture 1>` 保持原图，把所有改动写进同一条指令。只有当后续改动依赖上一轮才生成的内容时才需要连续编辑，此时把上一轮保存的输出重新加载为 `<Picture 1>`。
+
+## 提示词扩展器
+
+文生图与图像编辑模板都在采样器之前放置了一个文本生成步骤。在文生图模板中，它会把提示词改写为一段详细的英文描述。在图像编辑模板中，它会把简短的指令转换为一段带有参考信息的、对已完成图像的描述。
+
+MiniMax-H3-Image 的官方扩展器是一个 Qwen3.8-27B FP4 模型，发布在 [MiniMaxAI/MiniMax-H3-Image-PE](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image-PE)。模板使用的是更轻量的 Qwen3.5 9B W4A8 版本，因此扩展器可以与 21 GB 的 diffusion 模型一起装在单张 GPU 上。
+
+文生图与图像编辑模板默认都开启扩展器，因此提示词会在采样前被改写。关闭扩展器，提示词就会按原样送入模型。
+
+涉及人物一致性的编辑，请保持关闭。扩展器的描述会在采样器处替换你的指令，决定编辑走向的是这个 9B 模型对参考图的描述，而不是你的措辞。图片无论如何都会送进条件节点；人物必须保持可辨识时，请自己撰写这段描述。

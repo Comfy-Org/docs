@@ -254,11 +254,41 @@ A request that finished without succeeding is `COMPLETED` with an `error_type`, 
 
 **Cancel.** `202` with `CANCELLATION_REQUESTED` means the ask was accepted, not that the run has stopped. A run already on the wire at the partner may complete anyway, and a partner generation that completes is charged whether or not anyone collects it. Read the status afterwards: a cancellation that took effect shows as `COMPLETED` with `error_type: cancelled`. A request that aged out before it could run shows `queue_timeout` the same way. A request that had already finished answers `409` with `ALREADY_COMPLETED`.
 
+## Save outputs to your workspace
+
+Queued result links expire after 24 hours. To keep the generated files in your Comfy Cloud workspace, send `persist_outputs=true` on the queued submit:
+
+```bash
+curl "$BASE/requests?persist_outputs=true" \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "a red teapot on a windowsill, morning light"}'
+```
+
+Use the same `$BASE` as in [Submit and collect a request](#submit-and-collect-a-request): `https://api.comfy.org/v2/models/{provider}/{model}`. The request body is unchanged.
+
+After a successful run, Router copies each generated media file into that workspace's assets. Files are named `output-1.jpg`, `output-2.png`, and so on. The number is the output's position, and the extension matches the file. Each asset is tagged `source:router-api` and carries `router` metadata (`model`, `request_id`, and `output_index`) so you can match it back to the request. The files are kept like other workspace output assets; they do not expire with the 24-hour result links.
+
+The generation is billed the same as a queued run without the flag. The save runs after the request has already finished and been charged, so a save that fails does not change the charge, the request status, or the result you collect. The status and result responses do not include asset IDs or a save status. Look for the files in the workspace's assets. Collect the result promptly if you still need the short-lived links.
+
+Saving applies to queued runs whose finished output includes a generated media URL. Some models cannot be saved this way, including ones that return only inline bytes. If a run cannot be saved, the generation still completes and can still be collected as usual. At most 16 files are saved from one request, and each file can be up to 512 MiB.
+
+Omitted, or `false` (the default): nothing is saved. Only `true` and `false` are accepted; any other value is refused `400` with `error_type: invalid_input`. The synchronous route does not support the option: `persist_outputs=true` on `POST /v2/models/{provider}/{model}` is refused `400` with `error_type: invalid_input`. Use the queued submit.
+
+A workspace with zero data retention enabled can never save outputs, and is refused `403` with `error_type: persist_outputs_forbidden`. Nothing is queued or charged. Submit again without `persist_outputs` to run the request without saving, or ask a workspace admin about the workspace's retention setting. If the workspace's retention setting cannot be confirmed yet, the submit is refused `503` with `error_type: service_unavailable`; retry with backoff.
+
+A resubmit with the same `Idempotency-Key` must send the same `persist_outputs` value as the original, or it is refused `409`.
+
+The Python and TypeScript SDKs' `submit()` helpers do not take this option. Send it as the query parameter on the queued submit, as in the curl example above.
+
+The [API reference](/development/comfy-router/reference#endpoints) documents the parameter on the queued submit.
+
 ## Idempotency and billing
 
 - **Same charge as the synchronous route.** You are billed when the provider bills Comfy. Time spent waiting in the queue is not charged.
 - **One `Idempotency-Key` per submit.** The SDK mints a fresh key per `submit` call, so two deliberate submits of the same input are two requests. A retry of the same call under the same key does not queue a second run: it returns the original handle with `Idempotent-Replayed: true`. Pass your own key when a lost response could have cost you the `request_id`. See [Headers](/development/comfy-router/headers).
-- **Results expire.** A finished request is kept for 24 hours after it completes. After that, the status and result reads answer `410` and the result is gone. Collect promptly and download any asset URLs the output carries.
+- **Results expire.** A finished request is kept for 24 hours after it completes. After that, the status and result reads answer `410` and the result is gone. Collect promptly and download any asset URLs the output carries. To keep the files in your workspace instead, see [Save outputs to your workspace](#save-outputs-to-your-workspace).
 - **Polls are requests too.** Status and result reads count towards the [per-caller request rate](/development/comfy-router/limitations#requests-are-rate-limited-per-caller). Honour `Retry-After` rather than polling on a fixed short interval.
 
 ## Queue error responses
@@ -266,7 +296,8 @@ A request that finished without succeeding is `COMPLETED` with an `error_type`, 
 | Status | `X-Comfy-Error-Type` | Meaning |
 | --- | --- | --- |
 | `402` | `insufficient_credits` | The workspace cannot fund the run. Nothing is queued or charged, and the same `Idempotency-Key` can be re-sent once it is funded. |
-| `403` | `not_enabled` | This caller cannot use the queue: a key with no workspace behind it (legacy keys that predate workspaces), a bring-your-own-key request, or a model the queue cannot run. Terminal for that request, do not retry. |
+| `403` | `not_enabled` | This caller cannot use the queue: a key with no workspace behind it (legacy keys that predate workspaces), a bring-your-own-key request, or a model the queue cannot run. The same bucket is also returned when `persist_outputs=true` and saving outputs is not turned on in this environment; submit again without the flag to run the request without saving. Terminal for that request, do not retry. |
+| `403` | `persist_outputs_forbidden` | The workspace has zero data retention enabled, so the output cannot be saved. Nothing is queued or charged. Submit again without `persist_outputs`, or ask a workspace admin about the workspace's retention setting. |
 | `404` | `model_not_found` | The `{provider}/{model}` ID resolves to no Router model. |
 | `404` | `request_not_found` | No request with that ID exists for this caller and model. |
 | `409` | `concurrency_limit_exceeded` | The same `Idempotency-Key` is still being admitted. Wait the `Retry-After` and re-send the same key to get the original handle. |

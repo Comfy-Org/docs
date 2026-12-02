@@ -264,11 +264,41 @@ Una solicitud que finalizó sin éxito es `COMPLETED` con un `error_type`, que l
 
 **Cancelar.** `202` con `CANCELLATION_REQUESTED` significa que la solicitud se aceptó, no que la ejecución se haya detenido. Una ejecución que ya está en curso en el socio puede completarse de todos modos, y una generación del socio que se completa se cobra tanto si alguien la recoge como si no. Consulta el estado después: una cancelación que surtió efecto aparece como `COMPLETED` con `error_type: cancelled`. Una solicitud que caducó antes de poder ejecutarse muestra `queue_timeout` de la misma manera. Una solicitud que ya había finalizado responde `409` con `ALREADY_COMPLETED`.
 
+## Guardar los resultados en tu espacio de trabajo
+
+Los enlaces de resultado de la cola caducan a las 24 horas. Para conservar los archivos generados en tu espacio de trabajo de Comfy Cloud, envía `persist_outputs=true` en el envío a la cola:
+
+```bash
+curl "$BASE/requests?persist_outputs=true" \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "a red teapot on a windowsill, morning light"}'
+```
+
+Usa el mismo `$BASE` que en [Enviar y recoger una solicitud](#enviar-y-recoger-una-solicitud): `https://api.comfy.org/v2/models/{provider}/{model}`. El cuerpo de la solicitud no cambia.
+
+Tras una ejecución correcta, Router copia cada archivo multimedia generado en los recursos de ese espacio de trabajo. Los archivos se llaman `output-1.jpg`, `output-2.png`, y así sucesivamente. El número es la posición de la salida y la extensión coincide con el archivo. Cada recurso lleva la etiqueta `source:router-api` y metadatos `router` (`model`, `request_id` y `output_index`) para que puedas relacionarlo con la solicitud. Los archivos se conservan como los demás recursos de salida del espacio de trabajo; no caducan con los enlaces de resultado de 24 horas.
+
+La generación se factura igual que una ejecución en cola sin el indicador. El guardado se ejecuta después de que la solicitud ya ha terminado y se ha cobrado, así que un guardado fallido no cambia el cargo, el estado de la solicitud ni el resultado que recoges. Las respuestas de estado y de resultado no incluyen identificadores de recursos ni un estado de guardado. Busca los archivos en los recursos del espacio de trabajo. Recoge el resultado de inmediato si todavía necesitas los enlaces de corta duración.
+
+El guardado se aplica a las ejecuciones en cola cuya salida finalizada incluye una URL de medio generado. Algunos modelos no se pueden guardar de esta forma, incluidos los que solo devuelven bytes intercalados. Si una ejecución no se puede guardar, la generación igual se completa y se puede recoger con normalidad. Se guardan como máximo 16 archivos por solicitud, y cada archivo puede tener hasta 512 MiB.
+
+Si se omite, o si es `false` (el valor predeterminado), no se guarda nada. Solo se aceptan `true` y `false`; cualquier otro valor se rechaza con `400` y `error_type: invalid_input`. La ruta síncrona no admite la opción: `persist_outputs=true` en `POST /v2/models/{provider}/{model}` se rechaza con `400` y `error_type: invalid_input`. Usa el envío a la cola.
+
+Un espacio de trabajo con retención cero de datos habilitada nunca puede guardar resultados, y se rechaza con `403` y `error_type: persist_outputs_forbidden`. No se encola ni se cobra nada. Vuelve a enviarla sin `persist_outputs` para ejecutar la solicitud sin guardar, o pregunta a un administrador del espacio de trabajo por la configuración de retención. Si todavía no se puede confirmar la configuración de retención del espacio de trabajo, el envío se rechaza con `503` y `error_type: service_unavailable`; reintenta con espera progresiva.
+
+Un reenvío con la misma `Idempotency-Key` debe enviar el mismo valor de `persist_outputs` que el original, o se rechaza con `409`.
+
+Los helpers `submit()` de los SDK de Python y TypeScript no aceptan esta opción. Envíala como parámetro de consulta en el envío a la cola, como en el ejemplo de curl anterior.
+
+La [Referencia de la API](/es/development/comfy-router/reference#endpoints) documenta el parámetro en el envío a la cola.
+
 ## Idempotencia y facturación
 
 - **El mismo cargo que en la ruta síncrona.** Se te factura cuando el proveedor factura a Comfy. El tiempo de espera en la cola no se cobra.
 - **Una `Idempotency-Key` por envío.** El SDK genera una clave nueva por cada llamada a `submit`, así que dos envíos deliberados de la misma entrada son dos solicitudes. Un reintento de la misma llamada con la misma clave no encola una segunda ejecución: devuelve el handle original con `Idempotent-Replayed: true`. Pasa tu propia clave cuando una respuesta perdida podría haberte costado el `request_id`. Consulta [Encabezados](/es/development/comfy-router/headers).
-- **Los resultados caducan.** Una solicitud finalizada permanece disponible durante 24 horas después de completarse. Después de eso, las lecturas de estado y resultado responden `410` y el resultado desaparece. Recoge el resultado de inmediato y descarga las URL de recursos que incluya la salida.
+- **Los resultados caducan.** Una solicitud finalizada permanece disponible durante 24 horas después de completarse. Después de eso, las lecturas de estado y resultado responden `410` y el resultado desaparece. Recoge el resultado de inmediato y descarga las URL de recursos que incluya la salida. Para conservar los archivos en tu espacio de trabajo, consulta [Guardar los resultados en tu espacio de trabajo](#guardar-los-resultados-en-tu-espacio-de-trabajo).
 - **Las consultas de sondeo también son solicitudes.** Las lecturas de estado y resultado cuentan para la [tasa de solicitudes por solicitante](/es/development/comfy-router/limitations#límite-de-tasa-de-solicitudes-por-solicitante). Respeta `Retry-After` en lugar de sondear a un intervalo corto fijo.
 
 ## Respuestas de error de la cola
@@ -276,7 +306,8 @@ Una solicitud que finalizó sin éxito es `COMPLETED` con un `error_type`, que l
 | Estado | `X-Comfy-Error-Type` | Significado |
 | --- | --- | --- |
 | `402` | `insufficient_credits` | El espacio de trabajo no puede financiar la ejecución. No se encola ni se cobra nada, y puedes reenviar la misma `Idempotency-Key` una vez que se haya financiado. |
-| `403` | `not_enabled` | Este solicitante no puede usar la cola: una clave sin un espacio de trabajo detrás (claves clásicas anteriores a los espacios de trabajo), una solicitud de bring-your-own-key, o un modelo que la cola no puede ejecutar. Es terminal para esa solicitud, no reintentes. |
+| `403` | `not_enabled` | Este solicitante no puede usar la cola: una clave sin un espacio de trabajo detrás (claves clásicas anteriores a los espacios de trabajo), una solicitud de bring-your-own-key, o un modelo que la cola no puede ejecutar. El mismo bucket se devuelve también cuando `persist_outputs=true` y el guardado de resultados no está activado en este entorno; vuelve a enviar la solicitud sin el indicador para ejecutarla sin guardar. Es terminal para esa solicitud, no reintentes. |
+| `403` | `persist_outputs_forbidden` | El espacio de trabajo tiene habilitada la retención cero de datos, así que no se puede guardar el resultado. No se encola ni se cobra nada. Vuelve a enviarla sin `persist_outputs`, o pregunta a un administrador del espacio de trabajo por la configuración de retención. |
 | `404` | `model_not_found` | El ID `{provider}/{model}` no corresponde a ningún modelo de Router. |
 | `404` | `request_not_found` | No existe ninguna solicitud con ese ID para este solicitante y modelo. |
 | `409` | `concurrency_limit_exceeded` | La misma `Idempotency-Key` todavía se está admitiendo. Espera el `Retry-After` y reenvía la misma clave para obtener el identificador original. |
