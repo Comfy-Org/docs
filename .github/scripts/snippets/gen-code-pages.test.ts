@@ -867,6 +867,18 @@ describe("renderDerivedPage: the modality line under the intro", () => {
 
 describe("per-model notices", () => {
   const ROOT = join(import.meta.dir, "../../..");
+  test("catalog-only schemas warn above the runnable examples", () => {
+    for (const model of ["fal/crystal-upscaler", "fal/crystal-video-upscaler"]) {
+      const page = renderDerivedPage(model, loadModelSchema(model)!);
+      expect(page).toContain(`<Warning>\nComfy Router lists \`${model}\` in its catalog but does not accept requests for this model. The examples below show the request format only.\n</Warning>\n\n## Quick start`);
+    }
+  });
+
+  test("a schema without the catalog-only notice renders no warning", () => {
+    const model = "fal/h3-max";
+    expect(renderDerivedPage(model, loadModelSchema(model)!)).not.toContain("<Warning>");
+  });
+
   test("the retiring xAI image models carry the migration notice on their generated pages", () => {
     for (const model of ["xai/grok-imagine-image-quality", "xai/grok-imagine-image-pro"]) {
       expect(MODEL_NOTICES[model]).toContain("https://docs.x.ai/developers/migration/imagine-image-quality-nov-2");

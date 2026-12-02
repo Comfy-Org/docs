@@ -607,6 +607,7 @@ type ModelSchema = {
   outputExample?: unknown;
   /** Media type the 200 response is keyed under; unset only when the 200 publishes no content. */
   outputMediaType?: string;
+  catalogOnly?: boolean;
   components: Record<string, any>;
   /** From `x-comfy-router-input-modalities`; unset on a document that predates it. */
   inputModalities?: string[];
@@ -777,6 +778,9 @@ export function loadModelSchema(model: string): ModelSchema | null {
   if (!op) throw new Error(`router-schemas/${model}.json: no POST ${ROUTE}/${model} operation`);
   const req = op.requestBody?.content?.["application/json"];
   const res = outputContent(op.responses?.["200"]?.content);
+  // The mirrored output schema carries the catalog-only notice, even though
+  // the model has a published request shape and a response example.
+  const outputDescription = res?.schema?.description;
   return {
     authored: doc["x-comfy-input-schema-authored"] !== false,
     input: req?.schema,
@@ -784,6 +788,8 @@ export function loadModelSchema(model: string): ModelSchema | null {
     output: res?.schema,
     outputExample: res?.example ?? res?.schema?.example,
     outputMediaType: res?.mediaType,
+    catalogOnly: typeof outputDescription === "string" &&
+      /^COMFY ROUTER DOES NOT RUN THIS MODEL TODAY\./m.test(outputDescription),
     components: doc.components?.schemas ?? {},
     ...readModalities(doc),
     ...readRelations(model, doc),
@@ -1211,8 +1217,12 @@ export const MODEL_NOTICES: Record<string, string> = {
 };
 
 /** The notices for every model a page documents, each once, as `<Warning>` blocks. */
-export function modelNotices(models: string[]): string {
-  return [...new Set(models.map((model) => MODEL_NOTICES[model]).filter(Boolean))]
+export function modelNotices(models: string[], catalogOnlyModels: string[] = []): string {
+  const notices = models.map((model) => MODEL_NOTICES[model]).filter(Boolean);
+  for (const model of catalogOnlyModels) {
+    notices.push(`Comfy Router lists \`${model}\` in its catalog but does not accept requests for this model. The examples below show the request format only.`);
+  }
+  return [...new Set(notices)]
     .map((notice) => `\n<Warning>\n${notice}\n</Warning>\n`)
     .join("");
 }
@@ -1225,16 +1235,16 @@ function renderPage(spec: Spec, dir: string): string {
   const setup = `Create a key in [your Comfy workspace](https://platform.comfy.org/profile/api-keys?onboarding=router) and export it as \`COMFY_API_KEY\`. The Python and TypeScript snippets use the Comfy SDKs (\`pip install comfy-sdk\` and \`npm install @comfyorg/sdk\`); the cURL snippet is the same call over raw HTTP.`;
   // Every model this page documents, with the legs its own schema document
   // publishes. A spec with no aliased model renders no section at all.
-  const serving = servingProvidersSection(spec.variants.map((v) => ({ model: v.model, legs: loadModelSchema(v.model)?.altProviders ?? [] })));
+  const variants = spec.variants.map(({ model }) => ({ model, schema: loadModelSchema(model) }));
+  const serving = servingProvidersSection(variants.map(({ model, schema }) => ({ model, legs: schema?.altProviders ?? [] })));
   const after = serving ? `\n\n${serving}` : "";
   // One modality line for the page, and only when every model on it publishes the
   // same pair: a multi-model page whose variants differ says nothing rather than
   // describing the first variant as if it were all of them.
-  const lines = spec.variants.map((v) => {
-    const s = loadModelSchema(v.model);
-    return modalityLine(s?.inputModalities, s?.outputModalities);
-  });
+  const lines = variants.map(({ schema }) => modalityLine(schema?.inputModalities, schema?.outputModalities));
   const modalities = lines.every((l) => l === lines[0]) ? lines[0] : "";
+  const notices = modelNotices(variants.map(({ model }) => model),
+    variants.filter(({ schema }) => schema?.catalogOnly).map(({ model }) => model));
   let body: string;
   if (!both) {
     body = `## Quick start\n\n${setup}\n\n${quickStart(spec.variants[0], spec)}${after}\n\n${sections(spec.variants[0], spec, false)}`;
@@ -1257,7 +1267,7 @@ sidebarTitle: ${JSON.stringify(spec.name)}
 ${previewNotice.imports}${queueNotice.imports}import RouterCodeFooter from "/snippets/comfy-router/model-code-footer.mdx";
 
 ${spec.intro ?? `API Reference for ${spec.name}. ${spec.summary.replace(/\s+/g, " ").trim()}`}
-${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${modelNotices(spec.variants.map((v) => v.model))}
+${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${notices}
 ${body}
 
 <RouterCodeFooter />
@@ -1404,7 +1414,7 @@ sidebarTitle: ${JSON.stringify(title)}
 ${previewNotice.imports}${queueNotice.imports}import RouterCodeFooter from "/snippets/comfy-router/model-code-footer.mdx";
 
 API Reference for \`${model}\`, served by Comfy Router from ${provider}.
-${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${modelNotices([model])}
+${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${modelNotices([model], s.catalogOnly ? [model] : [])}
 ## ${requestExample ? "Quick start" : "Request setup"}
 
 ${setup}
