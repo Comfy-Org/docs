@@ -265,11 +265,41 @@ async with AsyncComfy() as client:
 
 **取消。** `202` 加 `CANCELLATION_REQUESTED` 表示取消请求已被接受，并不表示运行已经停止。已经发往合作伙伴处运行的请求仍可能完成，而合作伙伴已完成的一次生成无论是否有人取回都会被计费。之后请读取状态：生效的取消会显示为 `COMPLETED`，并带有 `error_type: cancelled`。在能够运行之前就已超时的请求会以同样方式显示 `queue_timeout`。已经完成的请求会返回 `409`，并带有 `ALREADY_COMPLETED`。
 
+## 将输出保存到工作区
+
+队列结果链接会在 24 小时后过期。若要将生成的文件保留在你的 Comfy Cloud 工作区中，请在队列提交上发送 `persist_outputs=true`：
+
+```bash
+curl "$BASE/requests?persist_outputs=true" \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "a red teapot on a windowsill, morning light"}'
+```
+
+请使用[提交并收集请求](#提交并收集请求)中相同的 `$BASE`：`https://api.comfy.org/v2/models/{provider}/{model}`。请求体保持不变。
+
+运行成功后，Router 会将每个生成的媒体文件复制到该工作区的资产中。文件命名为 `output-1.jpg`、`output-2.png` 等。编号是该输出的位置，扩展名与文件类型相符。每个资产都会带上 `source:router-api` 标签，并携带 `router` 元数据（`model`、`request_id` 和 `output_index`），便于你将其对应回该请求。这些文件的保留方式与工作区中的其他输出资产相同；它们不会随 24 小时的结果链接一起过期。
+
+此次生成的计费与未使用该标志的队列运行相同。保存发生在请求已经完成并计费之后，因此保存失败不会改变费用、请求状态，或你收集到的结果。状态和结果响应不包含资产 ID 或保存状态。请在工作区的资产中查找这些文件。如果仍需要那些短期链接，请及时收集结果。
+
+保存适用于已完成输出中包含生成媒体 URL 的队列运行。有些模型无法以这种方式保存，包括只返回内联字节的模型。如果某次运行无法保存，生成仍会完成，并且仍然可以按通常方式收集。一次请求最多保存 16 个文件，每个文件最大 512 MiB。
+
+省略该参数，或设为 `false`（默认值）：不会保存任何内容。只接受 `true` 和 `false`；其他任何值都会被拒绝，返回 `400`，`error_type: invalid_input`。同步路由不支持该选项：在 `POST /v2/models/{provider}/{model}` 上发送 `persist_outputs=true` 会被拒绝，返回 `400`，`error_type: invalid_input`。请使用队列提交。
+
+启用了零数据保留的工作区永远不能保存输出，请求会被拒绝，返回 `403`，`error_type: persist_outputs_forbidden`。不会入队，也不会扣费。若要在不保存输出的情况下运行该请求，请去掉 `persist_outputs` 后重新提交，或向工作区管理员咨询该工作区的保留设置。如果暂时无法确认工作区的保留设置，提交会被拒绝，返回 `503`，`error_type: service_unavailable`；请退避后重试。
+
+使用相同 `Idempotency-Key` 的再次提交必须发送与原始请求相同的 `persist_outputs` 值，否则会被拒绝，返回 `409`。
+
+Python 和 TypeScript SDK 的 `submit()` 辅助方法不接受该选项。请像上面的 curl 示例一样，在队列提交上将其作为查询参数发送。
+
+[API 参考](/zh/development/comfy-router/reference#端点) 在队列提交上记录了该参数。
+
 ## 幂等性与计费
 
 - **与同步路由相同的收费。** 提供商向 Comfy 计费时才会向你计费。在队列中等待所花费的时间不计费。
 - **每次提交使用一个 `Idempotency-Key`。** SDK 会为每次 `submit` 调用生成一个新密钥，因此对同一输入的两次有意提交就是两个请求。同一次调用在同一密钥下的重试不会排入第二次运行：它会返回原始句柄，并带有 `Idempotent-Replayed: true`。当响应丢失可能让你损失 `request_id` 时，请传入你自己的密钥。参见[请求头](/zh/development/comfy-router/headers)。
-- **结果会过期。** 已完成请求在完成后会保留 24 小时。之后，状态和结果的读取会返回 `410`，结果已不复存在。请及时收集并下载输出所携带的任何资产 URL。
+- **结果会过期。** 已完成请求在完成后会保留 24 小时。之后，状态和结果的读取会返回 `410`，结果已不复存在。请及时收集并下载输出所携带的任何资产 URL。若要将文件保留在工作区中，参见[将输出保存到工作区](#将输出保存到工作区)。
 - **轮询也是请求。** 状态和结果的读取都会计入[每个调用方的请求速率](/zh/development/comfy-router/limitations#请求按调用方进行速率限制)。请遵守 `Retry-After`，而不要以固定的短间隔持续轮询。
 
 ## 队列错误响应
@@ -277,7 +307,8 @@ async with AsyncComfy() as client:
 | 状态 | `X-Comfy-Error-Type` | 含义 |
 | --- | --- | --- |
 | `402` | `insufficient_credits` | 工作区无法为该次运行提供资金。不会入队任何内容，也不会扣费；充值后可以重新发送同一个 `Idempotency-Key`。 |
-| `403` | `not_enabled` | 该调用方无法使用队列：背后没有工作区的密钥（早于工作区出现的传统密钥）、自带密钥请求，或队列无法运行的模型。对该请求而言这是终态，请勿重试。 |
+| `403` | `not_enabled` | 该调用方无法使用队列：背后没有工作区的密钥（早于工作区出现的传统密钥）、自带密钥请求，或队列无法运行的模型。当 `persist_outputs=true` 且当前环境尚未开启输出保存时，也会返回同一错误桶；去掉该标志后重新提交即可在不保存输出的情况下运行该请求。对该请求而言这是终态，请勿重试。 |
+| `403` | `persist_outputs_forbidden` | 该工作区已启用零数据保留，因此无法保存输出。不会入队，也不会扣费。请去掉 `persist_outputs` 后重新提交，或向工作区管理员咨询该工作区的保留设置。 |
 | `404` | `model_not_found` | `{provider}/{model}` ID 无法解析到任何 Router 模型。 |
 | `404` | `request_not_found` | 该调用方和该模型下不存在具有此 ID 的请求。 |
 | `409` | `concurrency_limit_exceeded` | 同一个 `Idempotency-Key` 仍在准入过程中。等待 `Retry-After` 后重新发送同一个密钥，即可获得原始句柄。 |
