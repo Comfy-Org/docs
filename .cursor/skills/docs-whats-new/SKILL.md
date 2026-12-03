@@ -28,6 +28,8 @@ manual dry run put six items in the wrong edition.
   pages are generated from the private `Comfy-Org/cloud` repo and land here
   through the `chore: sync` PRs: use the synced pages, never cloud PRs, commits
   or unreleased features.
+- Never write `<Update` inside an MDX comment on the page: the translation
+  parser does not skip comments and would pair it with the next `</Update>`.
 - Never edit locale files by hand. `pnpm translate` and the sync-hash script own them.
 - Base every sentence on the page's frontmatter and the PR diff, never on memory.
 
@@ -115,8 +117,9 @@ em dashes, short sentences. Order New first, then Updated, alphabetical.
 - **Comfy Router** block: the hand-written guide items first, then
   **New models on Comfy Router** with one bullet per provider linking each
   model's code page (`* **Kling**: [Kling 4.0 Flash](/development/comfy-router/models/kling/kling-4-0-flash/code)`),
-  then **Removed from Comfy Router** as one plain bullet. Skip models whose
-  `live` is false.
+  then **Removed from Comfy Router** as one plain bullet, without links.
+  For additions only, skip models whose `live` is false (a later sync renamed
+  or dropped the page). Never filter removals by `live`.
 - Within one week, a page gets one item: New wins over Updated, and two Updated
   items merge into one sentence (drop facts a later PR superseded). When one PR
   adds the same change to three or more pages, write one bullet that links

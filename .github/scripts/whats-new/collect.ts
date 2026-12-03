@@ -223,8 +223,21 @@ export function weekStart(iso: string): string {
 
 function frontmatter(src: string | null): { title: string | null; description: string | null } {
   const fm = src?.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "";
+  const lines = fm.split("\n");
   const field = (name: string) => {
-    const raw = fm.match(new RegExp(`^${name}:\\s*(.*)$`, "m"))?.[1]?.trim();
+    const i = lines.findIndex((l) => l.startsWith(`${name}:`));
+    if (i < 0) return null;
+    const raw = lines[i].slice(name.length + 1).trim();
+    // Block scalars (description: >- or |) continue on the indented lines below.
+    if (/^[>|][-+]?$/.test(raw)) {
+      const body: string[] = [];
+      for (const l of lines.slice(i + 1)) {
+        if (l.trim() !== "" && !/^\s/.test(l)) break;
+        body.push(l.trim());
+      }
+      const text = raw.startsWith(">") ? body.filter(Boolean).join(" ") : body.join("\n").trim();
+      return text || null;
+    }
     return raw ? raw.replace(/^(["'])(.*)\1$/, "$2") : null;
   };
   return { title: field("title"), description: field("description") };
@@ -322,11 +335,12 @@ function main() {
     const pages = english.map((f) => {
       const slug = f.path.replace(/\.mdx$/, "");
       const src = gitOrNull(["show", `${c.sha}:${f.path}`]);
-      const first = f.status === "A" ? firstAdded(args.ref, f.path) : null;
       const gainedNav = navHas(docsAfter, slug) && !navHas(docsBefore, slug);
       const inNav = navHas(docsAfter, slug);
-      const existedBefore =
-        f.status === "A" && first !== null && first.date < since;
+      // A page can be added in one PR and published (put in the nav) in a later one.
+      const first = f.status === "A" || gainedNav ? firstAdded(args.ref, f.path) : null;
+      const addedInWindow = first !== null && first.date >= since;
+      const isNew = inNav && (f.status === "A" || gainedNav) && addedInWindow;
       return {
         path: f.path,
         url: `https://docs.comfy.org/${slug}`,
@@ -339,12 +353,12 @@ function main() {
         gainedNav,
         firstAdded: first,
         // "new" still needs a human or model to confirm from the diff.
-        suggested: f.status === "A" && inNav && !existedBefore ? "New" : "Updated?",
+        suggested: isNew ? "New" : "Updated?",
         ...frontmatter(src),
       };
     });
 
-    if (noise && !pages.some((p) => p.status === "A" && p.gainedNav)) {
+    if (noise && !pages.some((p) => p.suggested === "New")) {
       skipped.push({ ...base, reason: noise });
       continue;
     }
@@ -355,14 +369,16 @@ function main() {
   const weeks = [];
   for (let start = since; start <= until; start = addDays(start, 7)) {
     const end = addDays(start, 6) < until ? addDays(start, 6) : until;
-    const base = [...allCommits].reverse().find((c) => c.date < start)?.sha ?? null;
-    const last = [...allCommits].reverse().find((c) => c.date <= end)?.sha;
+    // Compare the tree before the week's first merge with the tree after its last one.
+    const inWeek = commits.filter((c) => c.date >= start && c.date <= end);
+    const base = inWeek.length ? gitOrNull(["rev-parse", "--verify", "-q", `${inWeek[0].sha}^`])?.trim() || null : null;
+    const last = inWeek.at(-1)?.sha;
     weeks.push({
       start,
       end,
-      inProgress: end < addDays(start, 6) && end >= today,
+      inProgress: end < addDays(start, 6),
       prs: (prs as { week: string; pr: number | null }[]).filter((p) => p.week === start).map((p) => p.pr),
-      router: last ? routerChanges(base, last) : { added: [], removed: [] },
+      router: last && base ? routerChanges(base, last) : { added: [], removed: [] },
     });
   }
 
