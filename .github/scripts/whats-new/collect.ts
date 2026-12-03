@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 /**
- * Collect What's New candidates: every PR merged into main inside an edition
- * window, with the English pages it added or changed.
+ * Collect What's New candidates, week by week: every PR merged into main in
+ * each week, with the English pages it added or changed, plus the Comfy Router
+ * models whose pages were added or removed that week.
  *
  * This script does the deterministic half of the docs-whats-new skill
  * (.cursor/skills/docs-whats-new/SKILL.md). It assigns PRs to the window by
@@ -13,12 +14,22 @@
  * Main is squash-merged, so each first-parent commit is one PR and its
  * committer date is the merge date.
  *
+ * Editions are weekly, Sunday to Saturday, labelled with the week's Sunday
+ * ("Nov 22, 2026 · Cloud"). A week published before it ended carries
+ * "(in progress)" in its description; the next run collects that week again
+ * so the agent can replace its blocks.
+ *
+ * Router model pages (development/comfy-router/models/**) are generated from
+ * the Comfy-Org/cloud catalog and land through the `chore: sync` PRs. They are
+ * reported per week as the net change in the models tree (added and removed
+ * models), not per PR.
+ *
  * Usage:
  *   bun .github/scripts/whats-new/collect.ts [--since YYYY-MM-DD] [--until YYYY-MM-DD]
  *                                           [--ref main] [--out file.json]
  *
- *   --since  first day of the window. Default: the day after the newest edition
- *            date in whats-new/index.mdx (labels read "Dec 2, 2026 · Desktop").
+ *   --since  first day of the window. Default: the newest edition's week if it
+ *            was published in progress, else the week after it.
  *   --until  last day of the window, inclusive. Default: today in Pacific time.
  *   --ref    branch to read merges from. Default: main.
  *   --out    write the JSON here instead of stdout.
@@ -34,7 +45,9 @@ const ROOT = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "
 const PAGE = "whats-new/index.mdx";
 const LOCALES = ["ja", "zh", "ko", "es", "ru", "fr"];
 
-/** English paths that never appear on the page. */
+const ROUTER_MODELS = "development/comfy-router/models";
+
+/** English paths that never appear on the page as items (Router models are reported per week). */
 const EXCLUDED_PATHS: RegExp[] = [
   /^snippets\//,
   /^built-in-nodes\//,
@@ -59,20 +72,27 @@ const NOISE_TITLES: { re: RegExp; reason: string }[] = [
   { re: /^cms(\(.*?\))?:/i, reason: "CMS pipeline" },
 ];
 
-/** First match wins, so put the specific Cloud and Desktop paths first. */
+export const TAGS = ["ComfyUI", "Comfy Desktop", "Comfy Cloud", "Comfy Router"];
+
+/** First match wins. Everything else is ComfyUI. */
 const TAG_RULES: { re: RegExp; tag: string }[] = [
   { re: /^installation\/desktop\//, tag: "Comfy Desktop" },
+  { re: /^development\/comfy-router\//, tag: "Comfy Router" },
+  { re: /^rankings\//, tag: "Comfy Router" },
   { re: /^cloud\//, tag: "Comfy Cloud" },
   { re: /^get_started\/cloud/, tag: "Comfy Cloud" },
-  { re: /^development\/(deploy|serverless|cloud)\//, tag: "Comfy Cloud" },
+  { re: /^development\/(deploy|serverless|cloud|api-development|comfy-api|run-workflows)\//, tag: "Comfy Cloud" },
   { re: /^interface\/credits/, tag: "Comfy Cloud" },
-  { re: /^agent-tools\/in-app-agent/, tag: "Comfy Cloud" },
-  { re: /^development\/(comfy-router|api-development|comfyui-server|comfy-api|run-workflows)\//, tag: "Developers" },
-  { re: /^agent-tools\/(mcp|partner-mcp|cli|skills)/, tag: "Developers" },
-  { re: /^(rankings|comfy-cli|registry|custom-nodes)\//, tag: "Developers" },
-  { re: /^tutorials\/basic\//, tag: "ComfyUI" },
-  { re: /^tutorials\//, tag: "Models" },
-  { re: /^(interface|basic-concepts|installation|manager|troubleshooting|get_started)\//, tag: "ComfyUI" },
+  { re: /^agent-tools\//, tag: "Comfy Cloud" },
+  { re: /^(account|support)\//, tag: "Comfy Cloud" },
+];
+
+/** Sub-sections inside the ComfyUI block, first match wins. */
+const COMFYUI_SECTIONS: { re: RegExp; section: string }[] = [
+  { re: /^tutorials\/partner-nodes\//, section: "Partner Nodes" },
+  { re: /^tutorials\/basic\//, section: "Using ComfyUI" },
+  { re: /^tutorials\//, section: "Open models" },
+  { re: /^(custom-nodes|registry|comfy-cli|development)\//, section: "Custom nodes and tools" },
 ];
 
 type Args = { since?: string; until?: string; ref: string; out?: string };
@@ -122,16 +142,58 @@ function addDays(iso: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** Newest edition date on the page, read from labels like "Dec 2, 2026 · Desktop". */
-export function newestEditionDate(mdx: string): string | null {
-  let newest: string | null = null;
-  for (const m of mdx.matchAll(/<Update\s[^>]*label="([A-Z][a-z]{2} \d{1,2}, \d{4})/g)) {
+/** Newest edition on the page: its week's Sunday, read from labels like "Nov 22, 2026 · Cloud". */
+export function newestEdition(mdx: string): { week: string; inProgress: boolean } | null {
+  let newest: { week: string; inProgress: boolean } | null = null;
+  for (const m of mdx.matchAll(/<Update\s[^>]*label="([A-Z][a-z]{2} \d{1,2}, \d{4})[^"]*"\s+description="([^"]*)"/g)) {
     const d = new Date(`${m[1]} 12:00 UTC`);
     if (Number.isNaN(d.getTime())) continue;
-    const iso = d.toISOString().slice(0, 10);
-    if (!newest || iso > newest) newest = iso;
+    const week = d.toISOString().slice(0, 10);
+    if (!newest || week > newest.week) newest = { week, inProgress: /in progress/i.test(m[2]) };
   }
   return newest;
+}
+
+/** Router model pages at a commit: "provider/model" -> page title. */
+function routerModels(sha: string): Map<string, string> {
+  const out = gitOrNull(["ls-tree", "-r", "--name-only", sha, ROUTER_MODELS]) ?? "";
+  const models = new Map<string, string>();
+  for (const path of out.split("\n")) {
+    const m = path.match(/^development\/comfy-router\/models\/([^/]+\/[^/]+)\/code\.mdx$/);
+    if (m) models.set(m[1], path);
+  }
+  return models;
+}
+
+/** Provider display names from the generated catalog page ("## Black Forest Labs" above its links). */
+function providerNames(sha: string): Map<string, string> {
+  const src = gitOrNull(["show", `${sha}:development/comfy-router/models.mdx`]) ?? "";
+  const names = new Map<string, string>();
+  let heading: string | null = null;
+  for (const line of src.split("\n")) {
+    const h = line.match(/^## (.+)$/);
+    if (h) heading = h[1].trim() === "Find by output" ? null : h[1].trim();
+    const l = line.match(/\(\/development\/comfy-router\/models\/([^/]+)\//);
+    if (heading && l && !names.has(l[1])) names.set(l[1], heading);
+  }
+  return names;
+}
+
+function routerChanges(baseSha: string | null, endSha: string) {
+  const before = baseSha ? routerModels(baseSha) : new Map<string, string>();
+  const after = routerModels(endSha);
+  const providers = new Map([...(baseSha ? providerNames(baseSha) : []), ...providerNames(endSha)]);
+  const describe = (sha: string, id: string, path: string) => {
+    const fm = gitOrNull(["show", `${sha}:${path}`]) ?? "";
+    const name = fm.match(/^sidebarTitle:\s*"?(.*?)"?\s*$/m)?.[1] ?? id.split("/")[1];
+    const provider = id.split("/")[0];
+    // live: the page still exists in the working tree (a later sync can rename or drop it).
+    return { id, name, provider: providers.get(provider) ?? provider, path: path.replace(/\.mdx$/, ""), live: existsSync(join(ROOT, path)) };
+  };
+  return {
+    added: [...after].filter(([id]) => !before.has(id)).map(([id, p]) => describe(endSha, id, p)),
+    removed: baseSha ? [...before].filter(([id]) => !after.has(id)).map(([id, p]) => describe(baseSha, id, p)) : [],
+  };
 }
 
 export function isEnglishCandidate(path: string): boolean {
@@ -144,8 +206,19 @@ export function noiseReason(title: string): string | null {
   return NOISE_TITLES.find((n) => n.re.test(title))?.reason ?? null;
 }
 
-export function tagFor(path: string): string | null {
-  return TAG_RULES.find((r) => r.re.test(path))?.tag ?? null;
+export function tagFor(path: string): string {
+  return TAG_RULES.find((r) => r.re.test(path))?.tag ?? "ComfyUI";
+}
+
+export function sectionFor(path: string): string | null {
+  if (tagFor(path) !== "ComfyUI") return null;
+  return COMFYUI_SECTIONS.find((r) => r.re.test(path))?.section ?? "Using ComfyUI";
+}
+
+/** Sunday that starts the week containing an ISO date. */
+export function weekStart(iso: string): string {
+  const day = new Date(`${iso}T12:00:00Z`).getUTCDay();
+  return addDays(iso, -day);
 }
 
 function frontmatter(src: string | null): { title: string | null; description: string | null } {
@@ -205,23 +278,27 @@ function main() {
   const pagePath = join(ROOT, PAGE);
   let since = args.since;
   if (!since) {
-    const newest = existsSync(pagePath) ? newestEditionDate(readFileSync(pagePath, "utf8")) : null;
+    const newest = existsSync(pagePath) ? newestEdition(readFileSync(pagePath, "utf8")) : null;
     if (!newest) throw new Error(`No edition found in ${PAGE}. Pass --since YYYY-MM-DD.`);
-    since = addDays(newest, 1);
+    since = newest.inProgress ? newest.week : addDays(newest.week, 7);
   }
-  const until = args.until ?? todayPacific();
+  since = weekStart(since);
+  const today = todayPacific();
+  const until = args.until ?? today;
   if (since > until) throw new Error(`Empty window: ${since} is after ${until}.`);
 
   const log = git([
     "log", "--first-parent", args.ref, "--format=%H\t%cd\t%s",
-    "--date=format-local:%Y-%m-%d", `--since=${addDays(since, -2)}`,
+    "--date=format-local:%Y-%m-%d", `--since=${addDays(since, -10)}`,
   ]);
   const commits = log.trim().split("\n").filter(Boolean).map((line) => {
     const [sha, date, ...rest] = line.split("\t");
     const subject = rest.join("\t");
     const pr = subject.match(/\(#(\d+)\)\s*$/)?.[1];
     return { sha, date, subject, pr: pr ? Number(pr) : null };
-  }).filter((c) => c.date >= since && c.date <= until).reverse();
+  }).reverse();
+  const allCommits = commits.slice();
+  commits.splice(0, commits.length, ...allCommits.filter((c) => c.date >= since && c.date <= until));
 
   const prs: unknown[] = [];
   const skipped: { pr: number | null; sha: string; mergedOn: string; title: string; reason: string }[] = [];
@@ -231,7 +308,7 @@ function main() {
     const files = changedFiles(c.sha);
     const english = files.filter((f) => isEnglishCandidate(f.path) && f.status !== "D");
     const noise = noiseReason(title);
-    const base = { pr: c.pr, sha: c.sha.slice(0, 9), mergedOn: c.date, title };
+    const base = { pr: c.pr, sha: c.sha.slice(0, 9), mergedOn: c.date, week: weekStart(c.date), title };
 
     if (english.length === 0) {
       skipped.push({ ...base, reason: noise ?? "no English pages changed" });
@@ -257,6 +334,7 @@ function main() {
         renamedFrom: f.from,
         lines: counts.get(f.path) ?? null,
         tag: tagFor(f.path),
+        section: sectionFor(f.path),
         inNav,
         gainedNav,
         firstAdded: first,
@@ -273,8 +351,24 @@ function main() {
     prs.push({ ...base, noiseTitle: noise, filesChanged: files.length, pages });
   }
 
+  // One entry per Sunday-to-Saturday week, with the Router model changes for it.
+  const weeks = [];
+  for (let start = since; start <= until; start = addDays(start, 7)) {
+    const end = addDays(start, 6) < until ? addDays(start, 6) : until;
+    const base = [...allCommits].reverse().find((c) => c.date < start)?.sha ?? null;
+    const last = [...allCommits].reverse().find((c) => c.date <= end)?.sha;
+    weeks.push({
+      start,
+      end,
+      inProgress: end < addDays(start, 6) && end >= today,
+      prs: (prs as { week: string; pr: number | null }[]).filter((p) => p.week === start).map((p) => p.pr),
+      router: last ? routerChanges(base, last) : { added: [], removed: [] },
+    });
+  }
+
   const result = {
     window: { since, until, timezone: TZ },
+    weeks,
     ref: args.ref,
     head: git(["rev-parse", "--short=9", args.ref]).trim(),
     generatedAt: new Date().toISOString(),
