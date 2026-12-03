@@ -3,6 +3,8 @@ import { join } from "path";
 import { describe, expect, test } from "bun:test";
 import { REPO_ROOT } from "./i18n-config.mjs";
 import {
+  applyLabelMapToEntry,
+  collectExistingNavLabelMap,
   findMatchingTabIndex,
   localizeNavTree,
   normalizeNavTree,
@@ -311,5 +313,65 @@ describe("syncLanguageEntry", () => {
       expect(synced.tabs.map((t) => t.tab)).toEqual(["Built-in Nodes"]);
       expect(synced.tabs[0].openapi).toBeUndefined();
     });
+  });
+});
+
+describe("nav label correspondence", () => {
+  const langDirs = ["zh", "ru"];
+  const enEntry = {
+    language: "en",
+    tabs: [
+      tab("Getting started", ["installation/a"]),
+      tab("Built-in Nodes", ["built-in-nodes/overview"]),
+      tab("Developer", ["development/a"]),
+      tab("Rankings", ["rankings/a"]),
+      tab("Support", ["support/a"]),
+    ],
+  };
+  // Shape after syncLanguageEntry omits the untranslated middle Built-in Nodes tab.
+  const syncedEntry = {
+    language: "ru",
+    tabs: [
+      tab("Начало работы", ["ru/installation/a"]),
+      tab("Для разработчиков", ["ru/development/a"]),
+      tab("Рейтинги", ["ru/rankings/a"]),
+      tab("Поддержка", ["ru/support/a"]),
+    ],
+  };
+
+  test("collectExistingNavLabelMap does not shift later labels when a middle tab is missing", () => {
+    const map = collectExistingNavLabelMap(enEntry, syncedEntry, langDirs);
+    expect(map.get("Getting started")).toBe("Начало работы");
+    expect(map.get("Developer")).toBe("Для разработчиков");
+    expect(map.get("Rankings")).toBe("Рейтинги");
+    expect(map.get("Support")).toBe("Поддержка");
+    expect(map.has("Built-in Nodes")).toBe(false);
+  });
+
+  test("applyLabelMapToEntry does not mis-apply later labels when a middle tab is missing", () => {
+    // Later tabs still have English titles, as they would before --translate-nav-labels.
+    const untranslated = {
+      language: "ru",
+      tabs: [
+        tab("Начало работы", ["ru/installation/a"]),
+        tab("Developer", ["ru/development/a"]),
+        tab("Rankings", ["ru/rankings/a"]),
+        tab("Support", ["ru/support/a"]),
+      ],
+    };
+    const labelMap = new Map([
+      ["Getting started", "Начало работы"],
+      ["Built-in Nodes", "Встроенные ноды"],
+      ["Developer", "Для разработчиков"],
+      ["Rankings", "Рейтинги"],
+      ["Support", "Поддержка"],
+    ]);
+    const applied = applyLabelMapToEntry(untranslated, enEntry, labelMap, langDirs);
+    expect(applied.tabs.map((t) => t.tab)).toEqual([
+      "Начало работы",
+      "Для разработчиков",
+      "Рейтинги",
+      "Поддержка",
+    ]);
   });
 });

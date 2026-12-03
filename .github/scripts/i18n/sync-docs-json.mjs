@@ -18,18 +18,23 @@ import {
 } from "./nav-label-translate.mjs";
 
 /**
- * Walk EN + synced nav in parallel; collect en label → existing locale title.
+ * Collect en label → existing locale title by pairing tabs the same way as
+ * sync (overlap / OpenAPI-source, then positional fallback). Index-aligned
+ * walks break once a middle empty tab is omitted from the synced tree.
  * @param {object} enEntry
  * @param {object} syncedEntry
+ * @param {string[]} [langDirs]
  * @returns {Map<string, string>}
  */
-export function collectExistingNavLabelMap(enEntry, syncedEntry) {
+export function collectExistingNavLabelMap(enEntry, syncedEntry, langDirs = []) {
   /** @type {Map<string, string>} */
   const map = new Map();
   const enTabs = enEntry.tabs ?? [];
   const syncedTabs = syncedEntry.tabs ?? [];
+  const paired = pairEnglishTabs(enTabs, syncedTabs, langDirs);
   for (let i = 0; i < enTabs.length; i++) {
-    collectExistingTabLabels(enTabs[i], syncedTabs[i], map);
+    const idx = paired[i];
+    if (idx >= 0) collectExistingTabLabels(enTabs[i], syncedTabs[idx], map);
   }
   return map;
 }
@@ -372,14 +377,27 @@ function applyLabelMapToTab(syncedTab, enTab, labelMap) {
   return next;
 }
 
-/** @param {object} syncedEntry @param {object} enEntry @param {Map<string, string>} labelMap */
-function applyLabelMapToEntry(syncedEntry, enEntry, labelMap) {
+/**
+ * Apply a label map to a synced entry, pairing each synced tab to its English
+ * counterpart by subtree identity rather than array index.
+ * @param {object} syncedEntry
+ * @param {object} enEntry
+ * @param {Map<string, string>} labelMap
+ * @param {string[]} [langDirs]
+ */
+export function applyLabelMapToEntry(syncedEntry, enEntry, labelMap, langDirs = []) {
   const enTabs = enEntry.tabs ?? [];
   const syncedTabs = syncedEntry.tabs ?? [];
+  const paired = pairEnglishTabs(enTabs, syncedTabs, langDirs);
+  /** @type {Map<number, object>} */
+  const syncedToEn = new Map();
+  paired.forEach((syncedIdx, enIdx) => {
+    if (syncedIdx >= 0) syncedToEn.set(syncedIdx, enTabs[enIdx]);
+  });
   return {
     ...syncedEntry,
     tabs: syncedTabs.map((syncedTab, i) =>
-      applyLabelMapToTab(syncedTab, enTabs[i], labelMap)
+      applyLabelMapToTab(syncedTab, syncedToEn.get(i), labelMap)
     ),
   };
 }
@@ -491,6 +509,45 @@ export function findMatchingTabIndex(enTab, existingTabs, langDirs, used = new S
 }
 
 /**
+ * Pair each English tab to an existing locale tab.
+ *
+ * Pass 1 claims every overlap / OpenAPI-source match first so a new English
+ * tab cannot steal a later locale tab's reviewed label by landing on the
+ * same index (RU "Для разработчиков" must not move onto "Built-in Nodes").
+ * Pass 2 is positional fallback only for still-unmatched tabs, only at an
+ * unclaimed index, and only when OpenAPI-ness matches (both OpenAPI or both
+ * not).
+ *
+ * @param {object[]} enTabs
+ * @param {unknown[] | undefined} existingTabs
+ * @param {string[]} langDirs
+ * @returns {number[]} index into existingTabs for each English tab, or -1
+ */
+export function pairEnglishTabs(enTabs, existingTabs, langDirs) {
+  const tabs = enTabs ?? [];
+  const existing = existingTabs ?? [];
+  const used = new Set();
+  /** @type {number[]} */
+  const matched = tabs.map((enTab) => {
+    const idx = findMatchingTabIndex(enTab, existing, langDirs, used);
+    if (idx >= 0) used.add(idx);
+    return idx;
+  });
+  return matched.map((idx, i) => {
+    if (idx >= 0) return idx;
+    if (!used.has(i) && existing[i] && typeof existing[i] === "object") {
+      const existingIsOpenApi = existing[i].openapi != null;
+      const enIsOpenApi = tabs[i]?.openapi != null;
+      if (existingIsOpenApi === enIsOpenApi) {
+        used.add(i);
+        return i;
+      }
+    }
+    return -1;
+  });
+}
+
+/**
  * @param {object} enEntry
  * @param {object | null} langEntry
  * @param {{ code: string, dir: string }} lang
@@ -499,30 +556,10 @@ export function findMatchingTabIndex(enTab, existingTabs, langDirs, used = new S
 export function syncLanguageEntry(enEntry, langEntry, lang, langDirs) {
   const existingTabs = langEntry?.tabs ?? [];
   const enTabs = enEntry.tabs ?? [];
-  const used = new Set();
-  // Pass 1: claim every overlap / OpenAPI-source match first so a new English
-  // tab cannot steal a later locale tab's reviewed label by landing on the
-  // same index (RU "Для разработчиков" must not move onto "Built-in Nodes").
-  /** @type {number[]} */
-  const matched = enTabs.map((enTab) => {
-    const idx = findMatchingTabIndex(enTab, existingTabs, langDirs, used);
-    if (idx >= 0) used.add(idx);
-    return idx;
-  });
+  const paired = pairEnglishTabs(enTabs, existingTabs, langDirs);
 
   const syncedTabs = enTabs.map((enTab, i) => {
-    let idx = matched[i];
-    // Pass 2: positional fallback only for still-unmatched tabs, only at an
-    // unclaimed index, and only when OpenAPI-ness matches (both OpenAPI or
-    // both not).
-    if (idx < 0 && !used.has(i) && existingTabs[i] && typeof existingTabs[i] === "object") {
-      const existingIsOpenApi = existingTabs[i].openapi != null;
-      const enIsOpenApi = enTab?.openapi != null;
-      if (existingIsOpenApi === enIsOpenApi) {
-        idx = i;
-        used.add(i);
-      }
-    }
+    const idx = paired[i];
     return syncTab(enTab, idx >= 0 ? existingTabs[idx] : undefined, lang, langDirs);
   }).filter((tab) => {
     // A locale may omit an English tab whose pages are all untranslated.
@@ -544,12 +581,13 @@ export function syncLanguageEntry(enEntry, langEntry, lang, langDirs) {
  * @param {object} enEntry
  * @param {object} syncedEntry
  * @param {{ name: string }} lang
+ * @param {string[]} langDirs
  * @param {{ dryRun?: boolean, translateLabels?: boolean }} options
  */
-async function translateNavLabelsForEntry(enEntry, syncedEntry, lang, options) {
+async function translateNavLabelsForEntry(enEntry, syncedEntry, lang, langDirs, options) {
   const translateLabels = options.translateLabels === true;
   const allLabels = collectAllNavLabelsFromEn(enEntry);
-  const existingMap = collectExistingNavLabelMap(enEntry, syncedEntry);
+  const existingMap = collectExistingNavLabelMap(enEntry, syncedEntry, langDirs);
   const kept = allLabels.filter(
     (l) => shouldPreserveNavLabel(l) || isAlreadyLocalized(existingMap, l)
   );
@@ -605,7 +643,7 @@ async function translateNavLabelsForEntry(enEntry, syncedEntry, lang, options) {
   }
 
   return {
-    entry: applyLabelMapToEntry(syncedEntry, enEntry, labelMap),
+    entry: applyLabelMapToEntry(syncedEntry, enEntry, labelMap, langDirs),
     translatedLabels: needsTranslation.map((l) => `${l} → ${labelMap.get(l)}`),
     keptLabels: kept.length,
   };
@@ -651,7 +689,7 @@ export async function syncDocsJsonNavigation(docsJson, languages, options = {}) 
     /** @type {{ entry: object, translatedLabels: string[], pendingOnly?: boolean }} */
     let labelResult;
     try {
-      labelResult = await translateNavLabelsForEntry(enEntry, synced, lang, {
+      labelResult = await translateNavLabelsForEntry(enEntry, synced, lang, langDirs, {
         dryRun: options.dryRun,
         translateLabels: options.translateLabels,
       });
