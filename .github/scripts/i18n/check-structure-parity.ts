@@ -55,6 +55,7 @@ const EXEMPT_PATTERNS: RegExp[] = [
   /^snippets\//, // snippets are imported, not standalone pages
   /^comfy-router-[^/]+\.mdx$/, // legacy orphans with no English source
   /^changelog\//, // CMS changelog pipeline, separate from docs translation
+  /^whats-new\//, // docs-whats-new pipeline, editions translated block by block
   /(^|\/)docs\.json$/, // navigation, not a page
 ];
 
