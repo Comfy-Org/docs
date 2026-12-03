@@ -131,7 +131,19 @@ export function normalizeNavTree(nodes, options = {}) {
     if (node && typeof node === "object" && Array.isArray(node.pages)) {
       const pages = normalizeNavTree(node.pages, options);
       if (pages.length === 0 && pruneMissing && node.openapi == null) continue;
-      out.push({ ...node, pages });
+      const next = { ...node, pages };
+      // Group `root` is the page a sidebar title click opens. Resolve it like
+      // any other page path; if the localized file is missing and we are
+      // pruning, drop `root` rather than leave a 404 (or English) target.
+      if (typeof node.root === "string" && !OPENAPI_OPERATION_RE.test(node.root)) {
+        const resolved = resolvePagePathOnDisk(node.root);
+        if (resolved) {
+          next.root = resolved;
+        } else if (pruneMissing) {
+          delete next.root;
+        }
+      }
+      out.push(next);
       continue;
     }
     // OpenAPI-only groups have `openapi` and no `pages`; dropping them
@@ -179,6 +191,9 @@ export function localizeNavTree(nodes, langDir, langDirs) {
       const next = { ...node };
       if (node.openapi != null) {
         next.openapi = localizeOpenApi(node.openapi, langDir);
+      }
+      if (typeof node.root === "string" && !OPENAPI_OPERATION_RE.test(node.root)) {
+        next.root = localizePagePath(node.root, langDir, langDirs);
       }
       if (Array.isArray(node.pages)) {
         next.pages = localizeNavTree(node.pages, langDir, langDirs);
@@ -483,13 +498,31 @@ export function findMatchingTabIndex(enTab, existingTabs, langDirs, used = new S
  */
 export function syncLanguageEntry(enEntry, langEntry, lang, langDirs) {
   const existingTabs = langEntry?.tabs ?? [];
+  const enTabs = enEntry.tabs ?? [];
   const used = new Set();
-  const syncedTabs = (enEntry.tabs ?? []).map((enTab, i) => {
-    let idx = findMatchingTabIndex(enTab, existingTabs, langDirs, used);
-    // No overlapping subtree: keep the historical positional pairing, but only
-    // for a tab no other English tab claimed.
-    if (idx < 0 && existingTabs[i] && !used.has(i)) idx = i;
+  // Pass 1: claim every overlap / OpenAPI-source match first so a new English
+  // tab cannot steal a later locale tab's reviewed label by landing on the
+  // same index (RU "Для разработчиков" must not move onto "Built-in Nodes").
+  /** @type {number[]} */
+  const matched = enTabs.map((enTab) => {
+    const idx = findMatchingTabIndex(enTab, existingTabs, langDirs, used);
     if (idx >= 0) used.add(idx);
+    return idx;
+  });
+
+  const syncedTabs = enTabs.map((enTab, i) => {
+    let idx = matched[i];
+    // Pass 2: positional fallback only for still-unmatched tabs, only at an
+    // unclaimed index, and only when OpenAPI-ness matches (both OpenAPI or
+    // both not).
+    if (idx < 0 && !used.has(i) && existingTabs[i] && typeof existingTabs[i] === "object") {
+      const existingIsOpenApi = existingTabs[i].openapi != null;
+      const enIsOpenApi = enTab?.openapi != null;
+      if (existingIsOpenApi === enIsOpenApi) {
+        idx = i;
+        used.add(i);
+      }
+    }
     return syncTab(enTab, idx >= 0 ? existingTabs[idx] : undefined, lang, langDirs);
   });
 

@@ -110,4 +110,122 @@ describe("checkNavAlignment", () => {
     const result = checkNavAlignment(docs(locale), resolverFor(["zh/start/install"]));
     expect(result.ok).toBe(false);
   });
+
+  test("passes when locale group roots are locale-prefixed and match English", () => {
+    const enWithRoot = {
+      language: "en",
+      tabs: [
+        {
+          tab: "Getting started",
+          pages: [
+            { group: "Desktop", root: "start/desktop", pages: ["start/install", "start/desktop"] },
+          ],
+        },
+      ],
+    };
+    const locale = {
+      language: "zh",
+      tabs: [
+        {
+          tab: "开始使用",
+          pages: [
+            { group: "桌面版", root: "zh/start/desktop", pages: ["zh/start/install", "zh/start/desktop"] },
+          ],
+        },
+      ],
+    };
+    const result = checkNavAlignment(
+      { navigation: { languages: [enWithRoot, locale] } },
+      resolverFor(["zh/start/install", "zh/start/desktop"])
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  test("fails when a locale group root is missing the language prefix", () => {
+    const enWithRoot = {
+      language: "en",
+      tabs: [
+        {
+          tab: "Getting started",
+          pages: [
+            { group: "Desktop", root: "start/desktop", pages: ["start/install", "start/desktop"] },
+          ],
+        },
+      ],
+    };
+    const locale = {
+      language: "zh",
+      tabs: [
+        {
+          tab: "开始使用",
+          pages: [
+            { group: "桌面版", root: "start/desktop", pages: ["zh/start/install", "zh/start/desktop"] },
+          ],
+        },
+      ],
+    };
+    const result = checkNavAlignment(
+      { navigation: { languages: [enWithRoot, locale] } },
+      resolverFor(["zh/start/install", "zh/start/desktop"])
+    );
+    expect(result.ok).toBe(false);
+    expect(result.problems.join("\n")).toContain("unprefixed:start/desktop");
+  });
+
+  test("allows a missing group root when the landing page is untranslated", () => {
+    const enWithRoot = {
+      language: "en",
+      tabs: [
+        {
+          tab: "Getting started",
+          pages: [
+            { group: "Desktop", root: "start/desktop", pages: ["start/install", "start/desktop"] },
+          ],
+        },
+      ],
+    };
+    const locale = {
+      language: "zh",
+      tabs: [
+        {
+          tab: "开始使用",
+          pages: [{ group: "桌面版", pages: ["zh/start/install"] }],
+        },
+      ],
+    };
+    const result = checkNavAlignment(
+      { navigation: { languages: [enWithRoot, locale] } },
+      resolverFor(["zh/start/install"])
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  test("fails when the locale omits a root whose landing page is translated", () => {
+    const enWithRoot = {
+      language: "en",
+      tabs: [
+        {
+          tab: "Getting started",
+          pages: [
+            { group: "Desktop", root: "start/desktop", pages: ["start/install", "start/desktop"] },
+          ],
+        },
+      ],
+    };
+    const locale = {
+      language: "zh",
+      tabs: [
+        {
+          tab: "开始使用",
+          pages: [{ group: "桌面版", pages: ["zh/start/install", "zh/start/desktop"] }],
+        },
+      ],
+    };
+    const result = checkNavAlignment(
+      { navigation: { languages: [enWithRoot, locale] } },
+      resolverFor(["zh/start/install", "zh/start/desktop"])
+    );
+    expect(result.ok).toBe(false);
+    expect(result.problems.join("\n")).toContain("group root start/desktop");
+  });
 });

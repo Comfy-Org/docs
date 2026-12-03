@@ -86,7 +86,18 @@ export function flattenNav(entry, locale = null) {
         walk(node.pages ?? [], depth + 1);
         continue;
       }
-      rows.push({ kind: "group", depth, value: "" });
+      // Compare group `root` the same way as page paths: strip the locale
+      // prefix and lowercase. An unprefixed locale root is marked so it
+      // cannot silently match the English path.
+      let rootValue = "";
+      if (typeof node.root === "string" && !OPENAPI_OPERATION_RE.test(node.root)) {
+        if (locale && !node.root.startsWith(`${locale}/`)) {
+          rootValue = `unprefixed:${node.root.toLowerCase()}`;
+        } else {
+          rootValue = rel(node.root).toLowerCase();
+        }
+      }
+      rows.push({ kind: "group", depth, value: rootValue });
       walk(node.pages ?? [], depth + 1);
     }
   };
@@ -123,7 +134,15 @@ export function pruneEnglishTree(enEntry, locale, resolveLocalePage) {
         continue;
       }
       const pages = prune(node.pages ?? []);
-      if (pages.length) out.push({ ...node, pages });
+      if (pages.length) {
+        const next = { ...node, pages };
+        if (typeof node.root === "string" && !OPENAPI_OPERATION_RE.test(node.root)) {
+          // No localized landing page: drop `root` so the comparison matches
+          // a locale tree that also omitted it (same rule as missing pages).
+          if (!resolveLocalePage(`${locale}/${node.root}`)) delete next.root;
+        }
+        out.push(next);
+      }
     }
     return out;
   };
@@ -177,7 +196,17 @@ export function checkNavAlignment(docsJson, resolveLocalePage, options = {}) {
 
     const details = diffs.map(({ index, expected: want, actual: got }) => {
       const describe = (row) =>
-        !row ? "nothing" : row.kind === "page" ? `page ${row.value}` : row.kind === "group" ? "group" : row.kind === "tab" ? "tab" : `openapi ${row.value}`;
+        !row
+          ? "nothing"
+          : row.kind === "page"
+            ? `page ${row.value}`
+            : row.kind === "group"
+              ? row.value
+                ? `group root ${row.value}`
+                : "group"
+              : row.kind === "tab"
+                ? "tab"
+                : `openapi ${row.value}`;
       return `    row ${index}: English has ${describe(want)}, ${locale} has ${describe(got)}`;
     });
     problems.push(
