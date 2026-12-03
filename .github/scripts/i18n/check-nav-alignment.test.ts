@@ -228,4 +228,20 @@ describe("checkNavAlignment", () => {
     expect(result.ok).toBe(false);
     expect(result.problems.join("\n")).toContain("group root start/desktop");
   });
+
+  test("fails when a locale page row is missing the language prefix", () => {
+    const locale = {
+      language: "zh",
+      tabs: [
+        { tab: "开始使用", pages: ["start/install", "zh/start/desktop"] },
+        { tab: "教程", pages: [{ group: "图像", pages: ["zh/tutorials/image/a", "zh/tutorials/image/b"] }] },
+      ],
+    };
+    const result = checkNavAlignment(
+      docs(locale),
+      resolverFor(["zh/start/install", "zh/start/desktop", "zh/tutorials/image/a", "zh/tutorials/image/b"])
+    );
+    expect(result.ok).toBe(false);
+    expect(result.problems.join("\n")).toContain("unprefixed:start/install");
+  });
 });

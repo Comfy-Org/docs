@@ -69,14 +69,17 @@ export function resolveOnDisk(pagePath, readDir) {
  */
 export function flattenNav(entry, locale = null) {
   const rows = [];
-  const rel = (p) => {
-    if (!locale) return p;
-    return p.startsWith(`${locale}/`) ? p.slice(locale.length + 1) : p;
+  // Locale-stripped, lowercased path for comparison. An unprefixed locale
+  // page or group root is marked so it cannot silently match the English path.
+  const comparablePath = (p) => {
+    if (!locale) return p.toLowerCase();
+    if (p.startsWith(`${locale}/`)) return p.slice(locale.length + 1).toLowerCase();
+    return `unprefixed:${p.toLowerCase()}`;
   };
   const walk = (nodes, depth) => {
     for (const node of nodes) {
       if (typeof node === "string") {
-        rows.push({ kind: "page", depth, value: OPENAPI_OPERATION_RE.test(node) ? node : rel(node).toLowerCase() });
+        rows.push({ kind: "page", depth, value: OPENAPI_OPERATION_RE.test(node) ? node : comparablePath(node) });
         continue;
       }
       if (!node || typeof node !== "object") continue;
@@ -86,16 +89,9 @@ export function flattenNav(entry, locale = null) {
         walk(node.pages ?? [], depth + 1);
         continue;
       }
-      // Compare group `root` the same way as page paths: strip the locale
-      // prefix and lowercase. An unprefixed locale root is marked so it
-      // cannot silently match the English path.
       let rootValue = "";
       if (typeof node.root === "string" && !OPENAPI_OPERATION_RE.test(node.root)) {
-        if (locale && !node.root.startsWith(`${locale}/`)) {
-          rootValue = `unprefixed:${node.root.toLowerCase()}`;
-        } else {
-          rootValue = rel(node.root).toLowerCase();
-        }
+        rootValue = comparablePath(node.root);
       }
       rows.push({ kind: "group", depth, value: rootValue });
       walk(node.pages ?? [], depth + 1);

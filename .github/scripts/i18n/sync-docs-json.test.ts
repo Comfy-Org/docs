@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { describe, expect, test } from "bun:test";
 import { REPO_ROOT } from "./i18n-config.mjs";
@@ -26,6 +26,23 @@ const RU = { code: "ru", dir: "ru" };
 /** @param {string} name @param {string[]} pages */
 function tab(name, pages) {
   return { tab: name, pages };
+}
+
+/** Write temporary locale MDX files so pruneMissing keeps those page rows. */
+function withMdx(relPaths: string[], fn: () => void) {
+  const created: string[] = [];
+  try {
+    for (const rel of relPaths) {
+      const abs = join(REPO_ROOT, `${rel}.mdx`);
+      if (existsSync(abs)) continue;
+      mkdirSync(join(abs, ".."), { recursive: true });
+      writeFileSync(abs, "# fixture\n");
+      created.push(abs);
+    }
+    fn();
+  } finally {
+    for (const abs of created) rmSync(abs, { force: true });
+  }
 }
 
 describe("findMatchingTabIndex", () => {
@@ -195,65 +212,89 @@ describe("syncLanguageEntry", () => {
     const enEntry = {
       language: "en",
       tabs: [
-        tab("Getting started", ["installation/system_requirements"]),
-        tab("Tutorials", ["tutorials/basic/text-to-image"]),
-        tab("Support", ["support/contact-support"]),
+        tab("Getting started", ["__nav_sync_fixture__/install"]),
+        tab("Tutorials", ["__nav_sync_fixture__/tutorial"]),
+        tab("Support", ["__nav_sync_fixture__/support"]),
       ],
     };
     const langEntry = {
       language: "zh",
       tabs: [
-        tab("开始使用", ["zh/installation/system_requirements"]),
-        tab("支持", ["zh/support/contact-support"]),
+        tab("开始使用", ["zh/__nav_sync_fixture__/install"]),
+        tab("支持", ["zh/__nav_sync_fixture__/support"]),
       ],
     };
-    const synced = syncLanguageEntry(enEntry, langEntry, ZH, LANGS);
-    expect(synced.tabs.map((t) => t.tab)).toEqual(["开始使用", "Tutorials", "支持"]);
+    withMdx(
+      [
+        "zh/__nav_sync_fixture__/install",
+        "zh/__nav_sync_fixture__/tutorial",
+        "zh/__nav_sync_fixture__/support",
+      ],
+      () => {
+        const synced = syncLanguageEntry(enEntry, langEntry, ZH, LANGS);
+        expect(synced.tabs.map((t) => t.tab)).toEqual(["开始使用", "Tutorials", "支持"]);
+      }
+    );
   });
 
-  test("a missing middle Built-in Nodes tab does not shift later Russian labels", () => {
+  test("a missing middle Built-in Nodes tab is omitted and later Russian labels stay put", () => {
     const enEntry = {
       language: "en",
       tabs: [
-        tab("Getting started", ["installation/a"]),
-        tab("Tutorials", ["tutorials/a"]),
-        tab("Comfy Router", ["router/a"]),
-        tab("Agent tools", ["agents/a"]),
-        tab("Built-in Nodes", ["built-in-nodes/overview"]),
-        tab("Developer", ["development/a"]),
-        tab("Rankings", ["rankings/a"]),
-        tab("Support", ["support/a"]),
+        tab("Getting started", ["__nav_sync_fixture__/installation"]),
+        tab("Tutorials", ["__nav_sync_fixture__/tutorials"]),
+        tab("Comfy Router", ["__nav_sync_fixture__/router"]),
+        tab("Agent tools", ["__nav_sync_fixture__/agents"]),
+        tab("Built-in Nodes", ["__nav_sync_fixture__/built-in-nodes"]),
+        tab("Developer", ["__nav_sync_fixture__/development"]),
+        tab("Rankings", ["__nav_sync_fixture__/rankings"]),
+        tab("Support", ["__nav_sync_fixture__/support"]),
       ],
     };
     const langEntry = {
       language: "ru",
       tabs: [
-        tab("Начало работы", ["ru/installation/a"]),
-        tab("Учебники", ["ru/tutorials/a"]),
-        tab("Comfy Router", ["ru/router/a"]),
-        tab("Инструменты агента", ["ru/agents/a"]),
-        tab("Для разработчиков", ["ru/development/a"]),
-        tab("Рейтинги", ["ru/rankings/a"]),
-        tab("Поддержка", ["ru/support/a"]),
+        tab("Начало работы", ["ru/__nav_sync_fixture__/installation"]),
+        tab("Учебники", ["ru/__nav_sync_fixture__/tutorials"]),
+        tab("Comfy Router", ["ru/__nav_sync_fixture__/router"]),
+        tab("Инструменты агента", ["ru/__nav_sync_fixture__/agents"]),
+        tab("Для разработчиков", ["ru/__nav_sync_fixture__/development"]),
+        tab("Рейтинги", ["ru/__nav_sync_fixture__/rankings"]),
+        tab("Поддержка", ["ru/__nav_sync_fixture__/support"]),
       ],
     };
-    const synced = syncLanguageEntry(enEntry, langEntry, RU, ["zh", "ru"]);
-    expect(synced.tabs.map((t) => t.tab)).toEqual([
-      "Начало работы",
-      "Учебники",
-      "Comfy Router",
-      "Инструменты агента",
-      "Built-in Nodes",
-      "Для разработчиков",
-      "Рейтинги",
-      "Поддержка",
-    ]);
+    // Every later tab has a translation on disk; Built-in Nodes does not.
+    withMdx(
+      [
+        "ru/__nav_sync_fixture__/installation",
+        "ru/__nav_sync_fixture__/tutorials",
+        "ru/__nav_sync_fixture__/router",
+        "ru/__nav_sync_fixture__/agents",
+        "ru/__nav_sync_fixture__/development",
+        "ru/__nav_sync_fixture__/rankings",
+        "ru/__nav_sync_fixture__/support",
+      ],
+      () => {
+        const synced = syncLanguageEntry(enEntry, langEntry, RU, ["zh", "ru"]);
+        expect(synced.tabs.map((t) => t.tab)).toEqual([
+          "Начало работы",
+          "Учебники",
+          "Comfy Router",
+          "Инструменты агента",
+          "Для разработчиков",
+          "Рейтинги",
+          "Поддержка",
+        ]);
+        expect(synced.tabs.some((t) => t.tab === "Built-in Nodes")).toBe(false);
+        expect(synced.tabs.every((t) => (t.pages?.length ?? 0) > 0)).toBe(true);
+      }
+    );
   });
 
   test("positional fallback requires matching OpenAPI-ness", () => {
     const enEntry = {
       language: "en",
-      tabs: [tab("Built-in Nodes", ["built-in-nodes/overview"])],
+      tabs: [tab("Built-in Nodes", ["__nav_sync_fixture__/built-in-nodes"])],
     };
     const langEntry = {
       language: "zh",
@@ -265,8 +306,10 @@ describe("syncLanguageEntry", () => {
         },
       ],
     };
-    const synced = syncLanguageEntry(enEntry, langEntry, ZH, LANGS);
-    expect(synced.tabs.map((t) => t.tab)).toEqual(["Built-in Nodes"]);
-    expect(synced.tabs[0].openapi).toBeUndefined();
+    withMdx(["zh/__nav_sync_fixture__/built-in-nodes"], () => {
+      const synced = syncLanguageEntry(enEntry, langEntry, ZH, LANGS);
+      expect(synced.tabs.map((t) => t.tab)).toEqual(["Built-in Nodes"]);
+      expect(synced.tabs[0].openapi).toBeUndefined();
+    });
   });
 });

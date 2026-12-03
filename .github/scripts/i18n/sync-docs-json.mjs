@@ -524,6 +524,13 @@ export function syncLanguageEntry(enEntry, langEntry, lang, langDirs) {
       }
     }
     return syncTab(enTab, idx >= 0 ? existingTabs[idx] : undefined, lang, langDirs);
+  }).filter((tab) => {
+    // A locale may omit an English tab whose pages are all untranslated.
+    // Keep the empty-tab policy aligned with pruneEnglishTree / the nav
+    // checker: drop non-OpenAPI tabs that have no pages after prune, and
+    // keep OpenAPI tabs even when their pages list is empty.
+    if (tab?.openapi != null) return true;
+    return Array.isArray(tab?.pages) && tab.pages.length > 0;
   });
 
   return {
