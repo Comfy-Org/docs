@@ -776,11 +776,40 @@ export function parseUpdateBlocks(body: string): ContentBlock[] {
   return blocks;
 }
 
-/** Parse ComfyUI changelog label like `v0.25.1` into numeric segments. */
+/** Month name to number, accepting full (`November`) and short (`Nov`) forms. */
+const CHANGELOG_MONTH_INDEX: Record<string, number> = {};
+for (const [i, name] of [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+].entries()) {
+  CHANGELOG_MONTH_INDEX[name.toLowerCase()] = i + 1;
+  CHANGELOG_MONTH_INDEX[name.slice(0, 3).toLowerCase()] = i + 1;
+}
+
+/**
+ * Parse a changelog label into sortable numeric segments.
+ * Version labels (`v0.25.1`) -> `[0, 25, 1]`; date labels such as
+ * `Nov 29, 2026 · Router` -> `[2026, 11, 29]`, so both sort newest first.
+ */
 export function parseChangelogVersion(label: string): number[] {
   const m = label.match(/^v?(\d+(?:\.\d+)*)/i);
-  if (!m) return [];
-  return m[1]!.split(".").map((n) => Number(n));
+  if (m) return m[1]!.split(".").map((n) => Number(n));
+  const d = label.match(/\b([A-Za-z]{3,9})\s+(\d{1,2}),\s*(\d{4})\b/);
+  if (d) {
+    const month = CHANGELOG_MONTH_INDEX[d[1]!.toLowerCase()];
+    if (month) return [Number(d[3]), month, Number(d[2])];
+  }
+  return [];
 }
 
 /** Descending semver compare for changelog `<Update label="…">` values (newest first). */
@@ -957,6 +986,9 @@ export function hasChangelogDateDrift(
     const enDesc = extractUpdateDescription(enBlock.content);
     if (!enDesc) continue;
     const expected = localizeEnglishChangelogDate(enDesc, langCode);
+    // Range descriptions ("Week of November 8 to 14, 2026") have no single
+    // localized date form, so a translated wording is not drift.
+    if (expected === enDesc) continue;
     const targetBlock = targetByLabel.get(enBlock.label);
     if (!targetBlock) continue;
     const actual = extractUpdateDescription(targetBlock.content) ?? "";
