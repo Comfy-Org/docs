@@ -1,35 +1,37 @@
 ---
 title: "Using Comfy Router with LiteLLM"
 sidebarTitle: "LiteLLM"
-description: "Put Comfy Router behind LiteLLM Proxy as a pass-through endpoint and record each run's exact USD cost from the x-litellm-response-cost header, with no pricing table to maintain."
+description: "Add Comfy Router to LiteLLM Proxy as a pass-through endpoint, call Router models through it, and record each run's USD cost from a response header."
 ---
 
-If you already track spend with [LiteLLM Proxy](https://docs.litellm.ai/docs/proxy/pass_through), you can add Comfy Router as one more pass-through endpoint. Your callers keep their LiteLLM keys, and your Comfy API key stays on the proxy.
-
-Router reports what a run cost, in US dollars, in the `x-litellm-response-cost` response header (on the run response for a synchronous run, and on the result collection for a [queued](#queued-delivery) one), for the models that report a Comfy credit price per run (see [Runs that don't report a cost](#runs-that-dont-report-a-cost)). LiteLLM reads that header on every pass-through response and records it as the request's spend, so you don't maintain a price table for those models.
-
-<Note>
-  LiteLLM's built-in `fal_ai/` provider covers image generation only. To route a general workload through LiteLLM, use a pass-through endpoint as shown here, not a native provider.
-</Note>
+If you track model spend with [LiteLLM Proxy](https://docs.litellm.ai/docs/proxy/pass_through), you can add Comfy Router to it as a pass-through endpoint. Your callers keep their LiteLLM keys, and your Comfy API Key stays on the proxy. Router reports what a run cost in a response header that LiteLLM reads. On this page, you add Router to the proxy's config, check the setup with a free request, call models through the proxy, and choose how LiteLLM records queued runs.
 
 ## Configure the pass-through
 
+LiteLLM forwards each matching request to Router with your Comfy API Key and records a spend row for it. Before you start, you need a running LiteLLM Proxy and a LiteLLM key for your callers. The examples on this page read the LiteLLM key from the `LITELLM_API_KEY` environment variable and send requests to a proxy at `http://localhost:4000`.
+
 <Steps>
-  <Step title="Create a Comfy API key">
+  <Step title="Create a Comfy API Key">
     Create a key in [your Comfy workspace](https://platform.comfy.org/profile/api-keys) and make it available to the LiteLLM Proxy process:
 
     ```bash
     export COMFY_API_KEY="comfyui-..."
     ```
+
+    A variable you `export` lasts only for the current terminal session. Set it in the environment the proxy starts from, such as your shell profile or the proxy's service definition, so it's there each time the proxy starts.
   </Step>
 
   <Step title="Add Router to config.yaml">
+    Add two pass-through entries on the same path. The first takes the requests that run a model, and the second takes the reads and cancels.
+
+    <Warning>
+      Keep `path` and `target` scoped to `/v2/models`. A pass-through to the API root would let any caller with a LiteLLM key send your Comfy API Key to every other Comfy API route. Leave `forward_headers` off: when it's on, LiteLLM forwards every incoming header to Router, including the caller's `Authorization` header with their LiteLLM key.
+    </Warning>
+
     ```yaml config.yaml
     general_settings:
       pass_through_endpoints:
-        # Runs and queue submits. Synchronous runs report their exact cost,
-        # which replaces cost_per_request for that row. Queue submits don't;
-        # see "Queued delivery" below.
+        # Synchronous runs, queue submits, and estimates.
         - path: "/comfy/v2/models"
           target: "https://api.comfy.org/v2/models"
           include_subpath: true
@@ -38,44 +40,104 @@ Router reports what a run cost, in US dollars, in the `x-litellm-response-cost` 
             X-API-Key: "os.environ/COMFY_API_KEY"
             content-type: application/json
           cost_per_request: 0.10   # your fallback estimate, in USD
-          timeout: 660             # above Router's run deadline (10 minutes by default)
+          timeout: 660             # seconds
+          auth: true
 
-        # Model catalog, queue status polls, and result collection. A queued
-        # run's result collection reports its exact cost, which replaces the
-        # 0 below for that row.
+        # Model catalog, queue status reads, result collection, and cancels.
         - path: "/comfy/v2/models"
           target: "https://api.comfy.org/v2/models"
           include_subpath: true
-          methods: ["GET"]
+          methods: ["GET", "PUT"]
           headers:
             X-API-Key: "os.environ/COMFY_API_KEY"
           cost_per_request: 0
+          auth: true
     ```
 
-    - `include_subpath: true` forwards `/comfy/v2/models/{provider}/{model}` to `https://api.comfy.org/v2/models/{provider}/{model}`, so one pair of entries covers every Router model.
-    - Keep `path` and `target` scoped to `/v2/models`. Pointing the pass-through at the API root would let any caller with a LiteLLM key use your Comfy key on every other Comfy API route, outside LiteLLM's spend tracking.
-    - `methods` splits the two entries on the same path. It needs a LiteLLM Proxy release whose pass-through endpoints support `methods`; this page was checked against v1.103.0.
-    - `X-API-Key` carries your `comfyui-` key. Router also accepts the same key as `Authorization: Bearer comfyui-...`.
-    - Leave `forward_headers` off. When it's on, LiteLLM forwards every incoming header to Router, including the caller's LiteLLM key. With it off, callers pass an `Idempotency-Key` as `x-pass-Idempotency-Key`: LiteLLM strips the `x-pass-` prefix and forwards it. A plain `Idempotency-Key` header doesn't reach Router, so a retry would run and bill a second generation.
-    - Set `timeout` above Router's [run deadline](/development/comfy-router/limitations), so Router can return its own `504` and request ID before LiteLLM gives up. The deadline is 10 minutes by default, the same as LiteLLM's default pass-through timeout of 600 seconds.
+    Each setting does one job:
+
+    - **`include_subpath: true`**: forwards `/comfy/v2/models/{provider}/{model}` to `https://api.comfy.org/v2/models/{provider}/{model}`, so one pair of entries covers every Router model.
+    - **`methods`**: splits the two entries on the same path. Router cancels a queued request with `PUT`, so the second entry lists `PUT` with `GET`. The `POST` entry also takes the free `/estimate` route, so LiteLLM records each estimate at your `cost_per_request`.
+    - **`X-API-Key`**: carries your `comfyui-` key. Router also accepts the same key as `Authorization: Bearer comfyui-...`.
+    - **`auth: true`**: makes LiteLLM check the caller's LiteLLM key, and the routes that key may use, on every request to these entries.
+
+    Set `timeout` above Router's run deadline. By default, Router holds a synchronous call for 10 minutes. Then it answers `504` with `deadline_exceeded`. LiteLLM waits 600 seconds (10 minutes) for a pass-through response by default, so without a `timeout`, LiteLLM can give up before Router answers. With `timeout: 660`, LiteLLM waits 11 minutes, and your caller gets Router's `504` and its request ID in `X-Comfy-Request-Id`. To recover after a `504`, see [Set your client timeout and recover after a timeout](/development/comfy-router/errors#timeouts-and-collection).
   </Step>
 
-  <Step title="Call Router through the proxy">
-    Callers authenticate with their LiteLLM key. The body is the model's own input, exactly as in the [Comfy Router reference](/development/comfy-router/reference):
+  <Step title="Let your callers use the route">
+    LiteLLM treats a pass-through route as admin-only. A caller's key reaches Router only when the key's or its team's `allowed_passthrough_routes` includes the route. Add `/comfy/v2/models` to `allowed_passthrough_routes` on each key or team that calls Router. Without it, LiteLLM refuses the caller's request before it reaches Router.
+
+    <Note>
+      This behavior comes from LiteLLM's route checks. Confirm it on your own proxy version with a non-admin key before you hand the route to your callers.
+    </Note>
+  </Step>
+
+  <Step title="Check the setup at no cost">
+    Before you run a model, confirm that LiteLLM accepts a caller's LiteLLM key and that Router accepts the Comfy API Key on the proxy. Reading the Router model catalog spends no credits, and the `GET` entry records it at `0`:
 
     ```bash
-    curl --max-time 660 \
-      http://localhost:4000/comfy/v2/models/byteplus/dreamina-seedance-2-5-260628 \
-      -H "Authorization: Bearer $LITELLM_API_KEY" \
-      -H "Content-Type: application/json" \
-      -d '{"content": [{"text": "A red fox trotting through a snowy pine forest", "type": "text"}], "duration": 5, "ratio": "16:9", "resolution": "720p"}'
+    curl -i http://localhost:4000/comfy/v2/models \
+      -H "Authorization: Bearer $LITELLM_API_KEY"
     ```
+
+    When both keys work, Router answers `200` with a JSON page of models in `data`. A `401` with `X-Comfy-Error-Type: unauthorized` means Router rejected the Comfy API Key on the proxy.
   </Step>
 </Steps>
 
-## How spend is recorded
+## Call a Router model through the proxy
 
-A run that reports a cost carries these response headers, on the run response for a synchronous run and on the result collection for a queued one:
+Send the model's own input, exactly as in the [Comfy Router reference](/development/comfy-router/reference), to the proxy's `/comfy` path, and authenticate with your LiteLLM key.
+
+<Warning>
+  Each call runs the model and spends Comfy Credits. Send the `Idempotency-Key` as `x-pass-Idempotency-Key`: a plain `Idempotency-Key` header doesn't reach Router, so a retry would run and bill a second generation.
+</Warning>
+
+1. Send an `Idempotency-Key` as `x-pass-Idempotency-Key`. LiteLLM strips the `x-pass-` prefix and forwards the header to Router. To learn how a same-key retry works, see [Retry safely](/development/comfy-router/errors#retry-safely).
+2. Set your client's timeout above the proxy's timeout (660 seconds in the config above).
+3. Send the request. The examples below send the same Seedance 2.5 request with `curl` and with Python's `requests` library. Pick the one that matches your client.
+
+<CodeGroup>
+```bash curl
+curl --max-time 720 \
+  http://localhost:4000/comfy/v2/models/byteplus/dreamina-seedance-2-5-260628 \
+  -H "Authorization: Bearer $LITELLM_API_KEY" \
+  -H "x-pass-Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"content": [{"text": "A red fox trotting through a snowy pine forest", "type": "text"}], "duration": 5, "ratio": "16:9", "resolution": "720p"}'
+```
+
+```python Python
+import os
+import uuid
+
+import requests
+
+response = requests.post(
+    "http://localhost:4000/comfy/v2/models/byteplus/dreamina-seedance-2-5-260628",
+    headers={
+        "Authorization": f"Bearer {os.environ['LITELLM_API_KEY']}",
+        "x-pass-Idempotency-Key": str(uuid.uuid4()),
+    },
+    json={
+        "content": [{"text": "A red fox trotting through a snowy pine forest", "type": "text"}],
+        "duration": 5,
+        "ratio": "16:9",
+        "resolution": "720p",
+    },
+    timeout=720,
+)
+print(response.status_code, response.headers.get("X-Comfy-Request-Id"))
+print("Credits used:", response.headers.get("X-Comfy-Credits-Used"))
+response.raise_for_status()
+print(response.json())
+```
+</CodeGroup>
+
+A `200` returns the model's native output. Seedance 2.5 reports its cost on a run billed to your Comfy Credits. The response carries `X-Comfy-Credits-Used`. Router also sends `x-litellm-response-cost`, and LiteLLM records the run's USD cost from that header.
+
+## Read the cost LiteLLM records
+
+LiteLLM's spend row for a run comes from the response headers, so check them to know whether a row holds the run's price or your estimate. A run that reports a cost carries these headers:
 
 ```http
 X-Comfy-Credits-Used: 12.5
@@ -83,44 +145,57 @@ X-Litellm-Response-Cost: 0.0592417062
 X-Litellm-Total-Tokens: 0
 ```
 
-`X-Comfy-Credits-Used` is the run's price in Comfy credits, rounded to two decimal places. `X-Litellm-Response-Cost` is the same price converted to USD from the unrounded credit amount, so dividing the displayed credits by the conversion rate can differ from it in the last digits. Header names are case-insensitive, so LiteLLM reads it as `x-litellm-response-cost`. LiteLLM records it exactly as sent and uses it instead of your `cost_per_request`. `x-litellm-total-tokens` is always `0`, because media runs aren't metered in tokens.
+- **`X-Comfy-Credits-Used`**: the run's price in Comfy Credits, rounded to two decimal places.
+- **`X-Litellm-Response-Cost`**: the same price in US dollars, with up to 10 decimal places. LiteLLM records it as the row's cost instead of the entry's `cost_per_request`. Don't recompute the dollar price from the rounded credits.
+- **`X-Litellm-Total-Tokens`**: always `0`, because Router doesn't meter runs in tokens.
+- **A free run**: a run with a price of zero reports `x-litellm-response-cost: 0`, and LiteLLM records it as `0`.
 
-As with `X-Comfy-Credits-Used`, the header reports a price rather than a settled charge. Reconcile against [workspace billing](https://platform.comfy.org/settings/billing), not against LiteLLM's totals.
+The header reports a price, not a settled charge. To reconcile, use your workspace's usage records, as [Read what a run cost](/development/comfy-router/billing#read-what-a-run-cost) describes, not LiteLLM's totals.
 
-### Runs that don't report a cost
+### Check whether a model reports a cost
 
-Some runs don't carry `x-litellm-response-cost`. In most of these cases, `X-Comfy-Credits-Used` is absent too:
+The model catalog doesn't say which models report a cost. To check a model, run it once and look for `X-Comfy-Credits-Used` in the response. On a successful synchronous run, `x-litellm-response-cost` comes with it. When `x-litellm-response-cost` is missing, LiteLLM records the run at the entry's `cost_per_request`. [Read what a run cost](/development/comfy-router/billing#read-what-a-run-cost) lists when Router doesn't report a cost, such as a run on your own provider key.
 
-- a run billed to your own provider key rather than to your Comfy credits
-- a model that isn't yet on Router's list of models that report a per-run credit price. That list is conservative, and some providers aren't on it at all
-- a charge that didn't reach Comfy billing
+Two more cases never carry `x-litellm-response-cost`:
 
-One case is different: an error response. A synchronous `content_policy_violation` from a model whose `billing.charges_on_policy_rejection` is `yes` can carry `X-Comfy-Credits-Used` with the usage Comfy recorded for the refused generation; it never carries `x-litellm-response-cost` even then, because an error isn't a result LiteLLM should book.
+- **Error responses**: when Router answers `4xx` or `5xx`, LiteLLM records the request at `0`, not at `cost_per_request`. That includes a charged content-policy refusal, which has `X-Comfy-Credits-Used` but no `x-litellm-response-cost`. Read the refusal's cost from `X-Comfy-Credits-Used`.
+- **Same-key replays**: a response with `Idempotent-Replayed: true` doesn't carry `x-litellm-response-cost`, because Router doesn't charge the retry again. LiteLLM records the replay at `cost_per_request`.
 
-It's also absent when Router replays a stored result for a retry with the same `Idempotency-Key` (sent through the proxy as `x-pass-Idempotency-Key`). That retry isn't charged again, so the replay doesn't report the run's exact cost a second time. For the same reason, only one result collection of a queued run carries it, the first one after the run's price is recorded; collecting the same result again still returns `X-Comfy-Credits-Used`, but not `x-litellm-response-cost`.
+Set the `POST` entry's `cost_per_request` to an estimate of your typical run rather than `0`, so a run that doesn't report a cost doesn't appear free in your spend reports.
 
-When the header is absent, LiteLLM falls back to the endpoint's `cost_per_request`. That applies to every case above. Error responses, runs billed to your own provider key, and idempotent replays are therefore recorded at your estimate. Most of those weren't charged to your credits, but not all: a content-policy refusal that carries `X-Comfy-Credits-Used` was priced, so read its cost from that header, and a few other failures, such as a generation Router could not hand back to you, can be billed without reporting a cost. Reconcile against your workspace's usage records. Set it to a sensible estimate of your typical run rather than `0`, so a run that doesn't report a cost doesn't appear free in your spend reports, and expect those rows to push LiteLLM's totals above your Comfy bill. A run that was priced and genuinely cost nothing reports `x-litellm-response-cost: 0`, which LiteLLM records as zero.
-
-## Queued delivery
+## Send queued requests through the proxy
 
 With [queued delivery](/development/comfy-router/queue), one generation reaches LiteLLM as several requests, and each is its own spend row:
 
 | Request | Method | Row cost with the config above |
 | --- | --- | --- |
-| Submit — `/v2/models/{provider}/{model}/requests` | `POST` | your `cost_per_request` estimate |
-| Each status poll — `.../requests/{request_id}/status` | `GET` | `0` |
-| Result collection — `.../requests/{request_id}` | `GET` | the run's exact price, on the first collection that reports it |
-| Cancel — `.../requests/{request_id}/cancel` | `POST` | your `cost_per_request` estimate |
+| Submit: `/v2/models/{provider}/{model}/requests` | `POST` | your `cost_per_request` estimate |
+| Each status read: `.../requests/{request_id}/status` | `GET` | `0` |
+| Result collection: `.../requests/{request_id}` | `GET` | the run's price, on the one collection that reports it, else `0` |
+| Cancel: `.../requests/{request_id}/cancel` | `PUT` | `0` |
 
-The submit response's `status_url`, `response_url` and `cancel_url` are absolute `https://api.comfy.org/...` URLs, and LiteLLM doesn't rewrite response bodies. Call them through the proxy by replacing `https://api.comfy.org` with your proxy's `/comfy` prefix, for example `http://localhost:4000/comfy/v2/models/...`. Sent straight to Comfy, your LiteLLM key is rejected.
+The submit response's `status_url`, `response_url`, and `cancel_url` are absolute `https://api.comfy.org/...` URLs, and LiteLLM doesn't rewrite response bodies. To call them through the proxy, replace `https://api.comfy.org` with your proxy's `/comfy` prefix, for example `http://localhost:4000/comfy/v2/models/...`. If you send them straight to Comfy, Router rejects your LiteLLM key with `401`.
 
-The result collection carries `x-litellm-response-cost` once, on the first collection after the run's price is recorded. For most models that's the first collection. For some models the price is recorded after the result is ready, so an early collection can come back without it, and a later collection of the same request reports it.
+Only one result collection of a queued run carries `x-litellm-response-cost`:
 
-Router marks the price as reported when it answers that collection. If the response doesn't reach LiteLLM, for example because the request timed out or the connection dropped, a later collection doesn't carry `x-litellm-response-cost` either, and LiteLLM records that run at the `GET` entry's cost.
+- **The first collection after Router records the run's charge** carries it. For most models, that's the first collection.
+- **An early collection** comes back with `X-Comfy-Credits-Used` but without `x-litellm-response-cost` on models where Router records the charge after the result is ready. A later collection of the same request reports it.
+- **A collection whose response doesn't reach LiteLLM**, for example after a timeout or a dropped connection, still counts as reported, because Router marks the cost as reported before it sends the response. No later collection carries the header. LiteLLM records that run's collection at `0`.
 
-The submit row still records your `cost_per_request` estimate, so with the config above a queued run is counted twice: once at your estimate and once at its exact price. If you only use queued delivery, set the `POST` entry's `cost_per_request` to `0` so each queued run is recorded once, at its exact price. A run whose result you never collect then doesn't appear in LiteLLM's totals, though it's still billed to your workspace. With both entries at `0`, a run that reports no cost is recorded as `0`. That includes a run whose price is recorded after its result is ready, if you collect that result only once, before the price lands, and the cases above where the collection doesn't report it. If your client collects each result only once, as soon as it's ready, keep the `POST` estimate.
+### Choose the submit's cost_per_request
 
-## Notes
+The submit row records your `cost_per_request` estimate, and the collection row records the run's price, so with the config above LiteLLM counts a queued run twice. Choose the row below that matches how your callers use Router, and set the `POST` entry's `cost_per_request` to match.
 
-- LiteLLM records spend but doesn't change billing. Comfy bills your workspace exactly as it would without the proxy.
-- Full request and response schemas for every model are in the [Comfy Router reference](/development/comfy-router/reference). Deadlines, retries, and other limits are in [Capabilities and limits](/development/comfy-router/limitations).
+| How your callers use Router | `POST` entry's `cost_per_request` | What LiteLLM records |
+| --- | --- | --- |
+| Synchronous runs, or a mix of synchronous and queued | Your estimate | Each run's price when it reports one, else your estimate. A queued run that reports its price is counted twice. |
+| Queued only, collecting each result once as soon as it's ready | Your estimate | Each queued run at your estimate, plus its price when the first collection reports it. |
+| Queued only, collecting until the price is reported | `0` | Each queued run once, at its price. A run that doesn't report a cost, or whose result you never collect, is recorded as `0`. Comfy still bills a run you never collect. |
+
+## Related pages
+
+These pages cover the Router behavior this setup relies on.
+
+- [Comfy Router reference](/development/comfy-router/reference): request and response schemas for every model.
+- [Capabilities and limits](/development/comfy-router/limitations): deadlines, retries, and other limits.
+- [Comfy Router billing](/development/comfy-router/billing): when Router charges a run and how to read what it cost.

@@ -1,0 +1,213 @@
+---
+title: "Seedance video inputs in Comfy Router"
+sidebarTitle: "Seedance video inputs"
+description: "Send first frames, reference images, video and audio to Seedance 2.0 and 2.5 through Comfy Router: content roles, limits, and edit or extend tasks."
+---
+
+Seedance 2.0 and 2.5 can start a video from a first frame, follow reference images, video, and audio, or edit and extend a clip you already have. Through Comfy Router, every input is an item in the `content` array of the request, and the roles on those items decide which operation runs. This page covers the roles, the limits for each Seedance version, editing and extending a reference video, and one example for each operation.
+
+The page applies to these model IDs:
+
+| Version | Model IDs |
+| --- | --- |
+| Seedance 2.5 | `byteplus/dreamina-seedance-2-5-260628` |
+| Seedance 2.5 Flash | `byteplus/dreamina-seedance-2-5-flash-261115` |
+| Seedance 2.0 | `byteplus/dreamina-seedance-2-0-260128`, `byteplus/dreamina-seedance-2-0-fast-260128`, `byteplus/dreamina-seedance-2-0-mini` |
+
+The full request schema for each model is on its model page, such as [Seedance 2.5](/development/comfy-router/models/byteplus/dreamina-seedance-2-5-260628/code) and [Seedance 2.0](/development/comfy-router/models/byteplus/dreamina-seedance-2-0-260128/code).
+
+## Content items
+
+Each item in `content` has a `type`, and each media item has a `role`. A Seedance request accepts these items:
+
+| `type` | `role` | What it is |
+| --- | --- | --- |
+| `text` | none | The prompt, in the item's `text` field. |
+| `image_url` | `first_frame` | The image the video starts from. An `image_url` item with no `role` is also read as the first frame. |
+| `image_url` | `last_frame` | The image the video ends on. |
+| `image_url` | `reference_image` | An image that guides the video, such as a character or a product. |
+| `video_url` | `reference_video` | A clip that guides the video, or the clip to edit or extend. |
+| `audio_url` | `reference_audio` | Audio that guides the video. |
+
+Each media item puts its link in a `url` field inside an object named after its type, for example `{"type": "image_url", "image_url": {"url": "https://example.com/fox.png"}, "role": "first_frame"}`.
+
+- An image `url` is a public URL or a `data:image/<format>;base64,<content>` string.
+- A video `url` is a public URL of an MP4 or MOV file.
+- An audio `url` is a public URL of a WAV or MP3 file, or a `data:audio/<format>;base64,<content>` string.
+
+The request schema is shared by every Seedance model, including Seedance 1.0, which takes no video or audio input. Before you send video or audio to another Seedance model, check the `x-comfy-router-input-modalities` field in its schema at `GET https://api.comfy.org/v2/models/{provider}/{model}/openapi.json`. The models on this page list `text`, `image`, `video`, and `audio`.
+
+## How the roles select the operation
+
+The request has no operation field. The roles of the media items decide what Seedance does:
+
+- **Text-to-video**: only a `text` item.
+- **Image-to-video**: a `text` item and one `first_frame` image.
+- **First-and-last-frame**: a `text` item, one `first_frame` image, and one `last_frame` image.
+- **Reference-to-video**: a `text` item and any `reference_image`, `reference_video`, or `reference_audio` items.
+- **Edit or extend**: a `text` item, a `reference_video` item, and `omni_reference_task_type` set to `edit` or `extend`, on Seedance 2.5 and 2.5 Flash only. See [Edit or extend a reference video](#edit-or-extend-a-reference-video).
+
+When BytePlus serves it, a request bills by the media types in `content`, not by the roles. A request with any `video_url` item bills as video-to-video, otherwise a request with any `image_url` item bills as image-to-video, and a text-only request bills as text-to-video. The prices for each are on [router.comfy.org/pricing](https://router.comfy.org/pricing/). [Comfy Router billing](/development/comfy-router/billing) explains when Router charges a run.
+
+## Limits
+
+Seedance 2.5, Seedance 2.5 Flash, and Seedance 2.0 accept different amounts of reference media and different durations:
+
+| Limit | Seedance 2.5 | Seedance 2.5 Flash | Seedance 2.0, 2.0 fast, 2.0 mini |
+| --- | --- | --- | --- |
+| `reference_image` items | 30 | 10 | 9 |
+| `reference_video` items | 10 | 5 | 3 |
+| `duration` in seconds | 4 to 30, or `-1` | 4 to 30, or `-1` | 4 to 15, or `-1` |
+
+Every Seedance request takes at most one `first_frame` item and one `last_frame` item. A request over a limit is refused. A `duration` outside the model's values is refused with `422`, and the `detail` entry lists the values the model accepts. `-1` lets the model pick the length.
+
+On Seedance 2.0, 2.0 fast, and 2.0 mini, a `reference_audio` item needs at least one image or video item in the same request. Seedance 2.5 accepts audio as the only media.
+
+On Seedance 2.5 and 2.5 Flash, an image-to-video or first-and-last-frame request takes its aspect ratio from the first frame. Leave `ratio` out or send `adaptive`. Router refuses a concrete ratio, such as `16:9`, with `400` and `error_type: invalid_input` before the request reaches BytePlus, so the refusal is not charged. To get a specific ratio, crop the first frame to it. Seedance 2.0 accepts a concrete `ratio` in these modes, and text-to-video and reference-to-video requests keep the `ratio` you send.
+
+## Edit or extend a reference video
+
+On Seedance 2.5 and 2.5 Flash, `omni_reference_task_type` tells the model what to do with the reference media:
+
+- **`reference`**: makes a new video of the `duration` you send, guided by the reference images, video, and audio.
+- **`edit`**: changes the `reference_video` clip. The output keeps the clip's own length and aspect ratio, so send `"duration": -1` and leave `ratio` out (or send `adaptive`). Router refuses an edit that sends another `duration` or a concrete `ratio` with `400` and `error_type: invalid_input` before the request reaches BytePlus.
+- **`extend`**: continues the `reference_video` clip. The output is only the new segment, of the `duration` you send, and its aspect ratio follows the clip.
+
+Set the field when you know the task. BytePlus checks an explicit value when you submit, so a value that does not fit the request fails before generation starts and is not charged. Without the field, the model picks the task from the prompt and the reference media. A setting that conflicts with its choice, such as a `duration` on what it reads as an edit, is resolved only after generation starts, and that generation is charged.
+
+## Run on an alternate provider
+
+Router can also serve Seedance 2.5 and Seedance 2.0 at other providers. A model's schema lists its alternate providers in the `x-comfy-router-alt-providers` field. Seedance 2.5 lists `fal`, `higgsfield`, `runware`, and `wavespeed`, and `byteplus/dreamina-seedance-2-0-260128` lists the same four and `pika`. Seedance 2.5 Flash, 2.0 fast, and 2.0 mini list none. A request reaches an alternate leg in two ways:
+
+- **Fallback, on the synchronous route only.** When the first attempt fails for a reason that is not the request's fault, Router retries once on an alternate leg. The response then carries the `X-Comfy-Router-Fallback-Provider` header with the provider's name, or `comfy` when Router chose the provider. To turn this off, add `?fallback_provider=false` to the URL. The queued route has no fallback.
+- **`model_provider`, on both routes.** Add `?model_provider=fal` (or another provider name) to the URL to send the request to that leg.
+
+An alternate leg serves the same native request body, but Router translates it for that provider:
+
+- The provider gets no task type, so Router drops `omni_reference_task_type`, and the provider picks the task as if you left the field out.
+- Router drops fields the provider has no equivalent for.
+- A Seedance 2.5 Draft request (`draft: true` or a `draft_task` item) is refused, and so is a Seedance 2.5 request for `4k`. Both run only on BytePlus.
+- The 2.5 ratio and edit refusals above apply only on BytePlus.
+- A leg refuses a request it cannot serve. For example, the `fal` leg refuses a request that mixes a frame image with reference media, because fal serves those as separate operations.
+- A request with an `asset://` media URL is refused with `model_provider` and never falls back. Send the media as an `https://` URL or a `data:` string instead.
+
+Router lists every dropped field and the reason in the `X-Comfy-Router-Dropped-Params` header. The header holds one JSON-encoded array of strings, so decode it with a JSON parser. It is on a successful synchronous response and on the queued submit's `201`, not on the status or result responses. A call served at another provider can be billed at that provider's own rate.
+
+## Examples
+
+Each example queues a Seedance 2.5 request. Router answers `201` with a `request_id`. Poll and collect the result as in [Queue a video](/development/comfy-router/quickstart#queue-a-video). To wait for the result in one call instead, send the same body to `POST https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628`. Each run spends credits. Prices are on [router.comfy.org/pricing](https://router.comfy.org/pricing/).
+
+The collected result is the finished BytePlus task document, with the video's download URL at `content.video_url`. The link is valid for up to 24 hours, so download the video. Abridged:
+
+```json
+{
+  "id": "...",
+  "status": "succeeded",
+  "content": {
+    "video_url": "https://..."
+  },
+  "resolution": "720p",
+  "duration": 5
+}
+```
+
+### Start from a first frame
+
+This request animates one image. It leaves `ratio` out, because the output takes the first frame's aspect ratio.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The fox turns and runs into the trees"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/fox.png"}, "role": "first_frame"}
+    ],
+    "duration": 5,
+    "resolution": "720p"
+  }'
+```
+
+### Go from a first frame to a last frame
+
+This request adds a `last_frame` image, so the video ends on that image.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The fox walks from the edge of the forest to the frozen lake"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/forest-edge.png"}, "role": "first_frame"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/frozen-lake.png"}, "role": "last_frame"}
+    ],
+    "duration": 5,
+    "resolution": "720p"
+  }'
+```
+
+### Generate from reference images
+
+This request makes a new video guided by two reference images. A reference request keeps the `ratio` you send.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The character from the reference walks through a neon-lit market"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/character.png"}, "role": "reference_image"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/outfit.png"}, "role": "reference_image"}
+    ],
+    "omni_reference_task_type": "reference",
+    "duration": 5,
+    "ratio": "16:9",
+    "resolution": "720p"
+  }'
+```
+
+### Edit a reference video
+
+This request changes a clip. It sends `"duration": -1` and no `ratio`, because the output keeps the clip's length and aspect ratio. The video at `content.video_url` is the edited clip.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "Make the fox bright red"},
+      {"type": "video_url", "video_url": {"url": "https://example.com/fox.mp4"}, "role": "reference_video"}
+    ],
+    "omni_reference_task_type": "edit",
+    "duration": -1,
+    "resolution": "720p"
+  }'
+```
+
+### Extend a reference video
+
+This request continues a clip by 5 seconds. The video at `content.video_url` is only the new 5-second segment, so join it to the end of your clip to get the full video.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The fox reaches the lake and stops at the edge of the ice"},
+      {"type": "video_url", "video_url": {"url": "https://example.com/fox.mp4"}, "role": "reference_video"}
+    ],
+    "omni_reference_task_type": "extend",
+    "duration": 5,
+    "resolution": "720p"
+  }'
+```
