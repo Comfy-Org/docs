@@ -142,7 +142,7 @@ and regen once the note no longer applies.
 
 ## The two delivery tabs
 
-Every runnable Quick start is a tab pair: **Wait for the result** is the
+Every runnable Quick start, except a queued-only model's (below), is a tab pair: **Wait for the result** is the
 `models.run` call, **Queue and collect later** is the same body through
 `models.submit`, polled to completion and collected. Both tabs are emitted from
 the one `example`, so they cannot disagree about the request. During the
@@ -150,6 +150,24 @@ gated preview the queued tab opened with
 `snippets/comfy-router/queue-preview-notice.mdx`, on the same existence rule as
 the preview banner; the file was removed once the queue was on for every
 workspace, and recreating it brings the note back on every page after a regen.
+
+## Queued-only models
+
+Some models run only on the queue: their synchronous route answers `403` /
+`not_enabled`. Router marks them in the schema document itself, by starting
+the synchronous operation's `summary` with `Queued-only:`. The generator keys
+on that marker (`isQueuedOnly`), not on a list of model ids, so a model Router
+moves onto the queue picks up the treatment on the next schema sync. Such a
+page:
+
+- opens with a `<Warning>` under the intro saying the model is queued-only,
+  naming its `/requests` route and the `403` / `not_enabled` the synchronous
+  route answers;
+- prints `POST .../<model>/requests` as its **Endpoint:**;
+- shows the queued snippets alone, with no **Wait for the result** tab, since
+  that call would only be refused.
+
+Every other page renders exactly as described above.
 
 ## Schema sections
 
