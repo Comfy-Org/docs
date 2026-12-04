@@ -59,6 +59,14 @@ ComfyUI/
 │       └── minimaxh3_art_is_explosion.safetensors
 ```
 
+### Style embeddings (optional)
+
+Download a style embedding into `ComfyUI/models/embeddings/`, then call it from the prompt by filename without its extension:
+
+`embedding:minimaxh3_art_is_explosion`
+
+The [embeddings folder](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main/embeddings) on the model repo holds these small files, for example [minimaxh3_art_is_explosion.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/embeddings/minimaxh3_art_is_explosion.safetensors). They are optional, and the same files work in the T2V, I2V, and R2V templates: an embedding adds a reusable style token to the prompt. H3 prompt embeddings need ComfyUI **0.34.0** or later.
+
 ### Prompting tips
 
 1. **Scene first**: Overall scene, then timed shots
@@ -251,18 +259,30 @@ Clips generated separately do not share a scene: each run samples from its own n
 
 See the [Multiframe Reference](/tutorials/video/minimax/minimax-h3-multiframe) template.
 
-### Longer clips with context windows (#17425)
+### Long clips with context windows (#17425)
 
-`MiniMaxH3ContextWindows` samples a take in overlapping windows, which carries a clip past the ~362 frames the model was trained on for a single pass. Insert it on the model path between the model loader and the sampler. It needs ComfyUI **0.44.0** or later.
+[`MiniMaxH3ContextWindows`](https://github.com/Comfy-Org/ComfyUI/pull/17425) samples a long clip in overlapping windows, so each step runs the model on one window instead of the whole clip. That carries a clip past the ~362 frames the model was trained on for a single pass.
 
-Both lengths are counted in real frames and have to be **17k+5**: `context_length` (default **124**, minimum **22**) is the window, `context_overlap` (default **39**) is how much of it repeats in the next window. The node caps the overlap one 17-frame chunk below the window, so windows always advance. A 1654-frame `length` (about 69 seconds at 24fps) run at **362 / 39** samples in five windows.
+Connect it on the model path between the turbo LoRA switch (`ComfySwitchNode`) and `BasicGuider`, model in and model out; `BasicScheduler` keeps the switch output and does not need the patch. It needs ComfyUI **0.44.0** or later.
 
-Sampling runs one window at a time, so VRAM use is dominated by the window rather than the clip length. The full latent and noise, the sampler accumulators, and the VAE decode still grow with the clip. Audio splits on the same boundaries, which keeps sound in sync across the seams.
+| Control | Meaning | Default |
+| --- | --- | --- |
+| `context_length` | Window size in frames, **17k+5** | **124**, the template's 5 s duration snapped to the grid |
+| `context_overlap` | Frames shared by adjacent windows, **17k+5** | **39** |
+| `fuse_method` | How overlapping windows are combined: `pyramid`, `relative`, `flat`, `overlap-linear` | `pyramid` |
+| `freenoise` | Shuffles noise across windows to blend them | On |
 
-Two limits follow from how the windows are built:
+Both inputs are frame counts on the **17k+5** grid; `context_length` bottoms out at **22**, and the node caps `context_overlap` at `context_length` minus 17 frames, so windows always advance. A larger overlap is clamped without a warning. Windows start on the model's 17-frame chunks, which keeps video and audio in step across a boundary.
 
-- A guide only conditions the windows whose frames it overlaps. First/last-frame takes leave the middle windows unguided and they drift or hallucinate, so a long take that has to hold a character or a voice belongs in [R2V](#minimax-h3-reference-to-video-r2v): references are not tied to a timeline position, and with `split_conds_to_windows` off (the default) they reach every window.
-- Overlapping frames are blended, but each window predicts its own continuation, so the background can shift at a seam when the camera travels through a space. Locked-off shots and slow moves extend cleanly.
+A 5 s clip fits one window at the default **124**, and the first length that opens a second window is **141** frames. Lower `context_length` to cut the memory each step needs; raise it for more context per step at a higher cost. A 1654-frame length (about 69 s at 24 fps) sampled at **362 / 39** runs as five windows.
+
+`context_length` bounds how much of the clip each sampling step sees, not how long the clip is. Clip length is the `length` input (a frame count at 24 fps) on the H3 node, so a longer clip is still sampled end to end at the duration you set, one window at a time. The trained range is about **124** to **362** frames (**5** to **15** s); longer clips are untested.
+
+Windowed sampling changes how prompts and guides apply:
+
+- **Every window receives the full prompt.** Write one continuous scene instead of a timed cut list; cut times no longer line up.
+- **Windows are fused, not joined.** Content that has to hold exactly across a boundary (on-screen text, set detail, a face) can drift.
+- **A guide only reaches the windows its frames overlap.** First/last-frame takes leave the middle windows unguided, so they drift or hallucinate. A long take that has to hold a character or a voice belongs in [R2V](#minimax-h3-reference-to-video-r2v): references are not tied to a timeline position and, with `split_conds_to_windows` off (the default), reach every window.
 
 #### A different prompt for each part
 
@@ -272,37 +292,17 @@ The prompts divide the take into equal time bands, and each window samples with 
 
 Each band sees only its own node's references, so repeat a reference on every prompt node when identity has to hold across the take. Turning the flag off does not merge the prompts into one. Every prompt then applies to every window, so each step attends to all of them and sampling slows as you add prompt nodes.
 
+A long clip is cheaper as two passes. Render a low-resolution pass with long windows to settle motion and sound, then a higher-resolution pass with short windows to add detail. Window length also trades against prompt following: each window is sampled as one shot, so the longer it runs, the sooner the clip stops following the prompt.
+
+Sampling runs one window at a time, so VRAM use is dominated by the window rather than the clip length. Memory falls per step, not in total: the full latent, the buffers that fuse the windows, and the decode still scale with clip length, so a clip that decodes out of memory stays out of memory.
+
+That makes context windows a fit for a long take of a scene that holds still: a locked-off camera, a steady subject, a background that does not change much. A camera move through a set gives each window a different view of the background, and the joins show as morphing. For a clip like that, render shorter shots and join them.
+
 ### Inpainting and extension with latent noise masks (#15375)
 
 [Per-token noise masks](https://github.com/Comfy-Org/ComfyUI/pull/15375) on video and audio latents let you regenerate part of a clip.
 
 Connect a mask to the sampler `denoise_mask`: **0** = keep, **1** = regenerate. Video masks snap to the 2×2 latent patch grid; audio masks to whole latent frames. Use for inpainting, removal, or extension while holding the rest stable.
-
-### Long clips with context windows (#17425)
-
-[`MiniMaxH3ContextWindows`](https://github.com/Comfy-Org/ComfyUI/pull/17425) samples a long clip in overlapping windows, so each step runs the model on one window instead of the whole clip. Connect it between the turbo LoRA switch (`ComfySwitchNode`) and `BasicGuider`, model in and model out. `BasicScheduler` keeps the switch output and does not need the patch.
-
-| Control | Meaning | Default |
-| --- | --- | --- |
-| `context_length` | Window size in frames, **17n+5** | **124**, the template's 5 s duration snapped to the grid |
-| `context_overlap` | Frames shared by adjacent windows, **17n+5** | **39** |
-| `fuse_method` | How overlapping windows are combined: `pyramid`, `relative`, `flat`, `overlap-linear` | `pyramid` |
-| `freenoise` | Shuffles noise across windows to blend them | On |
-
-Windows start on the model's 17-frame chunks, so video and audio stay in step across a boundary. `context_overlap` is capped at the window length minus **17** frames, and a larger value is clamped without a warning. A 5 s clip fits one window at the default **124**, and the first length that opens a second window is **141** frames. Lower `context_length` to cut the memory each step needs. Raise it for more context per step, at a higher cost.
-
-`context_length` bounds how much of the clip each sampling step sees, not how long the clip is. Clip length is the `length` input (a frame count at 24 fps) on the H3 node, so a clip longer than one window is still sampled end to end, one window at a time, and keeps the duration you set. The trained range is about **124** to **362** frames at 24 fps (**5** to **15** s); longer clips are untested.
-
-A long clip is cheaper as two passes. Render a low-resolution pass with long windows to settle motion and sound, then a higher-resolution pass with short windows to add detail. Window length trades against prompt following: each window is sampled as one shot, and the longer it runs, the sooner the clip stops following the prompt.
-
-Memory falls per step, not in total. The full latent, the buffers that fuse the windows and the decode still scale with clip length, so a clip that decodes out of memory stays out of memory.
-
-Two limits come with windowed sampling:
-
-- **Every window receives the full prompt.** With windows on, write one continuous scene in place of a timed cut list: every window sees the whole prompt, so cut times no longer line up.
-- **Windows are fused, not joined.** Content that has to hold exactly across a boundary (on-screen text, set detail, a face) can drift.
-
-That makes context windows a fit for a long take of a scene that holds still: a locked-off camera, a steady subject, a background that does not change much. A camera move through a set, or a subject walking past a background, gives each window a different view of that background, and the joins show as morphing. For a clip like that, render shorter clips and join them.
 
 ### Generating the soundtrack first
 
