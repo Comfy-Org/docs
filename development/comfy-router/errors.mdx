@@ -80,7 +80,7 @@ Each bucket tells you whether the same request can succeed later. Find the bucke
 | `concurrency_limit_exceeded` | `429` or `409` | Yes | On `429`, retry once one of your calls finishes. On `409`, wait `Retry-After` and send the same key. |
 | `rate_limited` | `429` | Yes | Wait `Retry-After` seconds. |
 | `queue_backlog_full` | `429` | Yes | Submit again once some of your queued requests finish. |
-| `internal_error` | `500` | Yes, a few times | Retry with the same key. Keep the request ID for support. |
+| `internal_error` | `500` | Yes | Retry with the same key. Keep the request ID for support. |
 | `provider_error` | `502` | Read `detail` | With `Retry-After`, send the same key after the wait to collect the generation. |
 | `no_output` | `502` | Yes | `detail` says whether to send the same key or a new one. |
 | `budget_check_unavailable` | `503` | Yes | Wait `Retry-After`, then send the same request. |
@@ -150,7 +150,6 @@ A `403` means Router knows who you are but won't run this call. Read `X-Comfy-Er
 - **`forbidden`**: your account or workspace isn't allowed this call. Don't retry. `detail` names the cause:
   - "Partner node access is disabled for this account." means the account is blocked from partner calls.
   - "This workspace's partner-provider policy does not allow this provider." means the workspace blocks that provider.
-  - A model that isn't released yet is refused the same way.
 - **`not_enabled`**: Router or this model isn't turned on for this call. On the synchronous route, `detail` says which cause applies: Router is switched off, the provider you named in `model_provider` isn't turned on for you, the model runs only through [queued delivery](/development/comfy-router/queue), or Router can't run the model yet. Don't retry, and don't treat it as an outage.
 - **`persist_outputs_forbidden`**: a queued submit asked to save outputs from a workspace with zero data retention. See [save outputs](/development/comfy-router/save-outputs).
 
@@ -159,7 +158,7 @@ A `403` means Router knows who you are but won't run this call. Read `X-Comfy-Er
 A provider refuses a request on content-policy grounds when your prompt or reference media breaks its policy, or when it refuses the output the model generated. Router returns `400` with `content_policy_violation`. Which of the two happened decides whether a retry can work:
 
 - **Your input was refused**: `detail` reads "The request was refused by the model's content policy. Retrying the same input will not succeed." Change the prompt or the reference media before you send it again.
-- **The generated output was refused**: on the synchronous route, `detail` says the provider refused the model's generated output and that the same input may succeed. The output can differ on each run, so drop any fixed seed before you retry.
+- **The generated output was refused**: on the synchronous route, `detail` says the provider refused the model's generated output and that the same input may succeed. A changed prompt or reference can succeed, and for some providers the same input can.
 
   <Warning>
     A new `Idempotency-Key` starts a new generation, which is billed if it completes.
@@ -188,7 +187,7 @@ A Router `422` means Router rejected the body against the model's input schema b
 | `loc` | Path to the rejected field, outermost segment first. |
 | `msg` | Human-readable reason for the failure. |
 | `type` | Specific reason, such as `missing`, `greater_than`, or `image_too_small`. |
-| `ctx` | Optional bound for that reason, such as `{"min_width": 512}` alongside `image_too_small`. |
+| `ctx` | Optional extra data the provider sent about that reason. |
 
 A model with no authored input schema accepts any JSON object, so Router forwards a body with a missing field to the provider instead of returning its own `422`. When the provider rejects the body itself, the `422` carries `X-Comfy-Upstream-Status`. That one reached the provider, so Router records it against your key: send the corrected body with a new key.
 
@@ -252,7 +251,7 @@ A `504` with `provider_timeout` means the provider ran out of time instead. `X-C
 
 A generation the provider completes is charged, even when your client received a `504` or disconnected. Closing the connection doesn't cancel work the provider already accepted.
 
-If the Router server handling your call stops mid-call, a same-key retry can get `409` with `concurrency_limit_exceeded` for about a minute. Keep sending the same key after each `Retry-After`. After that, the retry collects the original generation when Router recorded its handle, or runs the request again when it didn't.
+If the Router server handling your call stops mid-call, a same-key retry can get `409` with `concurrency_limit_exceeded`. Router holds the key for up to 15 minutes when the provider accepted the work but Router didn't record its handle. Keep sending the same key after each `Retry-After`. Once the key is released, the retry collects the original generation when Router recorded its handle, or starts a new, charged generation when it didn't.
 
 For raw HTTP, this example retries only the three answers that collect a running generation, and uses the 660-second timeout:
 
