@@ -2,17 +2,17 @@
 title: "Referencia de la API de Comfy Router"
 sidebarTitle: "Referencia de la API"
 description: "Todos los endpoints, parámetros, respuestas y errores de Comfy Router, según el contrato de la API de Comfy."
-translationSourceHash: 1b0da822
+translationSourceHash: 40238a6f
 translationFrom: development/comfy-router/reference.mdx
 translationBlockHashes:
   "_intro": 3f6e5d23
-  "Endpoints": 6dfe8ff7
-  "Error buckets": 5e7e848d
+  "Endpoints": 1abd9cb0
+  "Error buckets": 9e85e9c9
   "Response headers": fc4b6cfe
-  "Pre-flight cost estimates": 7405db0d
+  "Pre-flight cost estimates": af336459
   "Result assets": 1b3bafc0
   "Per-model input and output schemas": 61c6bde8
-  "Schemas": b21f0416
+  "Schemas": 56e03188
 ---
 
 
@@ -217,6 +217,12 @@ Ejecuta un modelo y recibe su resultado finalizado en la misma respuesta.
 
 <ParamField query="reject_unknown_fields" type="boolean">
   Activa el rechazo de un campo de nivel superior del cuerpo de la solicitud que el esquema de entrada de este modelo no declara, en lugar de aceptarlo; los campos anidados no se comprueban, y no se rechaza nada para un modelo cuyo esquema permite campos no declarados o que no tiene un esquema definido, ni en un envío en cola enviado con `strict_mode=true`.
+
+  Predeterminado: False
+</ParamField>
+
+<ParamField query="persist_outputs" type="boolean">
+  No se admite en llamadas síncronas; para guardar las salidas en los recursos de tu espacio de trabajo de Comfy Cloud, envía `persist_outputs=true` en el envío en cola, `POST /v2/models/{provider}/{model}/requests`.
 
   Predeterminado: False
 </ParamField>
@@ -520,6 +526,12 @@ El modo de entrega en cola de Comfy Router. El cuerpo de la solicitud es la mism
   Predeterminado: False
 </ParamField>
 
+<ParamField query="persist_outputs" type="boolean">
+  Pide a Comfy que guarde la salida finalizada de esta solicitud en tu espacio de trabajo de Comfy Cloud, donde se conserva como cualquier otro recurso del espacio de trabajo en lugar de expirar junto con los enlaces del resultado.
+
+  Predeterminado: False
+</ParamField>
+
 **Cuerpo de la solicitud**
 
 `application/json` -- [`RouterModelInput`](#routermodelinput) (requerido)
@@ -689,9 +701,9 @@ El endpoint de recogida. Sobre una solicitud que terminó correctamente, devuelv
 </ResponseField>
 
 <ResponseField name="default" type="RouterErrorResponse">
-  Un fallo a nivel de solicitud del Router: la solicitud nunca llegó al modelo, o falló por un motivo que el propio modelo no reportó.
+  Un fallo a nivel de solicitud del Router, o el fallo terminal almacenado de una solicitud en cola.
 
-  Cuerpo: [`RouterErrorResponse`](#routererrorresponse) -- Encabezados: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+  Cuerpo: [`RouterErrorResponse`](#routererrorresponse) -- Encabezados: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `X-Comfy-Refusal-Subject`
 </ResponseField>
 
 ### `PUT /v2/models/{provider}/{model}/requests/{request_id}/cancel`
@@ -873,6 +885,7 @@ Se generan para una solicitud que el Router aceptó y luego no pudo completar.
 | `model_not_found` | El ID `{provider}/{model}` no nombra ningún modelo que Router pueda ejecutar: un proveedor desconocido, un id no enrolado, uno que el catálogo ya retiró después de su fecha de retiro, o un ID catalogado que el proveedor no sirve actualmente para Comfy. |
 | `byok_credential_rejected` | El proveedor rechazó la clave enviada para esta llamada. |
 | `no_output` | El modelo terminó sin producir la imagen solicitada y no indicó ninguna política de contenido para ello, así que la solicitud se puede reintentar, y `detail` indica si un reintento con el mismo `Idempotency-Key` vuelve a ejecutarla. |
+| `persist_outputs_forbidden` | Un envío en cola pidió `persist_outputs=true` desde un espacio de trabajo con la retención de datos cero habilitada. |
 
 ### Categorías a nivel de transporte
 
@@ -1058,7 +1071,7 @@ En qué casos la estimación falla de forma segura:
 
 Límites de la estimación. Una cifra de `200` no garantiza que la ejecución se acepte ni que se cobre exactamente eso:
 
-- `/estimate` no acepta `strict_mode` ni `reject_unknown_fields`, así que solo comprueba el contrato nativo del modelo: un cuerpo que una ejecución con `strict_mode=true` acepta en el esquema propio del proveedor alternativo puede recibir aquí un `422`, y aquí se calcula el precio de un campo de nivel superior no declarado que una ejecución con `reject_unknown_fields=true` rechazaría. Un modelo de Anthropic Messages es la excepción: su esquema permite campos no declarados, así que una ejecución con `reject_unknown_fields=true` no rechaza ninguno, y la estimación solo tarifica los campos de nivel superior no declarados `tools`, `tool_choice`, `temperature`, `top_p`, `top_k`, `stop_sequences`, `metadata`, `thinking` y un `mcp_servers` vacío. Cualquier otro campo de nivel superior no declarado hace que responda `unknown` con `reason: not_quotable`.
+- `/estimate` no acepta `strict_mode` ni `reject_unknown_fields`, así que solo comprueba el contrato nativo del modelo: un cuerpo que una ejecución con `strict_mode=true` acepta en el esquema propio del proveedor alternativo puede recibir aquí un `422`, y aquí se calcula el precio de un campo de nivel superior no declarado que una ejecución con `reject_unknown_fields=true` rechazaría. Un modelo de Anthropic Messages es la excepción: su esquema permite campos no declarados, así que una ejecución con `reject_unknown_fields=true` no rechaza ninguno, y la estimación solo tarifica los campos de nivel superior no declarados `tools`, `tool_choice`, `temperature`, `top_p`, `top_k`, `stop_sequences`, `metadata`, `thinking`, un `mcp_servers` vacío y un `output_config` cuyo único miembro es un nivel de esfuerzo. Cualquier otro campo de nivel superior no declarado hace que responda `unknown` con `reason: not_quotable`.
 - `pricing_as_of` indica cuándo se obtuvo la tarjeta de tarifas. Una cotización `estimated` tomada de la lista de precios publicada por el proveedor lleva la fecha en que se leyó esa lista. Una cotización `exact` o `estimated` cuya cantidad facturable se predice a partir de un calendario de precios publicado por el proveedor lleva la fecha de lectura de ese calendario cuando es anterior a la de la tarjeta. Cuando no se leyó ni tarjeta ni calendario, indica cuándo se respondió la estimación. No es un bloqueo de precio: la ejecución se cobra con las tarifas vigentes cuando se tarifica.
 - `/estimate` cotiza el tramo que nombra `model_provider`, o el proveedor nativo. No acepta los parámetros `fallback_provider` ni `strict_mode`. Una ejecución síncrona cuyo reintento de fallback recae en otro proveedor se cobra a la tarifa de ese proveedor, que la estimación no cotizó; `X-Comfy-Router-Fallback-Provider` en la respuesta de la ejecución indica que ocurrió. Un envío en cola no tiene fallback, así que su `estimate` cotiza el tramo que se ejecuta.
 - `/estimate` siempre cotiza el cargo de la plataforma. Comfy no factura una ejecución con tu propia clave de proveedor, pero `/estimate` no lo detecta y aun así devuelve una cifra; solo un envío en cola responde `reason: byok`.
@@ -1205,7 +1218,7 @@ Cuerpo de error para fallos de autenticación, acceso, búsqueda de modelos, cuo
 </ResponseField>
 
 <ResponseField name="error_type" type="RouterErrorType" required>
-  Categoría gruesa y legible por máquinas para un fallo del Router, replicada en el encabezado de respuesta `X-Comfy-Error-Type` para que quien llama pueda bifurcar sin analizar el cuerpo. El conjunto es cerrado y tiene veinticuatro valores: las siete categorías de nivel de solicitud `invalid_input`, `content_policy_violation`, `provider_error`, `provider_timeout`, `insufficient_credits`, `budget_exceeded` y `model_not_found`, más las de nivel de transporte `unauthorized`, `forbidden`, `concurrency_limit_exceeded`, `client_disconnected`, `internal_error`, `deadline_exceeded`, `not_enabled`, `service_unavailable`, `budget_check_unavailable`, `rate_limited`, `cancelled`, `queue_timeout`, `request_not_found`, `queue_backlog_full` y `result_expired`, más la de nivel de solicitud `byok_credential_rejected` y `no_output`. «Cerrado» describe el conjunto tal como está documentado hoy, no un límite que se mantenga para siempre: se espera que el conjunto crezca, y por eso esto es deliberadamente una cadena simple y no un `enum`, de modo que un cliente debe tratar cualquier valor no reconocido como `internal_error` en lugar de hacer un switch exhaustivo sobre la lista anterior y romperse con la próxima incorporación.
+  Categoría gruesa y legible por máquinas para un fallo del Router, replicada en el encabezado de respuesta `X-Comfy-Error-Type` para que quien llama pueda bifurcar sin analizar el cuerpo. El conjunto es cerrado y tiene veinticinco valores: las siete categorías de nivel de solicitud `invalid_input`, `content_policy_violation`, `provider_error`, `provider_timeout`, `insufficient_credits`, `budget_exceeded` y `model_not_found`, más las de nivel de transporte `unauthorized`, `forbidden`, `concurrency_limit_exceeded`, `client_disconnected`, `internal_error`, `deadline_exceeded`, `not_enabled`, `service_unavailable`, `budget_check_unavailable`, `rate_limited`, `cancelled`, `queue_timeout`, `request_not_found`, `queue_backlog_full` y `result_expired`, más las de nivel de solicitud `byok_credential_rejected`, `no_output` y `persist_outputs_forbidden`. «Cerrado» describe el conjunto tal como está documentado hoy, no un límite que se mantenga para siempre: se espera que el conjunto crezca, y por eso esto es deliberadamente una cadena simple y no un `enum`, de modo que un cliente debe tratar cualquier valor no reconocido como `internal_error` en lugar de hacer un switch exhaustivo sobre la lista anterior y romperse con la próxima incorporación.
 
   Tipo: [`RouterErrorType`](#routererrortype)
 </ResponseField>

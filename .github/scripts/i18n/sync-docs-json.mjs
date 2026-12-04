@@ -18,18 +18,23 @@ import {
 } from "./nav-label-translate.mjs";
 
 /**
- * Walk EN + synced nav in parallel; collect en label → existing locale title.
+ * Collect en label → existing locale title by pairing tabs the same way as
+ * sync (overlap / OpenAPI-source, then positional fallback). Index-aligned
+ * walks break once a middle empty tab is omitted from the synced tree.
  * @param {object} enEntry
  * @param {object} syncedEntry
+ * @param {string[]} [langDirs]
  * @returns {Map<string, string>}
  */
-export function collectExistingNavLabelMap(enEntry, syncedEntry) {
+export function collectExistingNavLabelMap(enEntry, syncedEntry, langDirs = []) {
   /** @type {Map<string, string>} */
   const map = new Map();
   const enTabs = enEntry.tabs ?? [];
   const syncedTabs = syncedEntry.tabs ?? [];
+  const paired = pairEnglishTabs(enTabs, syncedTabs, langDirs);
   for (let i = 0; i < enTabs.length; i++) {
-    collectExistingTabLabels(enTabs[i], syncedTabs[i], map);
+    const idx = paired[i];
+    if (idx >= 0) collectExistingTabLabels(enTabs[i], syncedTabs[idx], map);
   }
   return map;
 }
@@ -64,6 +69,14 @@ function isAlreadyLocalized(existingMap, enLabel) {
 }
 
 export const DOCS_JSON_PATH = join(REPO_ROOT, "docs.json");
+
+/**
+ * An OpenAPI tab lists operations ("GET /nodes") in `pages` instead of file
+ * paths. They are not on disk, so the prune step used to delete them from every
+ * non-English nav and the Registry API reference lost its operation list on the
+ * next sync.
+ */
+export const OPENAPI_OPERATION_RE = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \//;
 
 /**
  * Resolve a nav page path to the on-disk path (case-correct). Returns null if missing.
@@ -108,6 +121,10 @@ export function normalizeNavTree(nodes, options = {}) {
   const out = [];
   for (const node of nodes) {
     if (typeof node === "string") {
+      if (OPENAPI_OPERATION_RE.test(node)) {
+        out.push(node);
+        continue;
+      }
       const resolved = resolvePagePathOnDisk(node);
       if (!resolved) {
         if (!pruneMissing) out.push(node);
@@ -119,7 +136,19 @@ export function normalizeNavTree(nodes, options = {}) {
     if (node && typeof node === "object" && Array.isArray(node.pages)) {
       const pages = normalizeNavTree(node.pages, options);
       if (pages.length === 0 && pruneMissing && node.openapi == null) continue;
-      out.push({ ...node, pages });
+      const next = { ...node, pages };
+      // Group `root` is the page a sidebar title click opens. Resolve it like
+      // any other page path; if the localized file is missing and we are
+      // pruning, drop `root` rather than leave a 404 (or English) target.
+      if (typeof node.root === "string" && !OPENAPI_OPERATION_RE.test(node.root)) {
+        const resolved = resolvePagePathOnDisk(node.root);
+        if (resolved) {
+          next.root = resolved;
+        } else if (pruneMissing) {
+          delete next.root;
+        }
+      }
+      out.push(next);
       continue;
     }
     // OpenAPI-only groups have `openapi` and no `pages`; dropping them
@@ -160,12 +189,16 @@ export function localizeNavTree(nodes, langDir, langDirs) {
   if (!Array.isArray(nodes)) return [];
   return nodes.map((node) => {
     if (typeof node === "string") {
+      if (OPENAPI_OPERATION_RE.test(node)) return node;
       return localizePagePath(node, langDir, langDirs);
     }
     if (node && typeof node === "object") {
       const next = { ...node };
       if (node.openapi != null) {
         next.openapi = localizeOpenApi(node.openapi, langDir);
+      }
+      if (typeof node.root === "string" && !OPENAPI_OPERATION_RE.test(node.root)) {
+        next.root = localizePagePath(node.root, langDir, langDirs);
       }
       if (Array.isArray(node.pages)) {
         next.pages = localizeNavTree(node.pages, langDir, langDirs);
@@ -344,14 +377,27 @@ function applyLabelMapToTab(syncedTab, enTab, labelMap) {
   return next;
 }
 
-/** @param {object} syncedEntry @param {object} enEntry @param {Map<string, string>} labelMap */
-function applyLabelMapToEntry(syncedEntry, enEntry, labelMap) {
+/**
+ * Apply a label map to a synced entry, pairing each synced tab to its English
+ * counterpart by subtree identity rather than array index.
+ * @param {object} syncedEntry
+ * @param {object} enEntry
+ * @param {Map<string, string>} labelMap
+ * @param {string[]} [langDirs]
+ */
+export function applyLabelMapToEntry(syncedEntry, enEntry, labelMap, langDirs = []) {
   const enTabs = enEntry.tabs ?? [];
   const syncedTabs = syncedEntry.tabs ?? [];
+  const paired = pairEnglishTabs(enTabs, syncedTabs, langDirs);
+  /** @type {Map<number, object>} */
+  const syncedToEn = new Map();
+  paired.forEach((syncedIdx, enIdx) => {
+    if (syncedIdx >= 0) syncedToEn.set(syncedIdx, enTabs[enIdx]);
+  });
   return {
     ...syncedEntry,
     tabs: syncedTabs.map((syncedTab, i) =>
-      applyLabelMapToTab(syncedTab, enTabs[i], labelMap)
+      applyLabelMapToTab(syncedTab, syncedToEn.get(i), labelMap)
     ),
   };
 }
@@ -409,6 +455,98 @@ export function syncTab(enTab, existingTab, lang, langDirs) {
   };
 }
 
+/** @param {object | undefined} tab @param {string[]} langDirs */
+function relativePageSet(tab, langDirs) {
+  return new Set(
+    collectPagePaths(tab?.pages ?? [], langDirs).map((p) => toEnRelativePath(p, langDirs))
+  );
+}
+
+/**
+ * Find the existing locale tab that carries the same subtree as an English tab.
+ *
+ * Tabs used to be paired by array index. That only holds while every locale has
+ * the same number of tabs in the same order: the moment English splits or adds a
+ * tab (Tutorials, Comfy Router and Agent tools were all added that way) every
+ * later locale tab is paired with the wrong English subtree, which moves a
+ * locale's labels onto the wrong sections and drops the tabs that run past the
+ * end of the English list.
+ *
+ * @param {object} enTab
+ * @param {unknown[] | undefined} existingTabs
+ * @param {string[]} langDirs
+ * @param {Set<number>} [used] indices already claimed by an earlier English tab
+ * @returns {number} index into existingTabs, or -1 when nothing overlaps
+ */
+export function findMatchingTabIndex(enTab, existingTabs, langDirs, used = new Set()) {
+  if (!Array.isArray(existingTabs)) return -1;
+  const enIsOpenApi = enTab?.openapi != null;
+  const enSet = enIsOpenApi ? null : relativePageSet(enTab, langDirs);
+  const enOpenApiSource = enIsOpenApi ? openApiSourceKey(enTab.openapi) : null;
+
+  let best = -1;
+  let bestScore = 0.5;
+  for (let i = 0; i < existingTabs.length; i++) {
+    if (used.has(i)) continue;
+    const existing = existingTabs[i];
+    if (!existing || typeof existing !== "object") continue;
+    if ((existing.openapi != null) !== enIsOpenApi) continue;
+    if (enIsOpenApi) {
+      if (enOpenApiSource && openApiSourceKey(existing.openapi) === enOpenApiSource) return i;
+      continue;
+    }
+    const set = relativePageSet(existing, langDirs);
+    if (set.size === 0) continue;
+    let intersection = 0;
+    for (const path of set) if (enSet.has(path)) intersection++;
+    const score = intersection / set.size;
+    if (score > bestScore) {
+      bestScore = score;
+      best = i;
+    }
+  }
+  return best;
+}
+
+/**
+ * Pair each English tab to an existing locale tab.
+ *
+ * Pass 1 claims every overlap / OpenAPI-source match first so a new English
+ * tab cannot steal a later locale tab's reviewed label by landing on the
+ * same index (RU "Для разработчиков" must not move onto "Built-in Nodes").
+ * Pass 2 is positional fallback only for still-unmatched tabs, only at an
+ * unclaimed index, and only when OpenAPI-ness matches (both OpenAPI or both
+ * not).
+ *
+ * @param {object[]} enTabs
+ * @param {unknown[] | undefined} existingTabs
+ * @param {string[]} langDirs
+ * @returns {number[]} index into existingTabs for each English tab, or -1
+ */
+export function pairEnglishTabs(enTabs, existingTabs, langDirs) {
+  const tabs = enTabs ?? [];
+  const existing = existingTabs ?? [];
+  const used = new Set();
+  /** @type {number[]} */
+  const matched = tabs.map((enTab) => {
+    const idx = findMatchingTabIndex(enTab, existing, langDirs, used);
+    if (idx >= 0) used.add(idx);
+    return idx;
+  });
+  return matched.map((idx, i) => {
+    if (idx >= 0) return idx;
+    if (!used.has(i) && existing[i] && typeof existing[i] === "object") {
+      const existingIsOpenApi = existing[i].openapi != null;
+      const enIsOpenApi = tabs[i]?.openapi != null;
+      if (existingIsOpenApi === enIsOpenApi) {
+        used.add(i);
+        return i;
+      }
+    }
+    return -1;
+  });
+}
+
 /**
  * @param {object} enEntry
  * @param {object | null} langEntry
@@ -416,9 +554,21 @@ export function syncTab(enTab, existingTab, lang, langDirs) {
  * @param {string[]} langDirs
  */
 export function syncLanguageEntry(enEntry, langEntry, lang, langDirs) {
-  const syncedTabs = (enEntry.tabs ?? []).map((enTab, i) =>
-    syncTab(enTab, langEntry?.tabs?.[i], lang, langDirs)
-  );
+  const existingTabs = langEntry?.tabs ?? [];
+  const enTabs = enEntry.tabs ?? [];
+  const paired = pairEnglishTabs(enTabs, existingTabs, langDirs);
+
+  const syncedTabs = enTabs.map((enTab, i) => {
+    const idx = paired[i];
+    return syncTab(enTab, idx >= 0 ? existingTabs[idx] : undefined, lang, langDirs);
+  }).filter((tab) => {
+    // A locale may omit an English tab whose pages are all untranslated.
+    // Keep the empty-tab policy aligned with pruneEnglishTree / the nav
+    // checker: drop non-OpenAPI tabs that have no pages after prune, and
+    // keep OpenAPI tabs even when their pages list is empty.
+    if (tab?.openapi != null) return true;
+    return Array.isArray(tab?.pages) && tab.pages.length > 0;
+  });
 
   return {
     ...(langEntry ?? {}),
@@ -431,12 +581,13 @@ export function syncLanguageEntry(enEntry, langEntry, lang, langDirs) {
  * @param {object} enEntry
  * @param {object} syncedEntry
  * @param {{ name: string }} lang
+ * @param {string[]} langDirs
  * @param {{ dryRun?: boolean, translateLabels?: boolean }} options
  */
-async function translateNavLabelsForEntry(enEntry, syncedEntry, lang, options) {
+async function translateNavLabelsForEntry(enEntry, syncedEntry, lang, langDirs, options) {
   const translateLabels = options.translateLabels === true;
   const allLabels = collectAllNavLabelsFromEn(enEntry);
-  const existingMap = collectExistingNavLabelMap(enEntry, syncedEntry);
+  const existingMap = collectExistingNavLabelMap(enEntry, syncedEntry, langDirs);
   const kept = allLabels.filter(
     (l) => shouldPreserveNavLabel(l) || isAlreadyLocalized(existingMap, l)
   );
@@ -492,7 +643,7 @@ async function translateNavLabelsForEntry(enEntry, syncedEntry, lang, options) {
   }
 
   return {
-    entry: applyLabelMapToEntry(syncedEntry, enEntry, labelMap),
+    entry: applyLabelMapToEntry(syncedEntry, enEntry, labelMap, langDirs),
     translatedLabels: needsTranslation.map((l) => `${l} → ${labelMap.get(l)}`),
     keptLabels: kept.length,
   };
@@ -538,7 +689,7 @@ export async function syncDocsJsonNavigation(docsJson, languages, options = {}) 
     /** @type {{ entry: object, translatedLabels: string[], pendingOnly?: boolean }} */
     let labelResult;
     try {
-      labelResult = await translateNavLabelsForEntry(enEntry, synced, lang, {
+      labelResult = await translateNavLabelsForEntry(enEntry, synced, lang, langDirs, {
         dryRun: options.dryRun,
         translateLabels: options.translateLabels,
       });
