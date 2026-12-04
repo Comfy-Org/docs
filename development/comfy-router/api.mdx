@@ -1,47 +1,203 @@
 ---
-title: "Comfy Router API overview"
-sidebarTitle: "Overview"
-description: "How the Comfy Router API works: one route per model ID, with guides for discovery, schemas, queued requests, errors, and billing."
+title: "How Comfy Router works"
+sidebarTitle: "How Router works"
+description: "Call hosted models through Comfy Router: model IDs, native request bodies, synchronous and queued delivery, authentication, provider fallback, and billing."
 ---
 
-Choose a model, inspect its schema, and call `POST /v2/models/{provider}/{model}`. The route and authentication stay the same across models. Each model accepts its own native request body and returns its own native result.
+Comfy Router lets you call hosted image, video, audio, 3D, and text models from your own code, such as an image from `bfl/flux-2-pro` or a video from a Seedance model. Each model keeps its own request format. The models run on Comfy's providers, so you don't need a ComfyUI Instance or GPU. This page explains how a Router request is shaped, how to authenticate, which delivery mode to use, how Router handles a provider that fails, and how runs are billed.
 
-## Guides
+## Call a model by its model ID
+
+Every Router model has a model ID of the form `{provider}/{model}`, such as `bfl/flux-2-pro`. Both parts are lowercase. The provider part names the company whose model it is, so it can differ from the provider name in a docs page URL: the docs page for `bfl/flux-2-pro` lives under `black-forest-labs`.
+
+The model ID is the route. To run a model, send a request to:
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}
+```
+
+For example, `POST https://api.comfy.org/v2/models/bfl/flux-2-pro` runs `bfl/flux-2-pro`. Copy a model ID from the `id` field of the catalog, `GET /v2/models`, or from the model's page in [Models](/development/comfy-router/models). Realtime models are the exception: a catalog entry with a `realtime` block opens a live session instead, as [Realtime](/development/comfy-router/realtime) explains.
+
+You now know where every model call goes: one host, and one route per model ID.
+
+## Send the model's native request body
+
+Router doesn't wrap models in a shared format. The request body is the JSON the model's own provider takes, and a successful response is that provider's own result. Two models can return their output in different places, so read each model's result shape before you parse it.
+
+Each model publishes its input and output schemas as an OpenAPI document. Add `/openapi.json` to the model's route to fetch it, such as `GET https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json`. Router checks your request body against the same input schema before it calls the provider.
+
+Most models answer with JSON. A model whose provider answers with a file, such as an audio model that returns `audio/mpeg`, answers with those bytes and the provider's own `Content-Type`. Check the response `Content-Type` before you decode the body as JSON.
+
+When the provider's API names the model in the request body, Router sets that field to the model in the route. A body that names a different model is refused with `invalid_input`.
+
+You now know what to send and what comes back. [Schemas and results](/development/comfy-router/schemas) shows how to read a schema and a result.
+
+## Authenticate with an API key
+
+Router authenticates every request with a Comfy API Key from your Comfy workspace. [Create an API key](/development/comfy-router/quickstart#create-an-api-key) as the quickstart shows. The key starts with `comfyui-`. Send it in the `X-API-Key` header:
+
+```text
+X-API-Key: comfyui-...
+```
+
+Router also accepts the key as `Authorization: Bearer comfyui-...`. If a request sends both headers, Router uses `X-API-Key`.
+
+To check that your key works before you spend credits, list one model from the catalog. Listing the catalog runs no model and spends no credits.
+
+1. In a Bash-compatible terminal, set your key as `COMFY_API_KEY`:
+
+   ```bash
+   export COMFY_API_KEY="comfyui-..."
+   ```
+
+   <Tip>
+     A variable you set with `export` lasts only for the current terminal session. To keep it, add the `export` line to your shell profile, such as `~/.zshrc` or `~/.bashrc`.
+   </Tip>
+
+2. List one model:
+
+   ```bash
+   curl -i -H "X-API-Key: $COMFY_API_KEY" "https://api.comfy.org/v2/models?limit=1"
+   ```
+
+- **`200`**: the key works. The body has a `data` array with one model entry.
+- **`401` with `X-Comfy-Error-Type: unauthorized`**: Router didn't accept the key. Check that the variable holds the whole key.
+
+## Choose synchronous or queued delivery
+
+Every model takes the same model ID and the same request body on two routes. The choice is how long your code waits for the result.
+
+| | Synchronous | Queued |
+| --- | --- | --- |
+| Route | `POST /v2/models/{provider}/{model}` | `POST /v2/models/{provider}/{model}/requests` |
+| Answer | The model's result, on the same connection | `201` with a `request_id` and URLs to poll, collect, and cancel the run |
+| When it answers | When the run finishes, or after 10 minutes by default with `504` and `deadline_exceeded` | As soon as Router admits the run |
+
+Run a model synchronously when it finishes within the time bound and your code can wait on the connection. Router runs the model and answers with its result.
+
+Queue a request when:
+
+- A run may take longer than the synchronous route holds a connection.
+- Your code can't wait on the connection.
+- One process submits the run and another collects it.
+
+Some models run on the queued route only. A synchronous call to one of them is refused with `403` and `not_enabled`, and the error's `detail` names the queued route to submit the same body to.
+
+<Note>
+  The queued route needs an API key that belongs to a Comfy workspace, because each workspace has its own queue. A key with no workspace gets `403` with `not_enabled` on the queued route.
+</Note>
+
+On both routes, send an `Idempotency-Key` header with a value you generate, such as a UUID. A retry with the same key within 24 hours isn't charged again. Router answers it from the first call's record, and a replayed answer carries `Idempotent-Replayed: true`.
+
+You now know which route fits your call. [Queued requests](/development/comfy-router/queue) shows how to submit, poll, collect, and cancel a queued run.
+
+## Know what happens when a provider fails
+
+Some models can be served by more than one provider. When you don't name a provider, Router chooses which one serves your call. On the synchronous route, Router also retries a failed call on another provider by default. This retry is called provider fallback.
+
+Router retries a call at most once, and only for some failures:
+
+- **Retried**: a failure on the provider's side or on Router's side, such as a provider error, a provider timeout, or a provider's own rate limit.
+- **Never retried**: a failure caused by your request or your account, such as `invalid_input`, `content_policy_violation`, or `insufficient_credits`, and a generation that may already have reached a provider.
+
+To tell which provider served a successful synchronous call, read these response headers:
+
+- **`X-Comfy-Router-Provider`**: the provider that served the call. When you didn't name a provider, it can read `comfy`, which means Router chose the provider.
+- **`X-Comfy-Router-Fallback-Provider`**: present only when a fallback retry served the call. It names the provider that served it.
+
+Provider fallback is off in these cases:
+
+- You send `fallback_provider=false` as a query parameter.
+- The call runs on your own provider key.
+- The request body is an edit that carries media, such as an input image.
+- You send `strict_mode=true`.
+- You use the queued route.
+
+When fallback is off, a failed call returns the first attempt's own error.
+
+## Pin a request to one provider
+
+To choose which provider serves a call, add the `model_provider` query parameter. It works on the synchronous and the queued route. The model ID in the route stays the same, and the body stays the model's native body by default.
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}?model_provider={provider_name}
+```
+
+[Serving providers](/development/comfy-router/providers) lists which providers serve each model. A `model_provider` value that doesn't serve the model is refused with `400` and `invalid_input`. The values `default`, `comfy`, and `comfyui` ask for the model's own provider.
+
+`model_provider` sets the provider of the first attempt. On the synchronous route, a failed attempt can still fall back to another provider. To keep the call on one provider, also send `fallback_provider=false`:
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}?model_provider={provider_name}&fallback_provider=false
+```
+
+The `strict_mode` query parameter decides which body the provider you named receives:
+
+- **`strict_mode=false` (the default)**: send the model's native body. Router translates it into that provider's format and translates the result back into the model's native shape when it can. When a field can't be translated exactly, Router drops it and names it in the `X-Comfy-Router-Dropped-Params` response header.
+- **`strict_mode=true`**: send the body in that provider's own format. Router forwards it unchanged and returns the provider's response unchanged.
+
+<Note>
+  A call served by another provider, through `model_provider` or a fallback retry, can be billed at that provider's own rate and can return that provider's result shape and file URLs.
+</Note>
+
+You now know how to let Router choose the provider, how to name one, and how to keep a call on it.
+
+## Pay for runs with Comfy Credits
+
+Router charges each run to the Comfy Credits of the workspace your API key belongs to. A workspace that can't fund a run gets `402` with `insufficient_credits`, and nothing runs. A call that runs on your own provider key skips this credit check. [Comfy Router billing](/development/comfy-router/billing) explains which failed calls are charged, how to estimate a run before you send it, and how to read what a run cost. Per-model prices are on [router.comfy.org/pricing](https://router.comfy.org/pricing/).
+
+## Recover from a failed call
+
+Every Router response carries a request ID in the `X-Comfy-Request-Id` header, and every error response carries an error bucket in the `X-Comfy-Error-Type` header. Keep both, and keep the `Idempotency-Key` you sent, before you decide whether to retry. [Errors and retries](/development/comfy-router/errors) explains each bucket and how to retry without a second charge.
+
+## Explore the Router guides
+
+Each guide covers one part of working with Router:
 
 <CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/development/comfy-router/quickstart">
+    Create an API key, check it at no cost, and make your first image and video calls.
+  </Card>
   <Card title="Discover models" icon="magnifying-glass" href="/development/comfy-router/discover-models">
     List the catalog, page through it, and read one model's entry.
   </Card>
   <Card title="Schemas and results" icon="brackets-curly" href="/development/comfy-router/schemas">
-    Fetch a model's input and output schema and read its result.
+    Fetch a model's input and output schema, and read its native result.
   </Card>
   <Card title="Queued requests" icon="list-check" href="/development/comfy-router/queue">
-    Submit a run now, then poll, collect, or cancel it later.
+    Submit a run, then poll its status, collect the result, or cancel it.
+  </Card>
+  <Card title="Save outputs" icon="floppy-disk" href="/development/comfy-router/save-outputs">
+    Save a queued run's outputs to your Comfy Cloud workspace assets.
   </Card>
   <Card title="Errors and retries" icon="rotate" href="/development/comfy-router/errors">
-    Read error responses and retry without a second charge.
+    Read error responses, and retry with the same `Idempotency-Key` without a second charge.
   </Card>
   <Card title="Billing" icon="receipt" href="/development/comfy-router/billing">
-    What is charged, policy-refusal billing, and reconciling usage.
+    See when a run is charged, estimate a run, keep the workspace funded, and read what a run cost.
+  </Card>
+  <Card title="Bring your own key" icon="key" href="/development/comfy-router/billing#run-with-your-own-provider-key">
+    Run calls on your own provider key, so the provider bills your provider account.
+  </Card>
+  <Card title="Headers" icon="heading" href="/development/comfy-router/headers">
+    Look up the request and response headers every Router model shares.
+  </Card>
+  <Card title="Realtime" icon="microphone" href="/development/comfy-router/realtime">
+    Open live sessions with realtime models over WebSocket or WebRTC.
+  </Card>
+  <Card title="LiteLLM" icon="chart-line" href="/development/comfy-router/litellm">
+    Put Router behind LiteLLM Proxy and record what each run cost.
+  </Card>
+  <Card title="Kling 4.0 elements and voices" icon="user" href="/development/comfy-router/kling-4-0-elements-voices">
+    Send element and voice items in a `kling/kling-4.0` request.
+  </Card>
+  <Card title="Seedance video inputs" icon="film" href="/development/comfy-router/seedance-video-inputs">
+    Send first frames, reference images, video, and audio to Seedance 2.0 and 2.5.
+  </Card>
+  <Card title="Migrate from Stability" icon="arrow-right-arrow-left" href="/development/comfy-router/stability-migration">
+    Move Stability API calls to Comfy, through the compatibility service or Router.
+  </Card>
+  <Card title="Models" icon="grid-2" href="/development/comfy-router/models">
+    Find every model's ID, with a working request for each one.
   </Card>
 </CardGroup>
-
-## Per-model examples
-
-- [Google Gemini](/development/comfy-router/models/google/gemini/code)
-- [Nano Banana 2](/development/comfy-router/models/google/nano-banana-2/code)
-- [Nano Banana 2 Lite](/development/comfy-router/models/google/nano-banana-2-lite/code)
-- [Nano Banana Pro](/development/comfy-router/models/google/nano-banana-pro/code)
-- [FLUX 1.1 Pro Ultra](/development/comfy-router/models/black-forest-labs/flux-1-1-pro-ultra-image/code)
-- [FLUX Kontext](/development/comfy-router/models/black-forest-labs/flux-1-kontext/code)
-- [FLUX Video Upscale](/development/comfy-router/models/black-forest-labs/flux-video-upscale/code)
-- [FLUX 3 Video](/development/comfy-router/models/black-forest-labs/flux-3-video/code)
-- [Ideogram 4](/development/comfy-router/models/ideogram/ideogram-v4/code)
-
-## Next
-
-- [Quickstart](/development/comfy-router/quickstart): installation, invocation, and saving the image.
-- [Models](/development/comfy-router/models): browse the catalog and inspect model-specific request examples.
-- [Headers](/development/comfy-router/headers): authentication, idempotency, request IDs, and retry pacing.
-- [API reference](/development/comfy-router/reference): endpoint parameters, schemas, and response codes.
-- [Realtime voice](/development/comfy-router/realtime): open a Grok Voice WebSocket session, billed per second.
