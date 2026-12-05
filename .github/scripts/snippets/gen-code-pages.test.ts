@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   isOpaqueBody,
+  isQueuedOnly,
   loadModelSchema,
   modalityCell,
   modalityLine,
@@ -15,6 +16,7 @@ import {
   outputSchemaFields,
   providerCoverage,
   providerRelationRows,
+  queuedOnlyNotice,
   readModalities,
   readRelations,
   renderDerivedPage,
@@ -885,5 +887,76 @@ describe("per-model notices", () => {
   test("a model without an entry renders nothing, and a repeated notice renders once per page", () => {
     expect(modelNotices(["xai/grok-imagine-image-2.0"])).toBe("");
     expect(modelNotices(["xai/grok-imagine-image-quality", "xai/grok-imagine-image-quality"]).match(/<Warning>/g)).toHaveLength(1);
+  });
+});
+
+describe("queued-only models", () => {
+  const QUEUED_SUMMARY = "Queued-only: this route answers 403 not_enabled for ltx/ltx-video-upscale; use POST /v2/models/ltx/ltx-video-upscale/requests.";
+  const schema = (queuedOnly: boolean) => ({
+    authored: true,
+    input: { type: "object", properties: { video_uri: { type: "string" } }, required: ["video_uri"] },
+    inputExample: { video_uri: "https://example.com/in.mp4" },
+    components: {},
+    altProviders: [],
+    queuedOnly,
+  });
+
+  test("isQueuedOnly keys on the summary marker, not on a model list", () => {
+    expect(isQueuedOnly(QUEUED_SUMMARY)).toBe(true);
+    expect(isQueuedOnly("Run ltx/ltx-2-5-pro synchronously")).toBe(false);
+    expect(isQueuedOnly("Run x/y. Queued-only elsewhere.")).toBe(false);
+    expect(isQueuedOnly(undefined)).toBe(false);
+  });
+
+  test("a queued-only page warns at the top and leads with the /requests endpoint", () => {
+    const model = "acme/slow-video";
+    const page = renderDerivedPage(model, schema(true));
+    const warning = page.indexOf("<Warning>\nThis model is queued-only.");
+    expect(warning).toBeGreaterThan(-1);
+    expect(warning).toBeLessThan(page.indexOf("## Quick start"));
+    expect(page).toContain(queuedOnlyNotice([model]));
+    expect(page).toContain("`403` / `not_enabled`");
+    expect(page).toContain(`**Endpoint:** \`POST https://api.comfy.org/v2/models/${model}/requests\``);
+    expect(page).not.toContain(`**Endpoint:** \`POST https://api.comfy.org/v2/models/${model}\`\n`);
+    // No synchronous call to copy: the refused tab is gone, the queued snippets remain.
+    expect(page).not.toContain("Wait for the result");
+    expect(page).not.toContain("client.models.run(");
+    expect(page).not.toContain("comfy.models.run(");
+    expect(page).toContain("client.models.submit(");
+    expect(page).toContain("comfy.models.submit(");
+  });
+
+  test("a normal page is unchanged: no warning, synchronous endpoint, both delivery tabs", () => {
+    const model = "acme/fast-image";
+    const page = renderDerivedPage(model, schema(false));
+    expect(page).not.toContain("queued-only");
+    expect(page).not.toContain("<Warning>");
+    expect(page).toContain(`**Endpoint:** \`POST https://api.comfy.org/v2/models/${model}\`\n`);
+    expect(page).toContain('<Tab title="Wait for the result">');
+    expect(page).toContain('<Tab title="Queue and collect later">');
+  });
+
+  test("a queued-only page with no request example points at queued delivery, not the sync quickstart", () => {
+    const page = renderDerivedPage("acme/slow-video", { ...schema(true), inputExample: undefined });
+    expect(page).toContain("## Request setup");
+    expect(page).toContain(queuedOnlyNotice(["acme/slow-video"], false));
+    expect(page).not.toContain("as the snippets below do");
+    expect(page).toContain("then use it with [queued delivery](/development/comfy-router/queue).");
+    expect(page).not.toContain("[Router quickstart]");
+  });
+
+  test("every synced schema marked queued-only gets the warning and the /requests endpoint on its page", () => {
+    const dir = join(ROOT, "router-schemas");
+    const models = readdirSync(dir, { recursive: true })
+      .map(String)
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => f.slice(0, -".json".length));
+    const queued = models.filter((m) => loadModelSchema(m)?.queuedOnly);
+    expect(queued.length).toBeGreaterThan(0);
+    for (const model of queued) {
+      const page = renderDerivedPage(model, loadModelSchema(model)!);
+      expect(page).toContain(queuedOnlyNotice([model]));
+      expect(page).toContain(`**Endpoint:** \`POST https://api.comfy.org/v2/models/${model}/requests\``);
+    }
   });
 });

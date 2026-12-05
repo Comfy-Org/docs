@@ -528,6 +528,45 @@ ${queued}
 </Tabs>`;
 }
 
+/**
+ * True when a model's synchronous operation is marked queued-only. Router
+ * publishes the marker as the start of that operation's `summary` ("Queued-only:
+ * this route answers 403 not_enabled for <model>; use POST .../requests."), so a
+ * model Router moves onto the queue picks up the page treatment on the next sync
+ * with no list to maintain here.
+ */
+export function isQueuedOnly(summary: unknown): boolean {
+  return typeof summary === "string" && /^\s*queued-only\b/i.test(summary);
+}
+
+/** The route a page prints as its **Endpoint:**: the queued submit route for a queued-only model. */
+export function endpointRoute(model: string, queuedOnly: boolean): string {
+  return `${BASE_URL}${ROUTE}/${model}${queuedOnly ? "/requests" : ""}`;
+}
+
+/**
+ * The top-of-page warning for a queued-only model: the synchronous route the rest
+ * of the catalog uses answers `403` / `not_enabled` for it, so a reader copying a
+ * synchronous call from another page gets an error.
+ */
+export function queuedOnlyNotice(models: string[], withSnippets = true): string {
+  if (!models.length) return "";
+  const routes = models.map((model) => `\`POST ${endpointRoute(model, true)}\``).join(" or ");
+  const sync = models.map((model) => `\`POST ${ROUTE}/${model}\``).join(" and ");
+  return `\n<Warning>\n${models.length > 1 ? "These models are" : "This model is"} queued-only. Submit the request to ${routes} and poll for the result${withSnippets ? ", as the snippets below do" : ""}. The synchronous route (${sync}) answers \`403\` / \`not_enabled\`. [Queued delivery](/development/comfy-router/queue) walks through status, cancellation and collection.\n</Warning>\n`;
+}
+
+/**
+ * The delivery block for a model: both tabs, or for a queued-only model the
+ * queued snippets alone, since its "Wait for the result" call would only be refused.
+ */
+function delivery(model: string, sync: string, queued: string, queuedOnly: boolean): string {
+  if (!queuedOnly) return deliveryTabs(model, sync, queued);
+  return `${queueNotice.body}Router answers \`201\` with a \`request_id\` as soon as the run is admitted, and the result is collected once it is ready, from this process or another one.
+
+${queued}`;
+}
+
 function possessive(name: string): string {
   return name.endsWith("s") ? `${name}'` : `${name}'s`;
 }
@@ -612,6 +651,8 @@ type ModelSchema = {
   inputModalities?: string[];
   /** From `x-comfy-router-output-modalities`, primary modality first; unset on a document that predates it. */
   outputModalities?: string[];
+  /** True when the synchronous operation's summary carries the queued-only marker (see `isQueuedOnly`). */
+  queuedOnly?: boolean;
   // Partial so a caller that only needs the output half (the schema-rendering
   // tests) can still build one; `loadModelSchema` always fills both in.
 } & Partial<ModelRelations>;
@@ -785,6 +826,7 @@ export function loadModelSchema(model: string): ModelSchema | null {
     outputExample: res?.example ?? res?.schema?.example,
     outputMediaType: res?.mediaType,
     components: doc.components?.schemas ?? {},
+    queuedOnly: isQueuedOnly(op.summary),
     ...readModalities(doc),
     ...readRelations(model, doc),
   };
@@ -1127,11 +1169,12 @@ function quickStart(v: Variant, spec: Spec): string {
   const path = spec.result.path;
   const sync = codeGroup(pythonSnippet(v.model, example, files, path, label), typescriptSnippet(v.model, example, files, path, label), curlSnippet(v.model, example, files));
   const queued = codeGroup(pythonQueueSnippet(v.model, example, files, path, label), typescriptQueueSnippet(v.model, example, files, path, label), curlQueueSnippet(v.model, example, files));
+  const queuedOnly = loadModelSchema(v.model)?.queuedOnly ?? false;
   return `**Model ID:** \`${v.model}\`
 
-**Endpoint:** \`POST ${BASE_URL}${ROUTE}/${v.model}\`
+**Endpoint:** \`POST ${endpointRoute(v.model, queuedOnly)}\`
 
-${deliveryTabs(v.model, sync, queued)}`;
+${delivery(v.model, sync, queued, queuedOnly)}`;
 }
 
 /** Schema + Examples for one variant. `html` headings keep them out of the TOC when rendered inside tabs. */
@@ -1257,7 +1300,7 @@ sidebarTitle: ${JSON.stringify(spec.name)}
 ${previewNotice.imports}${queueNotice.imports}import RouterCodeFooter from "/snippets/comfy-router/model-code-footer.mdx";
 
 ${spec.intro ?? `API Reference for ${spec.name}. ${spec.summary.replace(/\s+/g, " ").trim()}`}
-${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${modelNotices(spec.variants.map((v) => v.model))}
+${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${queuedOnlyNotice(spec.variants.map((v) => v.model).filter((model) => loadModelSchema(model)?.queuedOnly))}${modelNotices(spec.variants.map((v) => v.model))}
 ${body}
 
 <RouterCodeFooter />
@@ -1298,7 +1341,7 @@ function bodyExample(example: unknown): Record<string, unknown> | undefined {
   return entries.length > 0 ? (example as Record<string, unknown>) : undefined;
 }
 
-function derivedSnippets(model: string, example?: unknown): string {
+function derivedSnippets(model: string, example?: unknown, queuedOnly = false): string {
   // Rendered through the same pyLiteral/tsLiteral helpers the curated snippets
   // use, so the three languages cannot drift from one another or
   // from the JSON in the Examples section -- the invariant stated at the top of
@@ -1331,7 +1374,7 @@ ${tsBody}
 console.log(data);`;
   const sync = codeGroup(python, typescript, curlSnippet(model, body, []));
   const queued = codeGroup(pythonQueueSnippet(model, body, [], "", ""), typescriptQueueSnippet(model, body, [], "", ""), curlQueueSnippet(model, body, []));
-  return deliveryTabs(model, sync, queued);
+  return delivery(model, sync, queued, queuedOnly);
 }
 
 // Adapt shared response fixtures for display only; never rewrite synced schemas.
@@ -1386,10 +1429,12 @@ export function renderDerivedPage(model: string, s: ModelSchema): string {
   // input schema is unauthored has no documented fields on this page either, so
   // "build the body from the input documentation below" points the reader at a
   // section that only forwards them to the provider; name that provider instead.
+  const queuedOnly = s.queuedOnly ?? false;
+  const sendWith = queuedOnly ? `[queued delivery](/development/comfy-router/queue)` : `the [Router quickstart](/development/comfy-router/quickstart)`;
   const noExample = s.authored
-    ? `This model has no runnable request example. Build the body from the input documentation below, then use it with the [Router quickstart](/development/comfy-router/quickstart).`
-    : `Router has not published an authored input schema for this model, so there is no request example to generate a snippet from. Router forwards the body to ${provider} unchanged: build it from ${apiDocs ? `[${possessive(provider)} own API reference](${apiDocs})` : `${possessive(provider)} own API documentation`}, then send it with the [Router quickstart](/development/comfy-router/quickstart).`;
-  const requestSetup = requestExample ? derivedSnippets(model, requestExample) : `<Note>\n${noExample}\n</Note>`;
+    ? `This model has no runnable request example. Build the body from the input documentation below, then use it with ${sendWith}.`
+    : `Router has not published an authored input schema for this model, so there is no request example to generate a snippet from. Router forwards the body to ${provider} unchanged: build it from ${apiDocs ? `[${possessive(provider)} own API reference](${apiDocs})` : `${possessive(provider)} own API documentation`}, then send it with ${sendWith}.`;
+  const requestSetup = requestExample ? derivedSnippets(model, requestExample, queuedOnly) : `<Note>\n${noExample}\n</Note>`;
   const serving = servingProvidersSection([{ model, legs: s.altProviders ?? [] }]);
   const title = modelTitle(model);
   const modalities = modalityLine(s.inputModalities, s.outputModalities);
@@ -1404,14 +1449,14 @@ sidebarTitle: ${JSON.stringify(title)}
 ${previewNotice.imports}${queueNotice.imports}import RouterCodeFooter from "/snippets/comfy-router/model-code-footer.mdx";
 
 API Reference for \`${model}\`, served by Comfy Router from ${provider}.
-${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${modelNotices([model])}
+${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${queuedOnlyNotice(queuedOnly ? [model] : [], requestExample !== undefined)}${modelNotices([model])}
 ## ${requestExample ? "Quick start" : "Request setup"}
 
 ${setup}
 
 **Model ID:** \`${model}\`
 
-**Endpoint:** \`POST ${BASE_URL}${ROUTE}/${model}\`
+**Endpoint:** \`POST ${endpointRoute(model, queuedOnly)}\`
 
 ${requestSetup}${serving ? `\n\n${serving}` : ""}
 
