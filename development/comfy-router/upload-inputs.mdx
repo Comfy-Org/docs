@@ -1,0 +1,217 @@
+---
+title: "Upload input media for Comfy Router models"
+sidebarTitle: "Upload inputs"
+description: "Send a local image, video, or audio file to a Comfy Router model: upload it to Comfy storage, then pass its signed download URL as the input."
+---
+
+Many Comfy Router models take an image, video, or audio file as input, such as an image edit or an image-to-video call. Most input fields read the file from a URL in the request body. Upload the file to Comfy storage, check that its URL works, and then pass the URL to the model.
+
+## Before you start
+
+The examples on this page call Comfy from a terminal, so you need:
+
+- **A Comfy API key in `COMFY_API_KEY`**: create one in the [quickstart](/development/comfy-router/quickstart#create-an-api-key).
+- **A Bash-compatible terminal with `curl` and `jq`**.
+- **A PNG image on your computer named `photo.png`**.
+- **Comfy Credits in your workspace**: the model call in [Pass the download URL to a model](#pass-the-download-url-to-a-model) spends them.
+
+## Request an upload URL
+
+Comfy storage gives you two signed URLs for each file: one to upload it and one for the model to read it. The examples upload `photo.png` as `image/png`. To upload another file, change the file name and the content type in each command.
+
+`file_name` must be a plain file name:
+
+- A name with `/`, `\`, `?`, `#`, `%`, or a control character in it, a name that is `.` or `..`, or a very long name gets a `400` with the message `Invalid file name`.
+- Comfy stores each file under your account by its name, so give each file its own name.
+
+<Warning>
+  A second upload with the same `file_name` replaces the first file, and the earlier `download_url` then returns the new file.
+</Warning>
+
+<Steps>
+  <Step title="Request the URLs">
+    Send `POST /customers/storage` with the file's name in `file_name` and its media type in `content_type`:
+
+    ```bash
+    curl -sS -o storage.json \
+      -H "X-API-Key: $COMFY_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{"file_name": "photo.png", "content_type": "image/png"}' \
+      https://api.comfy.org/customers/storage
+    ```
+
+    When the request succeeds, `storage.json` holds two URLs:
+
+    ```json
+    {
+      "upload_url": "https://storage.googleapis.com/...",
+      "download_url": "https://storage.googleapis.com/..."
+    }
+    ```
+
+    - **`upload_url`**: you `PUT` the file here in the next section. It's valid for 1 hour.
+    - **`download_url`**: you pass this to the model. It's valid for 24 hours.
+  </Step>
+  <Step title="Save both URLs in shell variables">
+    ```bash
+    UPLOAD_URL=$(jq -r '.upload_url' storage.json)
+    DOWNLOAD_URL=$(jq -r '.download_url' storage.json)
+    ```
+  </Step>
+</Steps>
+
+## Upload the file
+
+Before you spend credits on a model run, upload the file and confirm that `download_url` returns it.
+
+<Steps>
+  <Step title="Upload the file">
+    Send the file's bytes with a `PUT` to `upload_url`. Send the same `Content-Type` you sent in `content_type`, because the URL is signed with it:
+
+    ```bash
+    curl -sS -X PUT \
+      -H "Content-Type: image/png" \
+      --upload-file photo.png \
+      "$UPLOAD_URL"
+    ```
+  </Step>
+  <Step title="Check the download URL">
+    This command downloads the file from `download_url` and prints the HTTP status:
+
+    ```bash
+    curl -sS -o /dev/null -w '%{http_code}\n' "$DOWNLOAD_URL"
+    ```
+
+    When the upload works, the command prints `200`. If it prints another status, see [The upload or the download URL fails](#the-upload-or-the-download-url-fails).
+  </Step>
+</Steps>
+
+## Pass the download URL to a model
+
+The model can read your file from `download_url`. Put `download_url` in the model's input field, the field that takes a URL for the image, video, or audio. A model's [schema](/development/comfy-router/schemas) names its input fields and says what each one accepts.
+
+This example edits your image with `bfl/flux-kontext-pro`, whose `input_image` field takes an http(s) URL.
+
+<Warning>
+  This call runs the model and spends Comfy Credits.
+</Warning>
+
+<Steps>
+  <Step title="Run the model">
+    `jq` builds the request body, so the URL goes in as one JSON string:
+
+    ```bash
+    jq -n --arg url "$DOWNLOAD_URL" \
+      '{prompt: "Turn the scene into a watercolor painting", input_image: $url}' |
+    curl -sS -o result.json \
+      -H "X-API-Key: $COMFY_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d @- \
+      https://api.comfy.org/v2/models/bfl/flux-kontext-pro
+    ```
+
+    When the call succeeds, `result.json` has a `result.sample` URL for the edited image.
+  </Step>
+  <Step title="Download the edited image">
+    The image is a PNG unless your request set `output_format`:
+
+    ```bash
+    curl -sS -o edited.png "$(jq -r '.result.sample' result.json)"
+    ```
+
+    `edited.png` is your image, edited. `result.sample` expires, so download the file instead of storing the URL. [Download files from a URL result](/development/comfy-router/schemas#download-files-from-a-url-result) explains how long it lasts.
+  </Step>
+</Steps>
+
+The same `download_url` works in more calls for 24 hours. For a call after that, [request an upload URL](#request-an-upload-url) and upload the file again to get a new `download_url`.
+
+## Send a small file inline instead
+
+Some input fields also take the file inside the request body, which skips the upload. The field's description in the model's schema says which forms it accepts, and the forms differ by model:
+
+| Model | Field | Inline form it accepts |
+| --- | --- | --- |
+| `bfl/flux-kontext-pro` | `input_image` | Base64 image data |
+| `wan/wan2.7-i2v` | `input.media[].url` for `first_frame` and `last_frame` | A `data:{MIME_type};base64,...` URL. Its video and audio inputs take a URL only. |
+| `stability/*` models | Image inputs | None. They accept only a URL from Comfy storage. |
+
+To read one field's description, fetch the schema and print it. This command prints the `input_image` description for `bfl/flux-kontext-pro`:
+
+```bash
+curl -sS -H "X-API-Key: $COMFY_API_KEY" \
+  https://api.comfy.org/v2/models/bfl/flux-kontext-pro/openapi.json |
+jq -r '.paths[].post.requestBody.content["application/json"].schema.properties.input_image.description'
+```
+
+Before you send a file inline, check its size:
+
+- A Router request body is limited to 100 MiB, and every inline file in the body counts toward it.
+- Base64 makes a file about a third larger.
+- A file near 75 MiB already fills the limit.
+- For a large file, or a file you send in more than one call, upload it and pass the URL.
+
+## Upload a file you can delete
+
+A file uploaded as above has no delete URL. To delete a file when you're done with it, set `write_once` to `true` when you request the upload URL:
+
+```bash
+curl -sS -o storage.json \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"file_name": "photo.png", "content_type": "image/png", "write_once": true}' \
+  https://api.comfy.org/customers/storage
+```
+
+<Warning>
+  Anyone with `delete_url` can delete the file. Don't share it or write it to a log.
+</Warning>
+
+With `write_once`, the response changes:
+
+- **`required_headers`**: every header your `PUT` must send, here `Content-Type: image/png` and `x-goog-if-generation-match: 0`.
+- **`delete_url`**: a signed URL that deletes this file. It's valid for 2 hours.
+- **The storage path is unique to this request**, so a later upload with the same name doesn't replace this file. The `upload_url` accepts one upload: a second `PUT` fails with `412`.
+
+<Steps>
+  <Step title="Upload the file with both required headers">
+    ```bash
+    curl -sS -X PUT \
+      -H "Content-Type: image/png" \
+      -H "x-goog-if-generation-match: 0" \
+      --upload-file photo.png \
+      "$(jq -r '.upload_url' storage.json)"
+    ```
+  </Step>
+  <Step title="Save the new download URL">
+    ```bash
+    DOWNLOAD_URL=$(jq -r '.download_url' storage.json)
+    ```
+  </Step>
+  <Step title="Pass the download URL to the model">
+    Run the model as in [Pass the download URL to a model](#pass-the-download-url-to-a-model).
+  </Step>
+  <Step title="Delete the file">
+    When the model call has finished, delete the file:
+
+    ```bash
+    curl -sS -X DELETE "$(jq -r '.delete_url' storage.json)"
+    ```
+  </Step>
+</Steps>
+
+## Fix upload problems
+
+If a step above fails, find the symptom below. Each entry names the cause and what to do.
+
+### The upload or the download URL fails
+
+- **The storage request answers `400` with `Invalid file name`**: rename the file as [Request an upload URL](#request-an-upload-url) describes, and request again.
+- **The `PUT` fails**: the `upload_url` expired, or the `Content-Type` doesn't match. Request a new upload URL, and send the `Content-Type` as in [Upload the file](#upload-the-file).
+- **The download check doesn't print `200`**: the upload didn't finish, or the `download_url` expired. Upload the file again.
+
+### The model refuses the input
+
+- **`413` with `invalid_input` in `X-Comfy-Error-Type`**: the request body is over the 100 MiB limit. Upload the inline files and pass their URLs instead, as [Pass the download URL to a model](#pass-the-download-url-to-a-model) shows.
+- **A Stability model answers `400` with a message such as `image: host not allowed; pass a Comfy-signed asset URL`, or `image: must be an https URL` for inline data**: the field needs a `download_url` from Comfy storage. Upload the file and pass that URL.
+
+[Comfy Router errors](/development/comfy-router/errors) explains every error type and when to retry.
