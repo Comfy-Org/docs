@@ -1,89 +1,193 @@
 ---
 title: "Comfy Router headers"
 sidebarTitle: "Headers"
-description: "Request and response headers for every Comfy Router model: authentication, idempotency keys, request IDs, error buckets, retry pacing, and spend limits."
+description: "Send and read every Comfy Router header: authentication, idempotency keys, request IDs, run cost, dropped parameters, error buckets, and retry waits."
 ---
 
-Every Router model uses `POST /v2/models/{provider}/{model}` with its own JSON body. This page covers the headers shared across models; the [API reference](/development/comfy-router/reference) lists the generated contract.
+Every Comfy Router call uses the same headers, whichever model you run. You send your Comfy API Key and an `Idempotency-Key`. You read back a request ID, the run's cost, and how long to wait before a retry. The JSON body changes from model to model, but these headers don't, so you can handle them once in your client. This page lists each header Router reads or sends, grouped by when you use it: sending a request, reading a successful run, handling an error, following a queued request, and caching catalog reads. The [Comfy Router API reference](/development/comfy-router/reference#response-headers) lists which status carries each header.
 
-The Comfy SDKs (`comfy-sdk` for Python, `@comfyorg/sdk` for TypeScript) handle authentication and generate idempotency keys. They expose selected response metadata as described below. Raw HTTP clients must send and read the headers themselves.
+The Comfy SDKs (`comfy-sdk` for Python, `@comfyorg/sdk` for TypeScript) send your API key and an `Idempotency-Key` for you. They read the response headers into the run result:
 
-## Request headers
+| Header | Python `models.run_detailed()` | TypeScript `models.run()` |
+| --- | --- | --- |
+| `X-Comfy-Request-Id` | `request_id` | `requestId` |
+| `X-Comfy-Credits-Used` | `credits_used` | `creditsUsed` |
+| `X-Comfy-Router-Dropped-Params` | `dropped_params` | `droppedParams` |
+| `Idempotent-Replayed` | `replayed` | `replayed` |
+
+If you call Router over raw HTTP, send and read the headers yourself. To see Router's response headers without spending credits, list one catalog model with `curl -i`:
+
+```bash
+curl -i -H "X-API-Key: $COMFY_API_KEY" "https://api.comfy.org/v2/models?limit=1"
+```
+
+A `200` response with `X-Comfy-Request-Id`, `ETag`, and `Cache-Control` headers means your key works.
+
+## Send a request
+
+Router reads these headers on the request. Every call needs a credential. Send an `Idempotency-Key` on every call that runs a model, so a retry can't start and charge a second generation.
 
 <ParamField header="X-API-Key" type="string">
-  A Comfy API key, `comfyui-...`, created in [your Comfy workspace](https://platform.comfy.org/profile/api-keys?onboarding=router). It uses your workspace's model access and credit balance. You can also send it as `Authorization: Bearer comfyui-...`; if both headers are present, `X-API-Key` wins.
+  Your Comfy API Key, which starts with `comfyui-`. Create one in [your Comfy workspace](https://platform.comfy.org/profile/api-keys?onboarding=router). If a request also sends `Authorization`, Router uses `X-API-Key` when it holds a `comfyui-` key, and `Authorization` otherwise.
 </ParamField>
 
 <ParamField header="Authorization" type="string">
-  `Bearer <token>`. A `comfyui-` value is an API key. Any other value is treated as a Comfy Cloud JWT.
+  `Bearer <token>`. You can send your Comfy API Key here as `Bearer comfyui-...` instead of in `X-API-Key`. Router reads a token that starts with `comfyui-` as an API key and checks any other token as a JWT.
 </ParamField>
 
+<Warning>
+  Without an `Idempotency-Key`, every retry of a model run is a new generation and a new charge.
+</Warning>
+
 <ParamField header="Idempotency-Key" type="string">
-  Identifies one logical generation. Generate and store a UUID before the call, then reuse it for retries of the unchanged request. The key can replay a result or collect accepted work for up to 24 hours. The SDKs generate keys and let you supply your own (`idempotency_key=` in Python, `idempotencyKey` in TypeScript). See [retry outcomes](/development/comfy-router/errors#retry-outcomes) for conflicts, expiry, and non-replayable results.
+  Makes a retry safe. Router runs one generation per key, so a retry with the same key collects the original result instead of charging a second run.
+
+  1. Generate a UUID for each logical call.
+  2. Save the key before you send the request.
+  3. Send the key as `Idempotency-Key`.
+  4. Reuse the same key for every retry of the unchanged request.
+
+  - The key holds 1 to 255 characters.
+  - Router keeps the key's record for 24 hours from the first request.
+
+  The SDKs generate a key and let you pass your own (`idempotency_key=` in Python, `idempotencyKey` in TypeScript). [Comfy Router errors and retries](/development/comfy-router/errors#retry-safely) explains what a same-key retry returns.
 </ParamField>
 
 <ParamField header="Content-Type" type="string">
-  `application/json`. Send the model's native JSON input. Fields and validation requirements vary by model; see [Using the Router API](/development/comfy-router/api).
+  `application/json`. Send the model's native JSON input. Fields and validation rules vary by model. See [How Comfy Router works](/development/comfy-router/api#send-the-models-native-request-body).
 </ParamField>
 
-<ParamField header="If-None-Match" type="string">
-  On `GET /v2/models/{provider}/{model}/openapi.json` only. Send the `ETag` you hold from an earlier `200`; when it still matches, the answer is a bodyless `304` with the same `ETag`. Cache a model's schema for the life of your process and revalidate it this way rather than re-reading it before every call.
+<ParamField header="Prefer" type="string">
+  `respond-async` asks Router to hand a synchronous call to the queue and answer `202` with a queued request handle. Router honors it only for the models Comfy enables it on. Any other call gets the model's response on the same connection, so handle the `200` too.
 </ParamField>
 
-## Response headers
+## Read a successful run
+
+Router adds these headers to a successful response. Read them to confirm which provider served the call, what it cost, and whether Router changed your request.
 
 <ResponseField name="X-Comfy-Request-Id" type="string" required>
-  Identifies this HTTP request. Include it when contacting support. TypeScript exposes it as `requestId`; Python exposes `request_id` on errors.
+  The ID of this HTTP call, on every Router response, including errors. Include it when you contact support. Router creates a new one for each call and ignores the header if you send it.
 </ResponseField>
 
-<ResponseField name="X-Comfy-Error-Type" type="string">
-  The machine-readable error category. On a `422`, use this header because the validation body has `detail[]` and no `error_type`. Combine it with the HTTP status to decide what to do. Treat an unknown value as `internal_error` for control flow and preserve it for diagnostics.
+<ResponseField name="X-Comfy-Credits-Used" type="string">
+  What the run cost in Comfy Credits, rounded to two decimals. It's a price, not a settled charge, and it's absent when Router doesn't report a cost, so an absent header doesn't mean the run was free. A rated run that cost nothing reads `0`. It's absent on errors, except a charged content policy refusal. It's absent on a replayed response, because a replay isn't charged. [Comfy Router billing](/development/comfy-router/billing#read-what-a-run-cost) explains when to rely on it.
+</ResponseField>
+
+<ResponseField name="X-Litellm-Response-Cost" type="string">
+  The same cost in US dollars, for LiteLLM Proxy to record as the request's spend. Router sends `X-Litellm-Response-Cost` with `X-Litellm-Total-Tokens: 0` whenever a synchronous run carries `X-Comfy-Credits-Used`. It's absent on errors and on replayed responses. On a queued request, only the first result read after Router records the charge carries `X-Litellm-Response-Cost`. See [Using Comfy Router with LiteLLM](/development/comfy-router/litellm).
+</ResponseField>
+
+<ResponseField name="X-Comfy-Router-Provider" type="string">
+  The provider that served the call, on every successful synchronous run and on the `202` that hands a synchronous call to the queue. When you didn't name a `model_provider`, it can read `comfy`, meaning Router chose the provider. Queued results don't carry it.
+</ResponseField>
+
+<ResponseField name="X-Comfy-Router-Fallback-Provider" type="string">
+  The provider that served the call after Router retried it on a second provider. It's present only when that fallback retry succeeded.
+</ResponseField>
+
+<ResponseField name="X-Comfy-Router-Dropped-Params" type="string">
+  Tells you Router dropped a parameter. When Router translates your body for another provider (`model_provider` with the default `strict_mode=false`, or a fallback retry) and can't carry a field exactly, this header names each dropped field and why. The value is one JSON-encoded array of strings, so decode it with a JSON parser instead of splitting on commas. It's absent when nothing was dropped and on errors. On a queued request, it's on the submit's `201`, not on the status or result.
 </ResponseField>
 
 <ResponseField name="Idempotent-Replayed" type="boolean">
-  Present and `true` when Router serves a stored result instead of running the model again. It is absent on a fresh run. On the queued submit route, a replayed `201` returns the original request handle rather than queueing a second run.
+  `true` when Router served the stored answer for your `Idempotency-Key` instead of running the model again. A replay isn't charged again. The header is absent on a fresh run. A replayed queued submit returns the original `request_id` instead of queueing a second run.
+</ResponseField>
+
+<ResponseField name="X-Content-Type-Options" type="string">
+  Always `nosniff` on a successful run. The response's `Content-Type` is the provider's own, and a body can be raw bytes such as audio. Read the type from `Content-Type`, not from the bytes.
+</ResponseField>
+
+<ResponseField name="Preference-Applied" type="string">
+  `respond-async` on a `202` that honored your `Prefer: respond-async`. The body is a queued request handle, so follow the request as [Queue Comfy Router requests](/development/comfy-router/queue) shows.
+</ResponseField>
+
+## Handle an error
+
+Router adds these headers to an error response. Read `X-Comfy-Error-Type` first, because some statuses carry more than one bucket and you act on each one differently. [Comfy Router errors and retries](/development/comfy-router/errors#tell-apart-buckets-that-share-a-status-code) lists the statuses that share buckets and what to do for each, and the [Comfy Router API reference](/development/comfy-router/reference) lists the headers on each status.
+
+<ResponseField name="X-Comfy-Error-Type" type="string">
+  The error bucket, on every error response, with the same value as `error_type` in the body. A `422` body has `detail[]` and no `error_type`, so read the bucket from this header. Treat a value you don't recognize as `internal_error`.
 </ResponseField>
 
 <ResponseField name="Retry-After" type="integer">
-  Seconds to wait before retrying. On `409` / `concurrency_limit_exceeded` or `504` / `deadline_exceeded`, retry the same request and key after the wait. On `429` / `rate_limited`, it tells you when the rate limit resets. On a queued request's status read and its `202` result read, it is Router's hint for when polling again is worth the round trip.
+  Seconds to wait before you retry. What to send after the wait depends on the response:
+
+  - **`409` with `concurrency_limit_exceeded`**: the original call for this key is still running. Send the same request with the same key.
+  - **`504` with `deadline_exceeded`, or `502` with `provider_error`**: the provider is still running the generation. Send the same request with the same key to collect it.
+  - **`429` with `rate_limited`**: your per-minute request allowance is spent. Send your next request after the wait.
+  - **`503`**: Router had no capacity for the request body. Send the same request again. If a `503` has no `Retry-After`, retry with your own backoff.
+
+  On a queued request's status read and its `202` result read, `Retry-After` is the poll interval instead. See [Follow a queued request](#follow-a-queued-request).
+</ResponseField>
+
+<ResponseField name="X-Comfy-Upstream-Status" type="integer">
+  The provider's own HTTP status, present only when the error came from the provider. When it's absent, Router refused the call itself.
+</ResponseField>
+
+<ResponseField name="X-Comfy-Upstream-Detail" type="string">
+  A shortened, cleaned-up reason the provider gave for rejecting the request, present only for some providers. Read it as a hint for a person, not a value to parse.
+</ResponseField>
+
+<ResponseField name="X-Comfy-Refusal-Subject" type="string">
+  On a `content_policy_violation`, which input or output the provider refused: `input`, `output`, `input_text`, `input_image`, `input_video`, `input_audio`, `output_text`, `output_image`, `output_video`, or `output_audio`. It's present only when the provider named the subject.
+</ResponseField>
+
+<ResponseField name="X-Concurrency-Limit" type="integer">
+  How many calls you can run at once. `X-Concurrency-Current` holds how many you run now, and `X-Concurrency-Remaining` holds how many you can still start. Router sends all three on every successful synchronous run and on a `429` with `concurrency_limit_exceeded` from the concurrent-call limit. On that `429`, retry when one of your calls finishes. They're absent on a `429` from the expensive-model or committed-spend limit, which carry their own headers below.
+</ResponseField>
+
+<ResponseField name="X-Model-Concurrency-Limit" type="integer">
+  Sent on a `429` with `concurrency_limit_exceeded` from the expensive-model limit, together with `X-Model-Concurrency-Current` and `X-Model-Concurrency-Remaining`. It holds how many expensive-model calls you can run at once. This limit is a quarter of your concurrent-call limit, and Partner Node calls count toward it. Retry when one of your calls to an expensive model finishes.
 </ResponseField>
 
 <ResponseField name="X-Committed-Spend-Limit" type="integer">
-  The ceiling on partner spend committed to calls still running, in USD cents. An enforcing spend gate can return it on admitted responses and on its `429` refusals. It is absent when the gate is not enforcing or a different control refused the request.
+  The most you can commit to calls still running, in USD cents, with `X-Committed-Spend-Current` (what's committed now) and `X-Committed-Spend-Remaining` (what's left). When Router enforces the committed-spend limit, it sends all three headers on the `429` refusal and on accepted calls. On a refusal, `X-Committed-Spend-Remaining` can still be above zero. The refused call cost more than what was left, and a cheaper call would still run.
 </ResponseField>
 
-<ResponseField name="X-Committed-Spend-Current" type="integer">
-  USD cents currently committed to calls in flight. An admitted response includes its own call; a `429` excludes the refused call. Sent alongside `X-Committed-Spend-Limit`.
+## Follow a queued request
+
+A queued submit returns its handle in the body's `request_id`. That isn't the `X-Comfy-Request-Id` header: the header identifies one HTTP call and changes on every submit, poll, and cancel, while `request_id` stays the same for the life of the queued request. Read the handle from the body. [Queue Comfy Router requests](/development/comfy-router/queue) shows the full flow.
+
+<ResponseField name="Retry-After" type="integer">
+  On the status read and on a `202` from the result read: seconds to wait before you poll again. The value grows while the request waits or runs and stops at `10`. A sooner poll is answered, but it spends your request allowance.
 </ResponseField>
 
-<ResponseField name="X-Committed-Spend-Remaining" type="integer">
-  USD cents left below the committed-spend ceiling. It can be positive on a refusal when the requested call costs more than the remaining amount.
+<ResponseField name="X-Comfy-Estimated-Duration-Seconds" type="integer">
+  On the status read while `status` is `IN_PROGRESS`: Router's estimate, in whole seconds, of the total run time, counted from when the provider accepts the request. It's not the time remaining. `X-Comfy-Estimated-Duration-P90-Seconds` gives the 90th percentile, and `X-Comfy-Estimate-Source` says whether the estimate is `historical` or a `default`.
 </ResponseField>
+
+<ResponseField name="X-Comfy-Credits-Used" type="string">
+  On the result read, and on the status read of a request that succeeded, once the run's cost is known.
+</ResponseField>
+
+To keep a queued run's outputs in your workspace, add the `persist_outputs=true` query parameter to the submit, as [Save Comfy Router outputs to your workspace](/development/comfy-router/save-outputs) shows.
+
+## Cache catalog and schema reads
+
+The catalog list, a model's detail, and a model's schema change rarely, so Router lets you revalidate a saved copy instead of downloading it again. [Comfy Router model schemas and results](/development/comfy-router/schemas#cache-a-schema) shows the steps.
+
+<ParamField header="If-None-Match" type="string">
+  The `ETag` from your saved copy. When it still matches, Router answers `304` with no body. Router reads it on `GET /v2/models`, `GET /v2/models/{provider}/{model}`, and `GET /v2/models/{provider}/{model}/openapi.json`.
+</ParamField>
 
 <ResponseField name="ETag" type="string">
-  On `GET /v2/models/{provider}/{model}/openapi.json`. Store it and send it back as `If-None-Match` to revalidate a cached schema.
+  The version tag of the catalog page, model entry, or schema, on the `200` and the `304`. Send it back as `If-None-Match`.
 </ResponseField>
 
 <ResponseField name="Cache-Control" type="string">
-  On the schema route: `private, must-revalidate`. Keep the response in a private cache and revalidate stale copies with the `ETag`.
+  `private, max-age=300, must-revalidate` on the `200` and the `304` of those three routes. Keep the copy in a private cache, never a shared one. An error response on these routes is `private, no-store`, so don't cache it.
 </ResponseField>
 
-## Status codes that carry two meanings
-
-Three statuses are shared by two buckets, and the header is what tells them apart:
-
-| Status | `X-Comfy-Error-Type` | What to do |
-| --- | --- | --- |
-| `409` | `concurrency_limit_exceeded` | The original call for this key is still running. Wait `Retry-After`, re-send the same key. |
-| `409` | `invalid_input` | Inspect the conflict. Restore the original request if you changed it. A consumed, non-replayable key cannot recover the result; use a new key only if you intend a new, potentially billable generation. |
-| `429` | `concurrency_limit_exceeded` | Too many calls in flight, or the committed-spend ceiling (see the `X-Committed-Spend-*` headers). Clears when one of your own calls finishes. |
-| `429` | `rate_limited` | Wait for `Retry-After` before retrying. |
-| `504` | `deadline_exceeded` | Router's own 10-minute bound. With `Retry-After`, re-send the same key to collect the running generation. |
-| `504` | `provider_timeout` | The partner timed out. Follow the [retry and billing guidance](/development/comfy-router/errors#retry-outcomes); do not treat this as a guarantee of no charge. |
+<ResponseField name="Vary" type="string">
+  Includes `Authorization, X-API-Key` on those three routes, because Router decides the answer per credential.
+</ResponseField>
 
 ## Next
 
-- [Quickstart](/development/comfy-router/quickstart): send a request and read the result.
-- [Using the Comfy Router API](/development/comfy-router/api): model discovery, schemas, errors, retries, and billing.
-- [API reference](/development/comfy-router/reference): the generated contract these headers are defined in.
-- [Limitations](/development/comfy-router/limitations): what Router does not do today, and what to use instead.
+To send your first request or handle failures, continue with these pages.
+
+- [Comfy Router quickstart](/development/comfy-router/quickstart): send a request and read the result.
+- [How Comfy Router works](/development/comfy-router/api): model IDs, request bodies, authentication, and delivery modes.
+- [Comfy Router errors and retries](/development/comfy-router/errors): every error bucket and how to retry without a second charge.
+- [Comfy Router API reference](/development/comfy-router/reference): every route, status, and header in the contract.
+- [Comfy Router capabilities and limits](/development/comfy-router/limitations): what Router does not do, and what to use instead.
