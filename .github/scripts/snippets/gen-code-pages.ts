@@ -1260,6 +1260,32 @@ export function modelNotices(models: string[]): string {
     .join("");
 }
 
+/**
+ * Docs-local informational notes for individual models, keyed by Router model id and
+ * rendered as `<Note>` under the intro. Each names the repo-relative page it links to;
+ * a note whose page is not in this repo yet is skipped, so it appears on the first
+ * regen after that page lands. Delete the entry and regen to remove it.
+ */
+export const MODEL_LINK_NOTES: Record<string, { page: string; body: string }[]> = {
+  "kling/kling-4.0": [
+    {
+      page: "development/comfy-router/native-passthrough.mdx",
+      body: "Kling 4.0 is also callable with Kling's own request and response bodies through Router's [native pass-through](/development/comfy-router/native-passthrough), enabled per workspace.",
+    },
+  ],
+};
+
+/** The link notes for every model a page documents whose linked page exists, each once, as `<Note>` blocks. */
+export function modelLinkNotes(
+  models: string[],
+  exists: (rel: string) => boolean = (rel) => existsSync(join(ROOT, rel)),
+): string {
+  const notes = models.flatMap((model) => MODEL_LINK_NOTES[model] ?? []).filter((note) => exists(note.page));
+  return [...new Set(notes.map((note) => note.body))]
+    .map((body) => `\n<Note>\n${body}\n</Note>\n`)
+    .join("");
+}
+
 function renderPage(spec: Spec, dir: string): string {
   const both = spec.variants.length > 1;
   // The one-time setup a snippet cannot run without. Everything else that is
@@ -1300,7 +1326,7 @@ sidebarTitle: ${JSON.stringify(spec.name)}
 ${previewNotice.imports}${queueNotice.imports}import RouterCodeFooter from "/snippets/comfy-router/model-code-footer.mdx";
 
 ${spec.intro ?? `API Reference for ${spec.name}. ${spec.summary.replace(/\s+/g, " ").trim()}`}
-${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${queuedOnlyNotice(spec.variants.map((v) => v.model).filter((model) => loadModelSchema(model)?.queuedOnly))}${modelNotices(spec.variants.map((v) => v.model))}
+${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${queuedOnlyNotice(spec.variants.map((v) => v.model).filter((model) => loadModelSchema(model)?.queuedOnly))}${modelNotices(spec.variants.map((v) => v.model))}${modelLinkNotes(spec.variants.map((v) => v.model))}
 ${body}
 
 <RouterCodeFooter />
@@ -1449,7 +1475,7 @@ sidebarTitle: ${JSON.stringify(title)}
 ${previewNotice.imports}${queueNotice.imports}import RouterCodeFooter from "/snippets/comfy-router/model-code-footer.mdx";
 
 API Reference for \`${model}\`, served by Comfy Router from ${provider}.
-${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${queuedOnlyNotice(queuedOnly ? [model] : [], requestExample !== undefined)}${modelNotices([model])}
+${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${queuedOnlyNotice(queuedOnly ? [model] : [], requestExample !== undefined)}${modelNotices([model])}${modelLinkNotes([model])}
 ## ${requestExample ? "Quick start" : "Request setup"}
 
 ${setup}
