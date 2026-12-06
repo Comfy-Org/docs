@@ -2,14 +2,14 @@
 title: "ComfyUI MiniMax H3 文生视频、图生视频与参考生视频工作流"
 description: "ComfyUI 中 MiniMax H3 原生工作流的逐步示例，含帧锚定与潜在噪声蒙版技巧，帮助你对生成视频做更精细的控制。"
 sidebarTitle: "原生工作流"
-translationSourceHash: 2bb71ec1
+translationSourceHash: 6eddf850
 translationFrom: tutorials/video/minimax/minimax-h3-native.mdx
 translationBlockHashes:
   "_intro": dde651e5
-  "MiniMax H3 Text to Video (T2V)": 0cbf3427
+  "MiniMax H3 Text to Video (T2V)": 43af8188
   "MiniMax H3 Image to Video (I2V)": 2a06e3fa
   "MiniMax H3 Reference to Video (R2V)": 3faa7b7c
-  "Advanced workflows with the native nodes": b1299fd7
+  "Advanced workflows with the native nodes": e81ed41c
 ---
 本页涵盖三个基础 MiniMax H3 模板及原生节点高级技巧。能力与模板选择见 [MiniMax H3 概览](/zh/tutorials/video/minimax/minimax-h3)。
 
@@ -65,6 +65,14 @@ ComfyUI/
 │   └── 📂 embeddings/
 │       └── minimaxh3_art_is_explosion.safetensors
 ```
+
+### 风格嵌入（可选）
+
+把风格嵌入下载到 `ComfyUI/models/embeddings/`，在提示词里用不带扩展名的文件名调用：
+
+`embedding:minimaxh3_art_is_explosion`
+
+模型仓库的 [embeddings 文件夹](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main/embeddings) 存放这些体积很小的文件，例如 [minimaxh3_art_is_explosion.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/embeddings/minimaxh3_art_is_explosion.safetensors)。嵌入是可选的，三个模板通用，作用就是给提示词加一个可复用的风格标记。H3 的提示词嵌入需要 ComfyUI **0.34.0** 或更高版本。
 
 ### 提示词技巧
 
@@ -260,16 +268,28 @@ ComfyUI/
 
 ### 使用上下文窗口生成长片段 (#17425)
 
-`MiniMaxH3ContextWindows` 把一次生成拆成重叠窗口采样，让片段超过模型单次生成训练覆盖的约 362 帧。接在模型加载器与采样器之间的模型通路上，需要 ComfyUI **0.44.0** 或更高版本。
+[`MiniMaxH3ContextWindows`](https://github.com/Comfy-Org/ComfyUI/pull/17425) 把长片段分成互相重叠的窗口来采样，每一步只对一个窗口跑模型，而不是整段片段，让片段超过模型单次生成训练覆盖的约 362 帧。
 
-两个长度都以真实帧计，且必须为 **17k+5**：`context_length`（默认 **124**，最小 **22**）是窗口长度，`context_overlap`（默认 **39**）是与下一个窗口的重叠。节点会把重叠限制在比窗口少一个 17 帧块，窗口因此总会前进。`length` 设为 1654 帧（24fps 约 69 秒）并在 **362 / 39** 下运行时分为 5 个窗口采样。
+接在 turbo LoRA 开关（`ComfySwitchNode`）与 `BasicGuider` 之间，模型进、模型出；`BasicScheduler` 继续用开关的输出，不需要打这个补丁。需要 ComfyUI **0.44.0** 或更高版本。
 
-采样时只跑一个窗口，显存占用主要来自窗口而非片段长度。整个 latent、噪声、采样器累加量与 VAE 解码仍随片段增长。音频按相同边界切分，声音跨接缝保持同步。
+| 控件 | 含义 | 默认值 |
+| --- | --- | --- |
+| `context_length` | 窗口长度（帧），**17k+5** | **124**，即模板 5 秒时长对齐到该网格后的帧数 |
+| `context_overlap` | 相邻窗口共享的帧数，**17k+5** | **39** |
+| `fuse_method` | 重叠窗口的融合方式：`pyramid`、`relative`、`flat`、`overlap-linear` | `pyramid` |
+| `freenoise` | 跨窗口打乱噪波以衔接 | 开启 |
 
-窗口的构建方式带来两个限制：
+两个输入都以真实帧计，且必须落在 **17k+5** 网格上；`context_length` 最小 **22**，节点把 `context_overlap` 压到 `context_length` 减 17 帧，窗口因此总会前进。设得更大的重叠会被静默压回上限。窗口从模型的 17 帧块边界开始，视频与音频跨边界仍对齐。
 
-- 引导只对与其帧重叠的窗口生效。首尾帧的片段中间窗口没有引导，会漂移或出现幻觉；需要长时间保持角色或声音的镜头应改用 [R2V](#minimax-h3-参考转视频（r2v）)：参考不绑定时间轴，在关闭 `split_conds_to_windows`（默认）时作用于每个窗口。
-- 重叠帧会被融合，但每个窗口各自预测后续内容，镜头在空间中移动时背景可能在接缝处变化。固定机位和缓慢运镜可以干净地延长。
+默认 **124** 下 5 秒片段占一个窗口，第一个能开出第二个窗口的长度是 **141** 帧。调小 `context_length` 降低每一步的显存占用；调大则每一步拿到更多上下文，代价更高。`length` 设为 1654 帧（24fps 约 69 秒）并以 **362 / 39** 采样时，分为 5 个窗口。
+
+`context_length` 限制的是每一步采样能看到的片段长度，不是片段本身多长。片段长度由 H3 节点的 `length` 输入（24fps 下的帧数）决定，所以超过一个窗口的片段仍会按你设定的时长整段采样，一次一个窗口。模型训练覆盖约 **124** 到 **362** 帧（24fps 下 **5** 到 **15** 秒），更长的片段未经验证。
+
+窗口化采样会改变提示词与引导的作用方式：
+
+- **每个窗口都收到完整提示词。** 用一段连续的场景替换带切镜时间的分镜：每个窗口看到的都是整段提示词，切镜时间对不上。
+- **窗口是融合，不是拼接。** 需要跨边界保持一致的内容（画面文字、场景细节、人脸）可能漂移。
+- **引导只作用于与其帧重叠的窗口。** 首尾帧的片段中间窗口没有引导，会漂移或出现幻觉。需要长时间保持角色或声音的镜头应改用 [R2V](#minimax-h3-参考转视频（r2v）)：参考不绑定时间轴，在关闭 `split_conds_to_windows`（默认）时作用于每个窗口。
 
 #### 为每一段单独写提示词
 
@@ -279,37 +299,17 @@ ComfyUI/
 
 每个区间只会看到自己那个节点的参考，所以要整段保持同一人物时，每个提示词节点都要接上参考。关闭这个开关不会把多条提示词合并成一条：此时每条提示词都作用于每个窗口，每一步都要对全部提示词做注意力计算，节点越多采样越慢。
 
+长片段用两遍更省。第一遍在低分辨率下用长窗口，先把运动与声音定下来；第二遍在高分辨率下用短窗口补细节。窗口长度与提示词跟随度也是交换关系：每个窗口都当成一个镜头来采样，窗口越长，片段越早偏离提示词。
+
+采样时只跑一个窗口，显存占用主要来自窗口而非片段长度。省下的是每一步的显存，不是总量：整段 latent、融合窗口用的缓冲区和解码仍随片段长度增长，所以解码就会爆显存的片段，改完还是爆。
+
+所以上下文窗口适合场景基本静止的长镜头：固定机位、主体稳定、背景变化不大。镜头穿过场景时，每个窗口看到不同的背景，衔接处表现为形变。这类片段请分段生成再拼接。
+
 ### 使用 Latent 噪波遮罩进行 Inpainting 与扩展 (#15375)
 
 [逐 token 遮罩](https://github.com/Comfy-Org/ComfyUI/pull/15375) 覆盖视频与音频 latent，可只重生成一部分。
 
 遮罩接采样器 `denoise_mask`：**0** 保留，**1** 重生成。视频对齐 2×2 latent 块，音频对齐整帧。用于修补、移除或扩展。
-
-### 用上下文窗口生成长片段 (#17425)
-
-[`MiniMaxH3ContextWindows`](https://github.com/Comfy-Org/ComfyUI/pull/17425) 把长片段分成互相重叠的窗口来采样，每一步只对一个窗口跑模型，而不是整段片段。接在 turbo LoRA 开关（`ComfySwitchNode`）与 `BasicGuider` 之间，模型进、模型出。`BasicScheduler` 继续用开关的输出，不需要打这个补丁。
-
-| 控件 | 含义 | 默认值 |
-| --- | --- | --- |
-| `context_length` | 窗口长度（帧），**17n+5** | **124**，即模板 5 秒时长对齐到该网格后的帧数 |
-| `context_overlap` | 相邻窗口共享的帧数，**17n+5** | **39** |
-| `fuse_method` | 重叠窗口的融合方式：`pyramid`、`relative`、`flat`、`overlap-linear` | `pyramid` |
-| `freenoise` | 跨窗口打乱噪波以衔接 | 开启 |
-
-窗口从模型的 17 帧块边界开始，视频与音频跨边界仍对齐。`context_overlap` 上限是窗口长度减 **17** 帧，设得更大只会被静默压回上限。默认 **124** 下 5 秒片段占一个窗口，第一个能开出第二个窗口的长度是 **141** 帧。调小 `context_length` 降低每一步的显存占用。调大则每一步拿到更多上下文，代价更高。
-
-`context_length` 限制的是每一步采样能看到的片段长度，不是片段本身多长。片段长度由 H3 节点的 `length` 输入（24fps 下的帧数）决定，所以超过一个窗口的片段仍会按你设定的时长整段采样，一次一个窗口。模型训练覆盖约 **124** 到 **362** 帧（24fps 下 **5** 到 **15** 秒），更长的片段未经验证。
-
-长片段用两遍更省。第一遍在低分辨率下用长窗口，先把运动与声音定下来；第二遍在高分辨率下用短窗口补细节。窗口长度与提示词跟随度是交换关系：每个窗口都当成一个镜头来采样，窗口越长，片段越早偏离提示词。
-
-省下的是每一步的显存，不是总量。整段 latent、融合窗口用的缓冲区和解码仍随片段长度增长，所以解码就会爆显存的片段，改完还是爆。
-
-窗口化采样自带两个限制：
-
-- **每个窗口都收到完整提示词。** 开了窗口后，用一段连续的场景替换带切镜时间的分镜：每个窗口看到的都是整段提示词，切镜时间对不上。
-- **窗口是融合，不是拼接。** 需要跨边界保持一致的内容（画面文字、场景细节、人脸）可能漂移。
-
-所以上下文窗口适合场景基本静止的长镜头：固定机位、主体稳定、背景变化不大。镜头穿过场景，或主体走过背景，都会让每个窗口看到不同的背景，衔接处表现为形变。这类片段请分段生成再拼接。
 
 ### 先生成音轨
 
