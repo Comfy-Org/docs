@@ -269,38 +269,42 @@ Siehe die Vorlage [Multiframe Reference](/de/tutorials/video/minimax/minimax-h3-
 
 ### Lange Clips mit Kontextfenstern (#17425)
 
-[`MiniMaxH3ContextWindows`](https://github.com/Comfy-Org/ComfyUI/pull/17425) sampelt einen langen Clip in überlappenden Fenstern, sodass jeder Schritt das Modell auf einem Fenster statt auf dem gesamten Clip ausführt. Verbinden Sie es zwischen dem Turbo-LoRA-Umschalter (`ComfySwitchNode`) und `BasicGuider`, Modell-Eingabe und Modell-Ausgabe. `BasicScheduler` übernimmt die Ausgabe des Umschalters und benötigt den Patch nicht.
+[`MiniMaxH3ContextWindows`](https://github.com/Comfy-Org/ComfyUI/pull/17425) sampelt einen langen Clip in überlappenden Fenstern, sodass jeder Schritt das Modell auf einem Fenster statt auf dem gesamten Clip ausführt. Damit reicht ein Clip über die ~362 Frames hinaus, auf die das Modell für einen einzelnen Durchlauf trainiert ist.
+
+Verbinden Sie den Node im Modellpfad zwischen dem Turbo-LoRA-Umschalter (`ComfySwitchNode`) und `BasicGuider`, Model in und Model out; `BasicScheduler` übernimmt die Ausgabe des Umschalters und braucht den Patch nicht. Er benötigt ComfyUI **0.44.0** oder später.
 
 | Steuerung | Bedeutung | Standard |
 | --- | --- | --- |
-| `context_length` | Fenstergröße in Frames, **17n+5** | **124**, die 5-s-Dauer der Vorlage auf das Raster gerundet |
-| `context_overlap` | Von benachbarten Fenstern geteilte Frames, **17n+5** | **39** |
+| `context_length` | Fenstergröße in Frames, **17k+5** | **124**, die 5-s-Dauer der Vorlage auf das Raster gerundet |
+| `context_overlap` | Von benachbarten Fenstern geteilte Frames, **17k+5** | **39** |
 | `fuse_method` | Wie überlappende Fenster kombiniert werden: `pyramid`, `relative`, `flat`, `overlap-linear` | `pyramid` |
 | `freenoise` | Mischt Rauschen über die Fenster hinweg, um sie zu verschmelzen | An |
 
-Fenster beginnen auf den 17-Frame-Chunks des Modells, sodass Video und Audio über eine Grenze hinweg im Takt bleiben. `context_overlap` ist auf die Fensterlänge minus **17** Frames begrenzt, und ein größerer Wert wird ohne Warnung gekappt. Ein 5-s-Clip passt bei den standardmäßigen **124** in ein Fenster, und die erste Länge, die ein zweites Fenster öffnet, ist **141** Frames. Senken Sie `context_length`, um den Speicher zu verringern, den jeder Schritt benötigt. Erhöhen Sie es für mehr Kontext pro Schritt, zu höheren Kosten.
+Beide Eingaben sind Frame-Anzahlen auf dem **17k+5**-Raster. `context_length` geht bis auf **22** herunter, und der Node begrenzt `context_overlap` auf `context_length` minus 17 Frames, sodass die Fenster immer weiterlaufen. Eine größere Überlappung wird ohne Warnung gekappt. Fenster beginnen auf den 17-Frame-Blöcken des Modells, wodurch Video und Audio über eine Grenze hinweg im Takt bleiben.
 
-`context_length` begrenzt, wie viel des Clips jeder Sampling-Schritt sieht, nicht wie lang der Clip ist. Die Clip-Länge ist die `length`-Eingabe (eine Frame-Anzahl bei 24 fps) am H3-Node, sodass ein Clip, der länger als ein Fenster ist, trotzdem von Anfang bis Ende gesampelt wird, ein Fenster nach dem anderen, und die eingestellte Dauer behält. Der trainierte Bereich liegt bei etwa **124** bis **362** Frames bei 24 fps (**5** bis **15** s); längere Clips sind ungetestet.
+Ein 5-s-Clip passt bei den standardmäßigen **124** in ein Fenster, und die erste Länge, die ein zweites Fenster öffnet, ist **141** Frames. Senken Sie `context_length`, um den Speicher pro Schritt zu verringern; erhöhen Sie es für mehr Kontext pro Schritt zu höheren Kosten. Eine Länge von 1654 Frames (etwa 69 s bei 24 fps) läuft mit **362 / 39** als fünf Fenster.
 
-Ein langer Clip ist als zwei Durchgänge günstiger. Rendern Sie einen Durchgang mit niedriger Auflösung und langen Fenstern, um Bewegung und Ton zu festigen, dann einen Durchgang mit höherer Auflösung und kurzen Fenstern, um Details hinzuzufügen. Die Fensterlänge steht in einem Spannungsverhältnis zur Prompt-Treue: jedes Fenster wird als eine Einstellung gesampelt, und je länger es läuft, desto früher hört der Clip auf, dem Prompt zu folgen.
+`context_length` begrenzt, wie viel des Clips jeder Sampling-Schritt sieht, nicht wie lang der Clip ist. Die Clip-Länge ist die `length`-Eingabe (eine Frame-Anzahl bei 24 fps) am H3-Node, sodass auch ein längerer Clip über die eingestellte Dauer von Anfang bis Ende gesampelt wird, ein Fenster nach dem anderen. Der trainierte Bereich liegt bei etwa **124** bis **362** Frames (**5** bis **15** s); längere Clips liegen außerhalb davon.
 
-Der Speicher sinkt pro Schritt, nicht insgesamt. Das vollständige Latent, die Puffer, die die Fenster verschmelzen, und das Dekodieren skalieren weiterhin mit der Clip-Länge, sodass einem Clip, dem beim Dekodieren der Speicher ausgeht, auch weiterhin der Speicher ausgeht.
+Das Sampling mit Fenstern ändert, wie Prompts und Guides greifen:
 
-Das Sampling mit Fenstern bringt zwei Einschränkungen mit sich:
-
-- **Jedes Fenster erhält den vollständigen Prompt.** Schreiben Sie bei aktiven Fenstern eine durchgehende Szene statt einer zeitlich getakteten Schnittliste: jedes Fenster sieht den gesamten Prompt, sodass die Schnittzeiten nicht mehr übereinstimmen.
+- **Jedes Fenster erhält den vollständigen Prompt.** Schreiben Sie eine durchgehende Szene statt einer zeitlich getakteten Schnittliste; die Schnittzeiten passen nicht mehr.
 - **Fenster werden verschmolzen, nicht aneinandergefügt.** Inhalte, die über eine Grenze hinweg exakt gleich bleiben müssen (Text im Bild, Set-Details, ein Gesicht), können driften.
-- **Eine Vorgabe erreicht nur die Fenster, deren Frames sie überlappt.** Aufnahmen mit First-/Last-Frame lassen die mittleren Fenster ohne Vorgabe, und sie driften oder halluzinieren, daher gehört eine lange Aufnahme, die eine Figur oder eine Stimme halten muss, in [R2V](#minimax-h3-referenz-zu-video-r2v): Referenzen sind nicht an eine Position auf der Timeline gebunden und erreichen mit ausgeschaltetem `split_conds_to_windows` (dem Standard) jedes Fenster.
-
-Damit eignen sich Kontextfenster für eine lange Einstellung einer Szene, die ruhig bleibt: eine feststehende Kamera, ein gleichbleibendes Motiv, ein Hintergrund, der sich nicht viel verändert. Eine Kamerafahrt durch ein Set oder ein Motiv, das an einem Hintergrund vorbeigeht, gibt jedem Fenster eine andere Sicht auf diesen Hintergrund, und die Übergänge zeigen sich als Morphing. Für so einen Clip rendern Sie kürzere Clips und fügen sie zusammen.
+- **Eine Vorgabe erreicht nur die Fenster, deren Frames sie überlappt.** Aufnahmen mit First-/Last-Frame lassen die mittleren Fenster ohne Vorgabe, sie driften oder halluzinieren. Eine lange Aufnahme, die eine Figur oder eine Stimme halten muss, gehört daher in [R2V](#minimax-h3-referenz-zu-video-r2v): Referenzen sind nicht an eine Position auf der Timeline gebunden und erreichen mit ausgeschaltetem `split_conds_to_windows` (dem Standard) jedes Fenster.
 
 #### Ein eigener Prompt für jeden Abschnitt
 
 Geben Sie jedem Abschnitt einer langen Aufnahme seinen eigenen Prompt: Kodieren Sie jeden Abschnitt mit seinem eigenen `MiniMax H3 Image to Video`-Node (oder `MiniMax H3 Reference to Video`-Node), verketten Sie die `positive`-Ausgänge in Clip-Reihenfolge über `ConditioningCombine` und aktivieren Sie dann `split_conds_to_windows` (Erweitert) am Kontextfenster-Node. Jeder dieser Nodes gibt außerdem ein Latent aus, und nur das im Sampler verdrahtete wird verwendet.
 
-Die Prompts dividieren die Aufnahme in gleich lange Zeitabschnitte, und jedes Fenster sampelt mit der Konditionierung des Abschnitts, in den sein Zentrum fällt. Die Anzahl der Abschnitte folgt der Anzahl der Prompts, nicht der Anzahl der Fenster: **1654** Frames bei **362 / 39** ergeben fünf gleichmäßig verteilte Fenster, sodass fünf Prompts eins zu eins abgebildet werden, während eine Länge, die nicht auf einer Fenstergrenze endet, die letzten Fenster zusammenstaucht und einen Abschnitt ungenutzt lässt.
+Die Prompts teilen die Aufnahme in gleich lange Zeitabschnitte, und jedes Fenster sampelt mit der Konditionierung des Abschnitts, in den sein Zentrum fällt. Die Anzahl der Abschnitte folgt der Anzahl der Prompts, nicht den Fenstern: **1654** Frames bei **362 / 39** ergeben fünf gleichmäßig verteilte Fenster, sodass fünf Prompts eins zu eins abgebildet werden, während eine Länge, die nicht auf einer Fenstergrenze endet, die letzten Fenster zusammenstaucht und einen Abschnitt ungenutzt lässt.
 
 Jeder Abschnitt sieht nur die Referenzen seines eigenen Nodes, wiederholen Sie daher eine Referenz auf jedem Prompt-Node, wenn die Identität über die gesamte Aufnahme hinweg erhalten bleiben soll. Das Ausschalten des Flags führt nicht dazu, dass die Prompts zu einem zusammengeführt werden. Jeder Prompt gilt dann für jedes Fenster, sodass jeder Schritt alle berücksichtigt und das Sampling langsamer wird, je mehr Prompt-Nodes Sie hinzufügen.
+
+Ein langer Clip ist als zwei Durchgänge günstiger. Rendern Sie einen Durchgang mit niedriger Auflösung und langen Fenstern, um Bewegung und Ton zu festigen, dann einen Durchgang mit höherer Auflösung und kurzen Fenstern, um Details hinzuzufügen. Die Fensterlänge steht auch gegen die Prompt-Treue: Jedes Fenster wird als eine Einstellung gesampelt, und je länger es läuft, desto früher hört der Clip auf, dem Prompt zu folgen.
+
+Das Sampling läuft Fenster für Fenster, daher wird der VRAM-Verbrauch vom Fenster und nicht von der Clip-Länge bestimmt. Der Speicher sinkt pro Schritt, nicht insgesamt: Das vollständige Latent, die Puffer, die die Fenster verschmelzen, und das Dekodieren skalieren weiterhin mit der Clip-Länge, sodass einem Clip, dem beim Dekodieren der Speicher ausgeht, auch weiterhin der Speicher ausgeht.
+
+Damit eignen sich Kontextfenster für eine lange Einstellung einer Szene, die ruhig bleibt: eine feststehende Kamera, ein gleichbleibendes Motiv, ein Hintergrund, der sich nicht viel verändert. Eine Kamerafahrt durch ein Set oder ein Motiv, das an einem Hintergrund vorbeigeht, gibt jedem Fenster eine andere Sicht auf diesen Hintergrund, und die Übergänge zeigen sich als Morphing. Für so einen Clip rendern Sie kürzere Clips und fügen sie zusammen.
 
 ### Inpainting und Erweiterung mit Latent-Rausch-Maskierungen (#15375)
 
