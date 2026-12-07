@@ -392,7 +392,7 @@ paths:
   /v2/models/{provider}/{model}/requests/{request_id}:
     get:
       summary: Collect the result of one submitted request.
-      description: The collect endpoint. On a request that has finished successfully it returns the partner model's own native output, byte for byte what the synchronous route's `200` carries for the same model and the same input - so the two delivery modes produce one result shape and a caller can move between them without a second parser.
+      description: 'The collect endpoint. On a request that has finished successfully it returns the partner model''s own native output, byte for byte what the synchronous route''s `200` carries for the same model and the same input - so the two delivery modes produce one result shape and a caller can move between them without a second parser. On a request admitted with `persist_outputs: true` that `200` carries no Router field for the output save, for the same reason: the body is never re-enveloped, not even to report it. Read the save''s outcome from `X-Comfy-Asset-Save-Status`/`X-Comfy-Asset-Outputs`/`X-Comfy-Assets` on this same `200`, or from `asset_save_status`/`asset_outputs`/`assets` on the status read, which carries them in its own body and stays readable once this route answers a settled request `410 result_expired`.'
       operationId: getRouterModelRequestResult
       tags:
       - Comfy Router
@@ -413,6 +413,12 @@ paths:
               $ref: '#/components/headers/RouterNoSniffHeader'
             X-Comfy-Credits-Used:
               $ref: '#/components/headers/RouterCreditsUsedHeader'
+            X-Comfy-Asset-Save-Status:
+              $ref: '#/components/headers/RouterAssetSaveStatusHeader'
+            X-Comfy-Asset-Outputs:
+              $ref: '#/components/headers/RouterAssetOutputsHeader'
+            X-Comfy-Assets:
+              $ref: '#/components/headers/RouterAssetsHeader'
           content:
             application/json:
               schema:
@@ -513,7 +519,7 @@ paths:
       - $ref: '#/components/parameters/RouterQueueRequestId'
       responses:
         '200':
-          description: OK - the request's current queue state. `status` is one of the three states; `queue_position` is present while the request is still `IN_QUEUE`; `error_type` is present only on a `COMPLETED` request that failed or was cancelled. `X-Comfy-Credits-Used` is present on a request that completed successfully once its cost is known, with the value the result collect carries.
+          description: 'OK - the request''s current queue state. `status` is one of the three states; `queue_position` is present while the request is still `IN_QUEUE`; `error_type` is present only on a `COMPLETED` request that failed or was cancelled. `X-Comfy-Credits-Used` is present on a request that completed successfully once its cost is known, with the value the result collect carries. `asset_save_status`, `asset_outputs` and `assets` are present only for a request admitted with `persist_outputs: true`; they report the output save and are independent of `status`/`error_type` - a save that is `failed` or `partial` never changes whether the request itself succeeded - and this is the one read where they stay readable once the collect route has aged the stored result out to `410 result_expired`.'
           headers:
             X-Comfy-Request-Id:
               $ref: '#/components/headers/RouterRequestIdHeader'
@@ -1095,6 +1101,56 @@ components:
           - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
           nullable: true
           description: General configuration such as watermark options. `options.callback_url` and `options.external_task_id` are not supported on Kling 4.0; Comfy Router refuses a request that sets either inside `options`. A top-level `callback_url` or `external_task_id` is not part of this schema and is removed before the request reaches Kling. An explicit null `options` is treated as absent, as the /proxy Kling 4.0 check and Kling do.
+    RouterAsset:
+      type: object
+      description: One saved output, named by the asset id it was imported as, on `RouterQueueStatusFields.assets`. A convenience over `asset_outputs`, carrying one entry for every output whose `RouterAssetOutput.status` is `saved`, in the same order.
+      properties:
+        asset_id:
+          type: string
+          description: The id of the asset in the Cloud asset library.
+          example: a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7
+      required:
+      - asset_id
+    RouterAssetOutput:
+      type: object
+      description: One generated output's own save outcome, on `RouterQueueStatusFields.asset_outputs`. Router-authored only - `reason` is never partner text, output content or a URL.
+      properties:
+        output_index:
+          type: integer
+          description: The output's position in the request's own output document, the same index that output is addressed by elsewhere in that document.
+          example: 0
+        status:
+          $ref: '#/components/schemas/RouterAssetOutputStatus'
+        asset_id:
+          type: string
+          description: The id of the asset this output was saved as, in the Cloud asset library. Present only when `status` is `saved`.
+          example: a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7
+        reason:
+          type: string
+          description: A Router-authored reason this output was not saved. Present only when `status` is not `saved`.
+          example: output_too_large
+      required:
+      - output_index
+      - status
+    RouterAssetOutputStatus:
+      type: string
+      description: Whether one generated output was saved, on `RouterAssetOutput.status`. Always a final answer for that one output - never `pending` or `saving`, which describe the save as a whole (`RouterAssetSaveStatus`) rather than any one output's own outcome.
+      enum:
+      - saved
+      - failed
+      - not_applicable
+      example: saved
+    RouterAssetSaveStatus:
+      type: string
+      description: 'Where the save of a `persist_outputs` request''s generated output stands, on `RouterQueueStatusFields.asset_save_status`. `pending` - admitted, the save has not started. `saving` - started, not finished. `saved` - every output was saved. `failed` - no output was saved. `partial` - some outputs were saved and some were not; see `asset_outputs` for which and why. `not_applicable` - there was nothing to save: the run failed or was cancelled, or the workspace is under zero data retention. A save that is `failed` or `partial` never changes the request''s own `status` or `error_type`, the charge, or the stored result - a request that generated successfully stays `COMPLETED` with no `error_type` regardless of how its save ended.'
+      enum:
+      - pending
+      - saving
+      - saved
+      - failed
+      - partial
+      - not_applicable
+      example: saved
     RouterBilledWorkspace:
       type: object
       description: The wallet a refused call would have charged, on `RouterErrorResponse.billed_workspace`. Answers "which wallet is empty?" - it is not necessarily the workspace the caller's UI currently has selected, and a team member's personal credential names their personal wallet here even while a funded team is open. Present only alongside `denied_reason`.
@@ -1531,6 +1587,20 @@ components:
           allOf:
           - $ref: '#/components/schemas/RouterErrorType'
           description: Present only on a `COMPLETED` request that did not succeed, carrying the same coarse bucket the result read puts on `X-Comfy-Error-Type` when it returns that failure. It is what distinguishes a terminal request that succeeded from one that failed or was cancelled - there is no separate terminal status for either - and it is absent on success rather than null, so branch on its presence.
+        asset_save_status:
+          allOf:
+          - $ref: '#/components/schemas/RouterAssetSaveStatus'
+          description: 'Present only on a request admitted with `persist_outputs: true`; absent, not null, on every other request, which asked for no save and has nothing to report here. It and `asset_outputs`/`assets` stay readable for a request whose stored result has since aged out - including one the collect route now answers `410 result_expired` - so this status read is where a save''s outcome remains visible after the generated output itself is gone from Comfy. A save that is `failed` or `partial` never changes this request''s own `status` or `error_type`, the charge, or the stored result.'
+        asset_outputs:
+          type: array
+          description: Present only alongside `asset_save_status`, and only once the save has looked at the output document - absent, or empty, while `asset_save_status` is `pending`. One entry per generated output, naming whether that output was saved and, when it was not, a Router-authored reason. Carries the same outputs as `assets` plus that reason.
+          items:
+            $ref: '#/components/schemas/RouterAssetOutput'
+        assets:
+          type: array
+          description: Present only alongside `asset_save_status`. One entry for every output `asset_outputs` reports `saved`, in the same order, naming only the asset id - a convenience for a caller that needs no more than the ids of what was saved. A caller that also needs to know about an output that was not saved reads `asset_outputs` instead.
+          items:
+            $ref: '#/components/schemas/RouterAsset'
       required:
       - request_id
       - status
@@ -2007,6 +2077,23 @@ components:
         format: int64
         minimum: 0
         example: 0
+    RouterAssetOutputsHeader:
+      description: 'One JSON-encoded string holding an array of `RouterAssetOutput` - decode it with a JSON parser rather than splitting it, as `X-Comfy-Router-Dropped-Params` is decoded. Mirrors `asset_outputs` on the queued status read, for the same reason `X-Comfy-Asset-Save-Status` exists: the collect route''s `200` body is the partner''s own output and carries no Router fields. Present only on a request admitted with `persist_outputs: true`, once the save has looked at the output document; absent while the save is still `pending` and on every response that is not this `200`.'
+      required: false
+      schema:
+        type: string
+        example: '[{"output_index":0,"status":"saved","asset_id":"a1b2c3d4"}]'
+    RouterAssetSaveStatusHeader:
+      description: 'Mirrors `asset_save_status` on the queued status read, for the one response that cannot carry it in its own body: the collect route''s `200`, whose body is the partner model''s own native output - never re-enveloped with Router''s own fields, even for a `persist_outputs` request. Present only on a request admitted with `persist_outputs: true`; absent otherwise, including on every response that is not this `200` (read `asset_save_status` there instead).'
+      required: false
+      schema:
+        $ref: '#/components/schemas/RouterAssetSaveStatus'
+    RouterAssetsHeader:
+      description: 'One JSON-encoded string holding an array of `RouterAsset`, mirroring `assets` on the queued status read for the same reason `X-Comfy-Asset-Outputs` exists. Present only on a request admitted with `persist_outputs: true`, once at least one output was saved; absent otherwise and on every response that is not this `200`.'
+      required: false
+      schema:
+        type: string
+        example: '[{"asset_id":"a1b2c3d4"}]'
     RouterCapacityRetryAfterHeader:
       description: Seconds to wait before re-sending the same request, unchanged. It is present only when Router refused the request body for capacity - the in-flight request-body budget was full, or no slot was free to scan an oversized body - and a capacity refusal submitted nothing and charged nothing, so re-sending the identical call once the interval has passed is the whole remedy. There is no `Idempotency-Key` to collect under and no queued request to poll for; this is the one `Retry-After` on Router that means simply "send it again later". It is absent on the dependency-fault `503`s that share this status - a credential rail, an idempotency store or a policy decision point that could not answer - because none of them knows when it will, and a wrong number is worse than none against a dependency that is already failing.
       required: false
