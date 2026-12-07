@@ -1,0 +1,39 @@
+---
+title: "Native pass-through (Kling)"
+sidebarTitle: "Native pass-through"
+description: "Call Kling 4.0 through Comfy Router in Kling's own request and response shape, as an optional alternative to /v2/models."
+---
+
+Comfy Router's documented API is `/v2/models/{provider}/{model}`: one request shape for every model, with Router's own queue, status and result routes. Some integrations are already written against a provider's own API, though, and would rather keep that request and response shape. For those, Router offers an **optional** native pass-through under `/v2/native/`: you send the provider's own request body and get the provider's own task response back.
+
+The pass-through is an alternative, not a replacement. If you are starting fresh, use [`/v2/models`](/development/comfy-router/quickstart); the [Kling 4.0 model page](/development/comfy-router/models/kling/kling-4-0/code) shows that form.
+
+## What it serves today
+
+| Operation | Route |
+| --- | --- |
+| Kling 4.0 text-to-video | `POST /v2/native/kling/text-to-video/kling-4.0` |
+| Kling 4.0 image-to-video | `POST /v2/native/kling/image-to-video/kling-4.0` |
+| Kling 4.0 omni-video | `POST /v2/native/kling/omni-video/kling-4.0` |
+| Poll a task | `GET /v2/native/kling/tasks?task_ids=<id>` |
+
+Request bodies are Kling's own Kling 4.0 request shapes, and the submit answers with Kling's task-creation response. The full contract is in the [Router API reference](/development/comfy-router/reference).
+
+## Same gates, same price
+
+A native call is not a side door. It accepts the same credentials as other Router calls (`X-API-Key: comfyui-...` or `Authorization: Bearer ...`), runs the same content checks, caller limits and concurrency slots, and draws from the same workspace credit balance. It is billed at the same Kling 4.0 Router list price as the equivalent `/v2/models/kling/kling-4.0` call; see [Router pricing](/development/comfy-router/pricing).
+
+Errors the pass-through raises before the call reaches Kling (caller limits, an unsupported body, a workspace where it is not enabled) come back in Router's usual error envelope, with the bucket on `X-Comfy-Error-Type`. A few checks run before the pass-through itself: missing or invalid credentials, provider availability and workspace provider governance. Those answer with a generic error body (a `message` field, or an `error` object) and no `X-Comfy-Error-Type`, so branch on the HTTP status when that header is absent. Once the call reaches Kling, Kling's answer is returned in Kling's own shape, errors included: a Kling error such as a `429` or `5xx` keeps Kling's error body (`code`, `message`, `request_id`) and has no `X-Comfy-Error-Type`. A poll for a task your account did not submit answers `404` with the generic error body.
+
+## Submit and poll
+
+1. `POST` a Kling 4.0 body as `application/json` to one of the three submit routes. Other content types are refused with `415`.
+2. Read the task id, `data.id`, from the response.
+3. Poll `GET /v2/native/kling/tasks?task_ids=<id>` until the task finishes. A task submitted here can only be polled here, by the account that submitted it.
+4. When a poll returns the task finished, the `X-Comfy-Credits-Used` response header reports the credits charged for it. The header is absent while the task is still running; an absent header means "not reported", not "free".
+
+## Limits
+
+- **Kling only.** Kling 4.0 text-to-video, image-to-video and omni-video are the only operations served. Any other provider or operation under `/v2/native/` answers `404`.
+- **Poll only.** `callback_url` and `external_task_id` are never forwarded to Kling, so no completion callback is sent. Poll by task id; `external_task_ids` is refused on the poll route.
+- **Enabled per workspace.** The pass-through is not yet on for every workspace. Where it is not enabled, every `/v2/native/` route answers `404`. Contact Comfy if you need it enabled.

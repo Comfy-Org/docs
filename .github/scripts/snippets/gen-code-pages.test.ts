@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   isOpaqueBody,
@@ -9,6 +9,8 @@ import {
   modalityLine,
   MODEL_NOTICES,
   modelNotices,
+  MODEL_LINK_NOTES,
+  modelLinkNotes,
   modelPageRedirects,
   modelsNav,
   opaqueOutputExample,
@@ -887,6 +889,39 @@ describe("per-model notices", () => {
   test("a model without an entry renders nothing, and a repeated notice renders once per page", () => {
     expect(modelNotices(["xai/grok-imagine-image-2.0"])).toBe("");
     expect(modelNotices(["xai/grok-imagine-image-quality", "xai/grok-imagine-image-quality"]).match(/<Warning>/g)).toHaveLength(1);
+  });
+});
+
+describe("per-model link notes", () => {
+  const ROOT = join(import.meta.dir, "../../..");
+  const KLING = "kling/kling-4.0";
+  const PASSTHROUGH = "development/comfy-router/native-passthrough.mdx";
+
+  test("a note renders nothing while its linked page is absent", () => {
+    expect(modelLinkNotes([KLING], () => false)).toBe("");
+  });
+
+  test("a note whose linked page exists renders as an informational <Note>", () => {
+    const out = modelLinkNotes([KLING], () => true);
+    expect(out).toContain("<Note>");
+    expect(out).toContain("](/development/comfy-router/native-passthrough)");
+    expect(out).not.toContain("<Warning>");
+  });
+
+  test("a model without an entry renders nothing, and a repeated model renders once", () => {
+    expect(modelLinkNotes(["kling/kling-4.0-flash"], () => true)).toBe("");
+    expect(modelLinkNotes([KLING, KLING], () => true).match(/<Note>/g)).toHaveLength(1);
+  });
+
+  test("every entry links the page it is gated on", () => {
+    for (const notes of Object.values(MODEL_LINK_NOTES)) {
+      for (const note of notes) expect(note.body).toContain(`](/${note.page.replace(/\.mdx$/, "")})`);
+    }
+  });
+
+  test("the Kling 4.0 page carries the note exactly when the pass-through page is in the repo", () => {
+    const page = renderDerivedPage(KLING, loadModelSchema(KLING)!);
+    expect(page.includes("](/development/comfy-router/native-passthrough)")).toBe(existsSync(join(ROOT, PASSTHROUGH)));
   });
 });
 
