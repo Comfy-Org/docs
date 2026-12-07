@@ -2,14 +2,14 @@
 title: "ComfyUI MiniMax H3 텍스트·이미지·레퍼런스 기반 비디오 워크플로"
 description: "ComfyUI의 MiniMax H3 네이티브 워크플로 단계별 예제입니다. 가이드 고정과 잠재 노이즈 마스크로 생성 비디오를 더 세밀하게 제어할 수 있습니다."
 sidebarTitle: "네이티브 워크플로"
-translationSourceHash: 6eddf850
+translationSourceHash: 93587fbc
 translationFrom: tutorials/video/minimax/minimax-h3-native.mdx
 translationBlockHashes:
   "_intro": dde651e5
   "MiniMax H3 Text to Video (T2V)": 43af8188
   "MiniMax H3 Image to Video (I2V)": 2a06e3fa
   "MiniMax H3 Reference to Video (R2V)": 3faa7b7c
-  "Advanced workflows with the native nodes": e81ed41c
+  "Advanced workflows with the native nodes": 82c0618e
 ---
 
 이 페이지는 세 가지 기본 MiniMax H3 템플릿과 네이티브 노드 고급 기법을 다룹니다. 기능과 템플릿 선택은 [MiniMax H3 개요](/ko/tutorials/video/minimax/minimax-h3)를 참조하세요.
@@ -279,6 +279,8 @@ turbo LoRA 스위치(`ComfySwitchNode`)와 `BasicGuider` 사이에 model 입력,
 | `context_overlap` | 인접 윈도우가 공유하는 프레임 수, **17k+5** | **39** |
 | `fuse_method` | 겹친 윈도우를 합치는 방식: `pyramid`, `relative`, `flat`, `overlap-linear` | `pyramid` |
 | `freenoise` | 윈도우 사이 노이즈를 섞어 이어 붙임 | 켜짐 |
+| `sequential_steps` | 처음 N개 스텝은 윈도우 하나씩, 나머지는 모든 윈도우를 함께 샘플링 | **0**(꺼짐) |
+| `carry_frames` | 그 스텝 동안 이전 윈도우 끝에서 고정할 프레임 수, **17k+5** | **5** |
 
 두 입력 모두 실제 프레임 단위이며 **17k+5** 그리드에 맞아야 합니다. `context_length`의 최소값은 **22**이고, 노드는 `context_overlap`을 `context_length`에서 17프레임을 뺀 값으로 제한하므로 윈도우는 항상 앞으로 나아갑니다. 더 큰 겹침은 경고 없이 잘립니다. 윈도우는 모델의 17프레임 덩어리 경계에서 시작하므로 영상과 오디오가 경계를 넘어도 어긋나지 않습니다.
 
@@ -289,7 +291,7 @@ turbo LoRA 스위치(`ComfySwitchNode`)와 `BasicGuider` 사이에 model 입력,
 윈도우 분할은 프롬프트와 가이드가 적용되는 방식을 바꿉니다.
 
 - **모든 윈도우가 프롬프트 전체를 받습니다.** 시각이 붙은 컷 구성 대신 하나의 연속된 장면으로 쓰세요. 모든 윈도우가 프롬프트 전체를 보므로 컷 시각이 맞지 않습니다.
-- **윈도우는 이어 붙이는 게 아니라 합쳐집니다.** 경계를 넘어 정확히 유지해야 하는 내용(화면 속 글자, 세트 디테일, 얼굴)은 밀릴 수 있습니다.
+- **윈도우는 이어 붙이는 게 아니라 합쳐집니다.** 경계를 넘어 정확히 유지해야 하는 내용(화면 속 글자, 세트 디테일, 얼굴)은 밀릴 수 있습니다. 아래 `sequential_steps`를 켜면 이어 붙이도록 바뀝니다.
 - **가이드는 그 프레임과 겹치는 윈도우에만 적용됩니다.** 첫/끝 프레임 클립에서는 중간 윈도우에 가이드가 없어 드리프트나 환각이 생깁니다. 캐릭터나 목소리를 길게 유지해야 하는 샷은 [R2V](#minimax-h3-레퍼런스-기반-비디오-생성-r2v)를 사용하세요. 레퍼런스는 타임라인에 묶이지 않으며 `split_conds_to_windows`를 끄면(기본값) 모든 윈도우에 적용됩니다.
 
 #### 구간마다 다른 프롬프트
@@ -304,7 +306,15 @@ turbo LoRA 스위치(`ComfySwitchNode`)와 `BasicGuider` 사이에 model 입력,
 
 샘플링은 윈도우 하나씩 실행되므로 VRAM 사용량은 클립 길이보다 윈도우가 좌우합니다. 줄어드는 것은 단계당 메모리이지 총량이 아닙니다. 전체 latent, 윈도우를 합치는 버퍼, 디코드는 클립 길이에 비례하므로, 디코드에서 메모리가 부족한 클립은 그대로 부족합니다.
 
-그래서 컨텍스트 윈도우는 장면이 거의 움직이지 않는 긴 테이크에 맞습니다. 고정 카메라, 안정적인 피사체, 크게 변하지 않는 배경입니다. 카메라가 세트를 지나가면 윈도우마다 배경이 다르게 보이게 되고, 이음새가 변형으로 드러납니다. 그런 클립은 짧게 나눠 생성한 뒤 이어 붙입니다.
+그래서 컨텍스트 윈도우는 장면이 거의 움직이지 않는 긴 테이크에 맞습니다. 고정 카메라, 안정적인 피사체, 크게 변하지 않는 배경입니다. 카메라가 세트를 지나가면 윈도우마다 배경이 다르게 보이게 되고, 이음새가 변형으로 드러납니다. 그런 클립은 짧게 나눠 생성해 이어 붙이거나, 아래 `sequential_steps`로 윈도우를 이어 보세요.
+
+#### 윈도우를 순서대로 샘플링하기
+
+`sequential_steps`는 처음 N개 스텝을 윈도우 하나씩 샘플링하고 나머지는 모든 윈도우를 함께 샘플링합니다. 각 윈도우는 이전 윈도우가 끝난 상태에서 이어지며 끝의 `carry_frames` 프레임을 고정합니다. 겹친 결과를 합치는 대신 넘겨받는 방식입니다. 두 입력 모두 [#17993](https://github.com/Comfy-Org/ComfyUI/pull/17993)에서 추가되었고 **0.47.3** 이하 빌드에는 없습니다.
+
+넘겨받기가 바꾸는 것은 이음새입니다. 겹치는 구간의 내용은 이전 윈도우에서 넘어오고 다시 만들지 않으므로 긴 텍스트 기반 비디오도 연속성이 유지됩니다. 연산량은 같습니다. 설정과 무관하게 스텝마다 윈도우별로 한 번씩 실행됩니다.
+
+`sequential_steps`가 0보다 크면 FreeNoise는 전혀 적용되지 않습니다. 마지막 공동 샘플링도 마찬가지입니다. 넘겨받기가 이미 윈도우를 이어 주기 때문입니다. `carry_frames`는 **17k+5** 그리드의 프레임 수이고, `context_overlap` 이상이면 겹침 전체를 유지합니다. 스케줄러 스텝 수 이상으로 두면 끝까지 윈도우 단위로 샘플링하며, 윈도우 하나에 들어가는 클립은 영향을 받지 않습니다.
 
 ### 잠재 노이즈 마스크 인페인팅 및 확장 (#15375)
 

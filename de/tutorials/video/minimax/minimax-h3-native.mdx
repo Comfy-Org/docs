@@ -2,14 +2,14 @@
 title: "MiniMax H3 in ComfyUI: Text zu Video, Bild zu Video und Referenz zu Video"
 description: "MiniMax-H3-Workflows nativ in ComfyUI: Guide-Verankerung und Latent-Rauschmasken für feinere Kontrolle über die Videogenerierung."
 sidebarTitle: "Native Workflows"
-translationSourceHash: 6eddf850
+translationSourceHash: 93587fbc
 translationFrom: tutorials/video/minimax/minimax-h3-native.mdx
 translationBlockHashes:
   "_intro": dde651e5
   "MiniMax H3 Text to Video (T2V)": 43af8188
   "MiniMax H3 Image to Video (I2V)": 2a06e3fa
   "MiniMax H3 Reference to Video (R2V)": 3faa7b7c
-  "Advanced workflows with the native nodes": e81ed41c
+  "Advanced workflows with the native nodes": 82c0618e
 ---
 
 Diese Seite behandelt die drei MiniMax H3-Basisvorlagen sowie fortgeschrittene Techniken mit nativen Nodes. Zu Funktionen und Lizenzierung siehe die [MiniMax H3-Übersicht](/de/tutorials/video/minimax/minimax-h3).
@@ -279,6 +279,8 @@ Verbinden Sie den Node im Modellpfad zwischen dem Turbo-LoRA-Umschalter (`ComfyS
 | `context_overlap` | Von benachbarten Fenstern geteilte Frames, **17k+5** | **39** |
 | `fuse_method` | Wie überlappende Fenster kombiniert werden: `pyramid`, `relative`, `flat`, `overlap-linear` | `pyramid` |
 | `freenoise` | Mischt Rauschen über die Fenster hinweg, um sie zu verschmelzen | An |
+| `sequential_steps` | Erste Schritte Fenster für Fenster, der Rest gemeinsam gesampelt | **0** (aus) |
+| `carry_frames` | Frames am Ende des vorigen Fensters, die während dieser Schritte fixiert bleiben, **17k+5** | **5** |
 
 Beide Eingaben sind Frame-Anzahlen auf dem **17k+5**-Raster. `context_length` geht bis auf **22** herunter, und der Node begrenzt `context_overlap` auf `context_length` minus 17 Frames, sodass die Fenster immer weiterlaufen. Eine größere Überlappung wird ohne Warnung gekappt. Fenster beginnen auf den 17-Frame-Blöcken des Modells, wodurch Video und Audio über eine Grenze hinweg im Takt bleiben.
 
@@ -289,7 +291,7 @@ Ein 5-s-Clip passt bei den standardmäßigen **124** in ein Fenster, und die ers
 Das Sampling mit Fenstern ändert, wie Prompts und Guides greifen:
 
 - **Jedes Fenster erhält den vollständigen Prompt.** Schreiben Sie eine durchgehende Szene statt einer zeitlich getakteten Schnittliste; die Schnittzeiten passen nicht mehr.
-- **Fenster werden verschmolzen, nicht aneinandergefügt.** Inhalte, die über eine Grenze hinweg exakt gleich bleiben müssen (Text im Bild, Set-Details, ein Gesicht), können driften.
+- **Fenster werden verschmolzen, nicht aneinandergefügt.** Inhalte, die über eine Grenze hinweg exakt gleich bleiben müssen (Text im Bild, Set-Details, ein Gesicht), können driften. Mit `sequential_steps` weiter unten werden die Fenster stattdessen verkettet.
 - **Eine Vorgabe erreicht nur die Fenster, deren Frames sie überlappt.** Aufnahmen mit First-/Last-Frame lassen die mittleren Fenster ohne Vorgabe, sie driften oder halluzinieren. Eine lange Aufnahme, die eine Figur oder eine Stimme halten muss, gehört daher in [R2V](#minimax-h3-referenz-zu-video-r2v): Referenzen sind nicht an eine Position auf der Timeline gebunden und erreichen mit ausgeschaltetem `split_conds_to_windows` (dem Standard) jedes Fenster.
 
 #### Ein eigener Prompt für jeden Abschnitt
@@ -304,7 +306,15 @@ Ein langer Clip ist als zwei Durchgänge günstiger. Rendern Sie einen Durchgang
 
 Das Sampling läuft Fenster für Fenster, daher wird der VRAM-Verbrauch vom Fenster und nicht von der Clip-Länge bestimmt. Der Speicher sinkt pro Schritt, nicht insgesamt: Das vollständige Latent, die Puffer, die die Fenster verschmelzen, und das Dekodieren skalieren weiterhin mit der Clip-Länge, sodass einem Clip, dem beim Dekodieren der Speicher ausgeht, auch weiterhin der Speicher ausgeht.
 
-Damit eignen sich Kontextfenster für eine lange Einstellung einer Szene, die ruhig bleibt: eine feststehende Kamera, ein gleichbleibendes Motiv, ein Hintergrund, der sich nicht viel verändert. Eine Kamerafahrt durch ein Set oder ein Motiv, das an einem Hintergrund vorbeigeht, gibt jedem Fenster eine andere Sicht auf diesen Hintergrund, und die Übergänge zeigen sich als Morphing. Für so einen Clip rendern Sie kürzere Clips und fügen sie zusammen.
+Damit eignen sich Kontextfenster für eine lange Einstellung einer Szene, die ruhig bleibt: eine feststehende Kamera, ein gleichbleibendes Motiv, ein Hintergrund, der sich nicht viel verändert. Eine Kamerafahrt durch ein Set oder ein Motiv, das an einem Hintergrund vorbeigeht, gibt jedem Fenster eine andere Sicht auf diesen Hintergrund, und die Übergänge zeigen sich als Morphing. Für so einen Clip rendern Sie kürzere Clips und fügen sie zusammen, oder verketten Sie die Fenster mit `sequential_steps` weiter unten.
+
+#### Fenster sequenziell samplen
+
+`sequential_steps` sampelt die ersten N Schritte Fenster für Fenster und die restlichen gemeinsam. Jedes Fenster setzt dort fort, wo das vorige geendet hat, und hält dessen letzte `carry_frames` Frames fest, statt aus den überlappenden Ergebnissen verschmolzen zu werden. Beide Eingaben stammen aus [#17993](https://github.com/Comfy-Org/ComfyUI/pull/17993) und sind in **0.47.3** und älteren Builds nicht enthalten.
+
+Die Übergabe verändert den Übergang. Inhalte in der Überlappung kommen aus dem vorigen Fenster weiter, statt neu erzeugt zu werden, sodass eine lange Text-zu-Video-Einstellung kontinuierlich bleibt. Der Rechenaufwand bleibt gleich: Ein Schritt läuft mit und ohne die Einstellung einmal pro Fenster.
+
+FreeNoise wird ignoriert, sobald `sequential_steps` über 0 liegt, den gemeinsamen Abschluss eingeschlossen, weil die Übergabe die Fenster bereits verbindet. `carry_frames` ist eine Frame-Anzahl auf dem **17k+5**-Raster, und ein Wert ab `context_overlap` hält die ganze Überlappung. Ein Wert ab der Schrittanzahl des Schedulers sampelt bis zum Ende Fenster für Fenster, und ein Clip, der in ein Fenster passt, bleibt unverändert.
 
 ### Inpainting und Erweiterung mit Latent-Rausch-Maskierungen (#15375)
 

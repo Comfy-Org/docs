@@ -271,6 +271,8 @@ Connect it on the model path between the turbo LoRA switch (`ComfySwitchNode`) a
 | `context_overlap` | Frames shared by adjacent windows, **17k+5** | **39** |
 | `fuse_method` | How overlapping windows are combined: `pyramid`, `relative`, `flat`, `overlap-linear` | `pyramid` |
 | `freenoise` | Shuffles noise across windows to blend them | On |
+| `sequential_steps` | Steps sampled window by window before the remaining steps finish jointly | **0** (off) |
+| `carry_frames` | Frames at the end of the previous window held fixed during those steps, **17k+5** | **5** |
 
 Both inputs are frame counts on the **17k+5** grid; `context_length` bottoms out at **22**, and the node caps `context_overlap` at `context_length` minus 17 frames, so windows always advance. A larger overlap is clamped without a warning. Windows start on the model's 17-frame chunks, which keeps video and audio in step across a boundary.
 
@@ -281,7 +283,7 @@ A 5 s clip fits one window at the default **124**, and the first length that ope
 Windowed sampling changes how prompts and guides apply:
 
 - **Every window receives the full prompt.** Write one continuous scene instead of a timed cut list; cut times no longer line up.
-- **Windows are fused, not joined.** Content that has to hold exactly across a boundary (on-screen text, set detail, a face) can drift.
+- **Windows are fused, not joined.** Content that has to hold exactly across a boundary (on-screen text, set detail, a face) can drift. Turn on `sequential_steps` below to chain the windows instead.
 - **A guide only reaches the windows its frames overlap.** First/last-frame takes leave the middle windows unguided, so they drift or hallucinate. A long take that has to hold a character or a voice belongs in [R2V](#minimax-h3-reference-to-video-r2v): references are not tied to a timeline position and, with `split_conds_to_windows` off (the default), reach every window.
 
 #### A different prompt for each part
@@ -296,7 +298,15 @@ A long clip is cheaper as two passes. Render a low-resolution pass with long win
 
 Sampling runs one window at a time, so VRAM use is dominated by the window rather than the clip length. Memory falls per step, not in total: the full latent, the buffers that fuse the windows, and the decode still scale with clip length, so a clip that decodes out of memory stays out of memory.
 
-That makes context windows a fit for a long take of a scene that holds still: a locked-off camera, a steady subject, a background that does not change much. A camera move through a set gives each window a different view of the background, and the joins show as morphing. For a clip like that, render shorter shots and join them.
+That makes context windows a fit for a long take of a scene that holds still: a locked-off camera, a steady subject, a background that does not change much. A camera move through a set gives each window a different view of the background, and the joins show as morphing. For a clip like that, render shorter shots and join them, or chain the windows with `sequential_steps` below.
+
+#### Sampling windows in sequence
+
+`sequential_steps` samples the first N steps window by window and the remaining steps jointly. Each window continues from where the previous one ended, with its last `carry_frames` frames held fixed, instead of being fused from the overlapping results. Both controls come from [#17993](https://github.com/Comfy-Org/ComfyUI/pull/17993) and are not in **0.47.3** or earlier builds.
+
+The carry is what changes the join. Content in the overlap moves forward from the previous window instead of being re-invented, so a long text-to-video shot stays continuous. The pass count is unchanged: a step runs once per window with or without the setting.
+
+FreeNoise is ignored whenever `sequential_steps` is above 0, the joint finish included, because the carry already joins the windows. `carry_frames` is a frame count on the **17k+5** grid, and a value at or above `context_overlap` holds the whole overlap. A value at or above the scheduler's step count samples window by window to the end, and a clip that fits one window is unaffected.
 
 ### Inpainting and extension with latent noise masks (#15375)
 
