@@ -156,6 +156,7 @@
     "tutorials/video/ltx/ltx-2-5": 1735,
     "tutorials/video/ltxv": 606,
     "tutorials/video/minimax/minimax-h3": 1344,
+    "tutorials/video/minimax/minimax-h3-multiframe": 2681,
     "tutorials/video/minimax/minimax-h3-prompt-guide": 1808,
     "tutorials/video/wan/wan-animate-2": 2290,
     "tutorials/video/wan/wan-ati": 301,
