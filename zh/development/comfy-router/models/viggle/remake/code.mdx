@@ -1,0 +1,245 @@
+---
+title: "通过 Comfy Router 使用 Remake"
+description: "通过 Comfy Router 调用 viggle/remake：端点、请求结构以及 Router 返回的响应。"
+sidebarTitle: "Remake"
+translationSourceHash: 019f07a9
+translationFrom: development/comfy-router/models/viggle/remake/code.mdx
+translationBlockHashes:
+  "_intro": fc8d23ad
+  "Quick start": 5b6a2187
+  "Schema": 0c5d0efc
+  "Examples": dcab24d8
+---
+{/* 已生成文件。由 `pnpm code-pages:gen` 根据 router-schemas/viggle/remake.json 生成。 */}
+
+import RouterCodeFooter from "/snippets/zh/comfy-router/model-code-footer.mdx";
+
+由 Comfy Router 提供、来自 Viggle 的 `viggle/remake` API 参考。
+
+**输入：** 图像、视频、文本 · **输出：** 视频
+
+<Warning>
+该模型仅支持排队调用。请将请求提交到 `POST https://api.comfy.org/v2/models/viggle/remake/requests` 并轮询结果，如下方代码片段所示。同步路由（`POST /v2/models/viggle/remake`）会返回 `403` / `not_enabled`。[队列投递](/zh/development/comfy-router/queue) 详细说明了状态、取消和结果收集。
+</Warning>
+
+## 快速开始
+
+在[你的 Comfy 工作区](https://platform.comfy.org/profile/api-keys?onboarding=router)中创建密钥，并将其导出为 `COMFY_API_KEY`。Python 和 TypeScript 代码片段使用 Comfy SDK（`pip install comfy-sdk` 与 `npm install @comfyorg/sdk`）；cURL 代码片段是通过原始 HTTP 发起的同一次调用。
+
+**模型 ID：** `viggle/remake`
+
+**端点：** `POST https://api.comfy.org/v2/models/viggle/remake/requests`
+
+运行一经接纳，Router 就会立即返回 `201` 和 `request_id`；结果准备就绪后即可获取，无论获取方是当前进程还是另一个进程。
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# 从环境变量读取 COMFY_API_KEY。
+# 每次 submit() 调用都会生成自己的 Idempotency-Key，并在自动重试时复用。
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "viggle/remake",
+            {
+                "character_image_urls": ["https://example.invalid/viggle/character.png"],
+                "driving_video_url": "https://example.invalid/viggle/dance.mp4",
+                "enhance_mode": "planner",
+            },
+        )
+        print("request_id:", handle.request_id)  # 配合模型 ID，就是另一个进程所需的全部信息
+
+        # 轮询直到请求完成，每次按服务器指定的 Retry-After 等待。
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # 提供商自己的 payload，与 models.run() 返回的值相同。
+        # 失败或已取消的请求会在这里抛出类型化的 Router 错误。
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 从环境变量读取 COMFY_API_KEY。
+// 每次 submit() 调用都会生成自己的 Idempotency-Key，并在自动重试时复用。
+const handle = await comfy.models.submit("viggle/remake", {
+  character_image_urls: ["https://example.invalid/viggle/character.png"],
+  driving_video_url: "https://example.invalid/viggle/dance.mp4",
+  enhance_mode: "planner",
+});
+console.log("requestId:", handle.requestId); // 配合模型 ID，就是另一个进程所需的全部信息
+
+// 轮询直到请求完成，每次按服务器指定的 Retry-After 等待。
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// 与 models.run() 返回的结果相同。失败或已取消的请求会在这里 reject。
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. 提交。Router 返回 201，并附带 request_id、status_url、response_url 和 cancel_url。
+curl https://api.comfy.org/v2/models/viggle/remake/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"character_image_urls\": [\"https://example.invalid/viggle/character.png\"], \"driving_video_url\": \"https://example.invalid/viggle/dance.mp4\", \"enhance_mode\": \"planner\"}"
+
+# 2. 轮询直到状态为 COMPLETED，每个响应都会指定需要等待的 Retry-After 秒数。
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/viggle/remake/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 获取结果。任务完成时返回 200 及模型的原始输出；仍在运行时返回 202 及状态正文。
+curl https://api.comfy.org/v2/models/viggle/remake/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+
+## Schema
+
+### 输入
+
+<ParamField body="character_image_url" type="string">
+  单张角色图像的公开 https URL。请发送此项或 `character_image_urls`，二者不可同时发送。
+</ParamField>
+
+<ParamField body="character_image_urls" type="string[]">
+  最多 10 张角色图像的公开 https URL，按顺序排列（Character1、Character2，以此类推）。请发送此项或 `character_image_url`，二者不可同时发送。
+</ParamField>
+
+<ParamField body="driving_video_url" type="string" required>
+  驱动视频的公开 https URL，最大 100 MiB：`normal` 与 `planner` 为 5 到 16 秒，`agent` 为 5 到 60 秒。
+</ParamField>
+
+<ParamField body="enhance_mode" type="string" default="&quot;planner&quot;">
+  预处理级别。它决定驱动视频每满一秒的计费价格：`normal` 1 个 Viggle 积分，`planner` 5 个，`agent` 10 个。
+
+  可选值：`normal`、`planner`、`agent`
+</ParamField>
+
+<ParamField body="prompt" type="string">
+  对于 `normal` 与 `planner`，为按顺序排列的 `<Character1>`、`<Character2>` 目标标签；对于 `agent`，则为自由形式的编辑指令。
+</ParamField>
+
+<ParamField body="watermark" type="boolean">
+  在画面中烧录 Viggle 水印。它不会改变价格。
+</ParamField>
+
+根据 Router 在 `GET /v2/models/viggle/remake/openapi.json` 提供的 schema 生成，这也是它在请求到达提供商之前校验调用所用的同一份文档。
+
+### 输出
+
+<ResponseField name="alpha_url" type="string">
+  透明渲染的透明度蒙版视频，准备就绪后提供。
+</ResponseField>
+
+<ResponseField name="completed_at" type="string">
+   
+</ResponseField>
+
+<ResponseField name="created_at" type="string">
+   
+</ResponseField>
+
+<ResponseField name="credits_used" type="number">
+  该任务被扣除的 Viggle 积分，在任务准备就绪后设置。
+
+  格式：`double`
+</ResponseField>
+
+<ResponseField name="duration_seconds" type="number">
+  计费所依据的时长（秒），在任务准备就绪后设置。
+
+  格式：`double`
+</ResponseField>
+
+<ResponseField name="error" type="object">
+  Viggle 的错误对象，在任务失败时设置。
+</ResponseField>
+
+<ResponseField name="error.code" type="string">
+   
+</ResponseField>
+
+<ResponseField name="error.message" type="string">
+   
+</ResponseField>
+
+<ResponseField name="error.request_id" type="string">
+   
+</ResponseField>
+
+<ResponseField name="error.retryable" type="boolean">
+   
+</ResponseField>
+
+<ResponseField name="estimated_wait_seconds" type="integer">
+  排队中或运行中的 Remake 大约剩余秒数。结束后为 null。
+</ResponseField>
+
+<ResponseField name="id" type="string">
+  渲染 id（`render_` 前缀）或 Remake id（`anim_` 前缀）。请在 videos 路由上轮询它。
+</ResponseField>
+
+<ResponseField name="progress" type="integer">
+  进度，从 0 到 100，已知时提供。
+</ResponseField>
+
+<ResponseField name="queue_position" type="integer">
+  排队中的 Remake 前方还有多少个任务。开始运行后为 null。
+</ResponseField>
+
+<ResponseField name="stage" type="string">
+  渲染运行期间的粗略进度阶段。
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  状态：排队、处理中、就绪、失败或已取消。
+</ResponseField>
+
+<ResponseField name="video_url" type="string">
+  已完成生成的视频，准备就绪后提供。该 URL 有效期为 1 小时。
+</ResponseField>
+
+## 示例
+
+### 输入
+
+```json
+{
+  "character_image_urls": [
+    "https://example.invalid/viggle/character.png"
+  ],
+  "driving_video_url": "https://example.invalid/viggle/dance.mp4",
+  "enhance_mode": "planner"
+}
+```
+
+### 输出
+
+```json
+{
+  "alpha_url": null,
+  "credits_used": 5.04,
+  "duration_seconds": 5.04,
+  "error": null,
+  "id": "render_job_38d67fcfb717e8d4",
+  "progress": 100,
+  "status": "ready",
+  "video_url": "https://example.invalid/viggle/output.mp4"
+}
+```
+
+
+<RouterCodeFooter />

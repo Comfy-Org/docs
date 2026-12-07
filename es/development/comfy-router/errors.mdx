@@ -2,17 +2,18 @@
 title: "Errores y reintentos de Comfy Router"
 sidebarTitle: "Errores y reintentos"
 description: "Consulta las respuestas de error y los detalles de validación de Comfy Router, reintenta con la misma Idempotency-Key y recupérate tras los timeouts."
-translationSourceHash: 4aa30beb
+translationSourceHash: c139ced2
 translationFrom: development/comfy-router/errors.mdx
 translationBlockHashes:
   "_intro": c6490339
   "Read errors defensively": 65a4930f
   "Validation errors": 24eacd50
   "Retry safely": e9469646
-  "Retry outcomes": 4ce558e5
+  "Retry outcomes": fee9ba06
   "Timeouts and collection": cb83f8f6
   "Next": 2ae95bd4
 ---
+
 Una llamada al Router fallida incluye su estado HTTP, una categoría de error en `X-Comfy-Error-Type` y un ID de solicitud en `X-Comfy-Request-Id`. Conserva los tres datos, además de la `Idempotency-Key` que enviaste, antes de decidir si reintentar.
 
 ## Leer los errores de forma defensiva
@@ -133,6 +134,9 @@ Router conserva el estado de respuesta o de colección vinculado a la clave dura
 | `429` | `rate_limited` | Se agotó la cuota de solicitudes. | Espera `Retry-After` y luego reintenta con la misma clave. |
 | `429` | `concurrency_limit_exceeded` | El límite de llamadas simultáneas o de gasto comprometido rechazó la solicitud. | Reduce la concurrencia y reintenta con la misma clave. Revisa los encabezados de gasto. |
 | `409` | `invalid_input` | La solicitud difiere de la solicitud original de la clave, o su registro no se puede reproducir. | Revisa el conflicto. Restaura la solicitud original si cambió. Inicia una nueva clave solo cuando quieras hacer una llamada nueva, que podría ser facturable. |
+| `400` | `invalid_input`, después de enviar `persist_outputs` | Se envió `persist_outputs=true` a la ruta síncrona, o el valor no era `true` ni `false`. No se ejecutó nada. | Envía `persist_outputs=true` solo en el [envío en cola](/es/development/comfy-router/queue#guardar-las-salidas-en-tu-espacio-de-trabajo), o quítalo. |
+| `403` | `not_enabled`, después de enviar `persist_outputs=true` | Guardar salidas no está activado en este entorno, o el modelo o la credencial no pueden usar la cola en absoluto. No se pone nada en cola ni se cobra. | Lee `detail`. Si guardar está desactivado, envía de nuevo sin el flag. Si se rechazó una clave clásica sin espacio de trabajo, usa una clave creada en tu espacio de trabajo de Comfy para seguir guardando, o envía la solicitud a `POST /v2/models/{provider}/{model}` sin `persist_outputs`. Ese respaldo síncrono no funciona para un [modelo solo en cola](/es/development/comfy-router/limitations#envío-en-cola), que la ruta síncrona rechaza; una clave de espacio de trabajo es la única vía para uno. Si se rechazó una solicitud con tu propia clave de proveedor, tu clave de proveedor propia está guardada en Comfy, no en la clave API que envías, y ningún parámetro de la solicitud la desactiva para una sola llamada. Donde la opción de usar tu propia clave está habilitada por espacio de trabajo, como ocurre con [ElevenLabs](/es/development/comfy-router/limitations#cargos-y-uso-de-comfy), tu clave de proveedor solo se aplica a las llamadas cuya clave de Comfy pertenece a un espacio de trabajo así, por lo que una clave de un espacio de trabajo sin esa opción no usa tu clave de proveedor. Envía la solicitud a la ruta síncrona sin `persist_outputs` (no es posible para un modelo solo en cola), o elimina la [clave de proveedor](https://platform.comfy.org/profile/provider-keys) guardada si quieres que las llamadas de ese proveedor se pongan en cola, se guarden y se facturen a tus créditos de Comfy. Si el modelo es [solo síncrono](/es/development/comfy-router/limitations#envío-en-cola), sus salidas no se pueden guardar: envíalo a la ruta síncrona sin `persist_outputs`. |
+| `403` | `persist_outputs_forbidden` | El espacio de trabajo tiene habilitada la retención de datos cero, así que nunca puede guardar salidas. No se pone nada en cola ni se cobra. | No reintentes con el flag. Envía de nuevo sin `persist_outputs`, o contacta a tu administrador del espacio de trabajo acerca de la configuración de retención del espacio de trabajo. |
 | `504` sin indicio de recopilación, otro `5xx`, o sin respuesta | Varía | El estado por sí solo no identifica si el trabajo se aceptó, se conservó o se liberó. | Conserva la misma clave y la misma solicitud. Usa una política de reintento acotada; no se garantiza la recuperación. |
 
 Los conflictos comparan el método, la ruta del modelo, los parámetros de consulta y el cuerpo. Una clave puede volverse no reproducible después de una respuesta demasiado grande, de un error al escribir la respuesta o de un recurso que no se puede reproducir de forma segura. Esperar no recupera un resultado ya consumido. Una nueva clave inicia una nueva llamada; no recupera la salida anterior.
