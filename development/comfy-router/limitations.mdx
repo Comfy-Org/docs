@@ -1,98 +1,118 @@
 ---
-title: "Comfy Router capabilities and limits"
-sidebarTitle: "Capabilities and limits"
-description: "Choose Router or a partner proxy, plan for long-running calls, and understand recovery, rate limits, and asset storage."
+title: "Comfy Router platform limits"
+sidebarTitle: "Platform limits"
+description: "Plan Comfy Router calls around the 100 MiB body cap, request rate, concurrency, queue backlog, time limits, and models with no pre-flight estimate."
 ---
 
-Router runs a partner model through one synchronous HTTP call or through a queued request that you submit and collect later. Use it when your application can wait for a finished result or collect one later, and can handle the model's own input and output fields.
+Before you send a large request body, poll a queued request, or run several calls at once, check the limits Comfy Router enforces. Every Router call, synchronous or queued, meets the same platform limits: how large its request body can be, how many requests you send per minute, how many run at once, and how long Router waits for a result. These limits apply to every model. Each section gives a limit's number on `api.comfy.org` and what Router answers when you reach it, so you can size and pace your calls before you send them.
 
-## What Router supports
+<span id="request-bodies-are-capped" />
 
-| Requirement | Router support | Alternative or next step |
+## Keep a request body under 100 MiB
+
+A body that carries inline media, such as a base64-encoded image, can reach Router's size limit. Router accepts a request body of up to 100 MiB (104,857,600 bytes) on every Router route, synchronous or queued. The limit counts the bytes you send, so every inline file in one body counts toward it after encoding. To send a large file, or a file you use in more than one call, [upload it](/development/comfy-router/upload-inputs) and pass its URL instead.
+
+When a body is larger, Router answers `413` with `X-Comfy-Error-Type: invalid_input` and runs nothing. The `detail` reads:
+
+```text
+Request body exceeds the 104857600-byte limit for a Comfy Router call.
+```
+
+Router can also refuse a large body with `503` and `service_unavailable` when it's short of capacity to read it. That refusal carries `Retry-After`: wait that many seconds and send the request again.
+
+<span id="requests-are-rate-limited-per-caller" />
+
+## Pace your requests
+
+Every Router request spends from one allowance, so polling and catalog reads compete with your model calls:
+
+- **Limit**: 600 requests per minute, refilled continuously, so a full allowance sends 600 requests back to back.
+- **Counted by**: your authenticated account, not your IP address.
+- **Spends it**: model calls, queued submits, status and result reads, cancels, estimates, and catalog and schema reads.
+- **Doesn't spend it**: calls that run on [your own provider key](/development/comfy-router/billing#run-with-your-own-provider-key).
+
+To keep polling from using up the allowance, pace queued status reads as [Follow a run and collect its result](#follow-a-run-and-collect-its-result) describes, and [cache catalog and schema reads](/development/comfy-router/headers#cache-catalog-and-schema-reads).
+
+When the allowance runs out, Router answers `429` with `X-Comfy-Error-Type: rate_limited` and a `Retry-After` header that holds the seconds to wait, at least 1. Nothing runs and nothing is charged. A request you send before the wait ends is refused again. The `detail` reads:
+
+```text
+Too many requests to Comfy Router. Your per-caller allowance refills continuously over a one-minute window; wait the number of seconds in Retry-After before retrying.
+```
+
+A provider can also throttle a call before it starts a generation. Router then answers `429` with `rate_limited` and `X-Comfy-Upstream-Status: 429`, and sends `Retry-After` only when the provider sent one. [Handle rate and concurrency limits](/development/comfy-router/errors#handle-rate-and-concurrency-limits) covers how to retry each `429`.
+
+## Stay within your concurrency limits
+
+A running call holds a slot until it finishes, so the number of calls you run at once is capped. Before a call reaches the model, Router checks three bounds:
+
+| Bound | Limit on `api.comfy.org` | Headers on the refusal |
 | --- | --- | --- |
-| Generate with one request | `POST /v2/models/{provider}/{model}` returns the finished result. | Start with the [Quickstart](/development/comfy-router/quickstart). |
-| Submit a job and collect it later | Queued delivery: `POST /v2/models/{provider}/{model}/requests` returns a `request_id` to poll and collect. No completion webhook. | Use [queued delivery](/development/comfy-router/queue). A partner proxy with submit-and-poll operations exposes the provider's own controls. |
-| Show progress or stream output | No live progress, streaming, or preview frames during the call. | Show an indeterminate state, or use a supported proxy operation. |
-| Interact with a model live | A few realtime models run as live sessions over WebSocket or WebRTC, billed per second. | See [Realtime models](/development/comfy-router/realtime). |
-| Recover after a lost connection | Same-key collection is available when Router retained a handle to an accepted generation. | Preserve the key and follow [retry guidance](/development/comfy-router/errors#retry-outcomes). |
-| Reconcile Comfy charges | No universal Comfy cost or credit-balance field on the response. | Use [workspace billing](https://platform.comfy.org/settings/billing). |
-| Store results permanently | Asset URLs can expire, including rehosted and replayed URLs. | Download the assets; see [result assets](/development/comfy-router/reference#result-assets). |
-| Send large media inline | The request body is capped, and base64-encoded media counts against that cap. | Keep bodies under the cap; see [request body size](#request-bodies-are-capped). |
+| Concurrent calls | Set by how much has been paid in (see the next table) | `X-Concurrency-Limit`, `X-Concurrency-Current`, `X-Concurrency-Remaining` |
+| Concurrent calls to models classed as expensive | A quarter of the concurrent-call limit, rounded down, and at least 1 | `X-Model-Concurrency-Limit`, `X-Model-Concurrency-Current`, `X-Model-Concurrency-Remaining` |
+| Spend committed to calls still running | Not enforced: Router measures it and refuses no call | `X-Committed-Spend-Limit`, `X-Committed-Spend-Current`, `X-Committed-Spend-Remaining` |
 
-<span id="no-queued-submission" />
+The concurrent-call limit depends on how much has been paid into the account or workspace over its lifetime, in credit purchases and subscription payments:
 
-## Queued submission
-
-The synchronous route holds the connection while the model runs; for asynchronous providers, Router submits the job and polls internally. Queued delivery (submit, get a `request_id`, poll, collect) is the alternative: see [Queued delivery](/development/comfy-router/queue). It is scoped to the workspace behind the credential, so it needs a key created in your Comfy workspace. A legacy key with no workspace, a bring-your-own-key request, or a model the queue cannot run answers `403` with `not_enabled` on the submit route. Neither mode offers a callback or webhook.
-
-If your request cannot stay open long enough, queue it. Use a [partner proxy](#router-does-not-cover-every-partner-operation) when you need the provider's own submit-and-poll controls.
-
-Five models are synchronous-only for now and are refused with `403` / `not_enabled` if you submit them to the queue: `elevenlabs/eleven_sfx_v2`, `elevenlabs/eleven_sfx_v3`, `elevenlabs/eleven_v3`, `elevenlabs/eleven_v4` and `elevenlabs/eleven_v4_turbo`. They answer raw audio bytes rather than a JSON result document, which queued delivery has nowhere to store. Run them on the synchronous route, which returns those bytes normally.
-
-Nine models are queued-only and are refused with `403` / `not_enabled` on the synchronous route: `fal/crystal-video-upscaler`, `ltx/ltx-video-alpha-gen`, `ltx/ltx-video-compositing`, `ltx/ltx-video-to-video-hdr`, `ltx/ltx-video-to-video-reframe`, `ltx/ltx-video-upscale`, `pruna/p-video-2-pro-avatar`, `pruna/p-video-2-pro-reference` and `pruna/p-video-upscale`. Their jobs can outlast the time a synchronous call is held. Submit the same body to `POST /v2/models/{provider}/{model}/requests` and collect the result from the queue.
-
-The LTX v1 text-to-video and image-to-video operations answer raw video bytes for the same reason, and queued delivery cannot store them either — but they are reachable only through the [partner proxy](#router-does-not-cover-every-partner-operation) at `/proxy/ltx/v1/…`, not through a Router model id: every `ltx/*` catalog model resolves to the queueable v2 submit-and-poll operation.
-
-## Calls are cut off at a server deadline
-
-Router's default deadline is **10 minutes**, configurable by the deployment. It counts from when the request arrives, so the bound includes the request upload: a body that has not fully arrived by then is answered `504` / `deadline_exceeded` before any partner call, and a call with too little of the deadline left to finish is refused the same way. Set your client timeout above it so Router can return its error and request ID first.
-
-`504` / `deadline_exceeded` means Router stopped waiting; `504` / `provider_timeout` means the provider timed out. A timeout or lost connection does not prove that a generation was unbilled, and it does not cancel accepted provider work. Read [timeouts and collection](/development/comfy-router/errors#timeouts-and-collection) before retrying.
-
-<span id="no-way-to-resume-a-call-you-lost" />
-
-## Recovery depends on the provider
-
-Router retains the provider handle for a submit-and-poll generation as soon as the provider accepts the submit. If the connection is lost after that point, a resend with the same `Idempotency-Key` and the same body collects the original generation instead of starting a second one, and is not charged again. This holds when Router ends the call (its deadline, or your client hanging up) and also, in almost every case, when the Router server handling the call restarts mid-call. The exception is a restart in the brief moment between the provider accepting the submit and Router recording it: the key is then held for up to 15 minutes, after which a resend starts and is charged for a new generation. After a restart, a resend can get `409` / `concurrency_limit_exceeded` with `Retry-After` for up to about a minute while Router confirms the original handler is gone; keep resending the same key and it collects the result. Completed replayable responses can also come from the key record.
-
-Not every disconnected call is recoverable. Preserve the request and key before sending, then use the [retry outcome table](/development/comfy-router/errors#retry-outcomes). A new key creates a new call and may incur another charge.
-
-## Request bodies are capped
-
-Router refuses a request whose body is larger than **100 MiB (104,857,600 bytes)**. The bound is on the raw bytes you send, measured before Router parses anything, so it applies to every route and to both synchronous and queued delivery.
-
-Inline media is where callers meet it. Base64 encoding inflates binary data by about 4/3, so a body carrying encoded media clears the cap at roughly **75 MB of actual image, audio, or video bytes**. Size the encoded string, not the file on disk, and count every input in one call: a request carrying two reference images spends the allowance on both, and the prompt, parameters, and JSON structure count too.
-
-**What the refusal looks like.** `413`, with `invalid_input` on `X-Comfy-Error-Type` and `X-Comfy-Request-Id` set as on any other response. The body is a [`RouterErrorResponse`](/development/comfy-router/reference#routererrorresponse) whose `detail` describes the bound that was exceeded. Branch on `error_type` rather than parsing `detail`, and treat what the API returns as authoritative if it and this page ever disagree about the figure. Router raises the refusal before dispatching anything, so no generation ran and nothing was charged.
-
-The cap applies to every request, whether or not it carries an `Idempotency-Key`. It is not an idempotency limit, and re-sending the same key does not change the outcome: a body that is too large is too large on every attempt.
-
-**A provider can impose a lower limit of its own, and at this cap it usually does.** Providers publish their own bounds on inline media, and the binding constraint is whichever is smaller. Google's models, for example, accept up to 20 MB (decimal, 20,000,000 bytes) of inline payload, and the `Size limit: 20MB` line on the Google model pages is that per-field Google bound quoted from Google's own specification, not Router's bound on the whole request body. Router's cap sits above every partner bound it fronts deliberately, so for a single inline asset the provider's own limit is normally what you meet first; Router's cap binds across several assets in one body. A body that clears Router's cap but exceeds a provider's own limit is refused by the provider rather than by Router, and it comes back as a provider error rather than a `413`.
-
-## Requests are rate limited per caller
-
-| Response | Cause | Action |
+| Paid in over its lifetime | Concurrent calls | Concurrent calls to expensive models |
 | --- | --- | --- |
-| `429` / `concurrency_limit_exceeded` | Too many concurrent calls, or insufficient headroom under the committed-spend ceiling. | Reduce concurrent work. The spend headers distinguish the spend ceiling from the call-count limit. |
-| `429` / `rate_limited` | The request allowance is exhausted, or the model provider throttled the call before starting any generation (`X-Comfy-Upstream-Status: 429`). | Wait for `Retry-After` before retrying. A provider's limit carries `Retry-After` only when the provider sent one, and only on the synchronous route. |
+| Nothing | 1 | 1 |
+| Less than $100 | 5 | 1 |
+| $100 or more | 10 | 2 |
+| $500 or more | 20 | 5 |
+| $1,000 or more | 40 | 10 |
 
-The request-rate limit applies to every Router operation: invocation, catalog and schema reads, cost estimates, and the queued submit, status, result, and cancel calls, including requests refused before generation. It follows the authenticated caller, not the source IP. Calls with the caller's provider key are exempt; provider limits still apply. Polling a queued request spends the same allowance as any other call, so poll at the interval the status read suggests rather than in a tight loop. A `rate_limited` refusal changes nothing about a queued request: it keeps running, and a refused cancel cancelled nothing, so send it again after `Retry-After`. A queued request that a provider's `429` ended is different: its status read reports `COMPLETED` with `error_type: rate_limited`, and its result read answers `429` / `rate_limited` with neither `Retry-After` nor `X-Comfy-Upstream-Status`. That request is over and waiting does not change the answer, so submit it again.
+An enterprise workspace gets at least 25 concurrent calls. Comfy can also set a different limit for a workspace. Partner Node calls from ComfyUI draw on the same limits.
 
-Cache catalog and schema reads. Revalidate them with `ETag` and `If-None-Match`. See [Headers](/development/comfy-router/headers) for retry and committed-spend fields.
+A synchronous call that finds every slot taken is refused. Router answers `429` with `X-Comfy-Error-Type: concurrency_limit_exceeded`, and `detail` names the bound you hit. Nothing is charged. Send the call again once one of your running calls finishes.
 
-## No progress while a call runs
+A queued request waits in the queue for a slot instead of being refused, so the queued submit never answers `concurrency_limit_exceeded`.
 
-Router returns a final response, with no streamed tokens, server-sent events, percentage updates, or intermediate preview frames. A provider's internal polling state is not forwarded during the request.
+## Stay within the queue backlog
 
-Show an indeterminate progress indicator. If you need progress or streaming, use a partner-proxy operation that exposes it.
+Queued requests that wait for a slot add up, so Router also caps how many you can hold. You can hold as many unfinished queued requests, waiting or running, as your concurrent-call limit plus 100. For example, with a limit of 5, you can hold 105. Members of a workspace share its backlog.
 
-<span id="no-cost-or-credit-figures-on-a-response" />
+When the backlog is full, the queued submit answers `429` with `X-Comfy-Error-Type: queue_backlog_full` and no `Retry-After`. Nothing is queued or charged, and the `Idempotency-Key` isn't used up. Submit again once one of your queued requests finishes.
 
-## Comfy charges and usage
+## Plan for the time limits
 
-The response can contain provider usage or cost fields. They do not represent a universal Comfy charge. `X-Comfy-Credits-Used` is optional: a missing header means the cost was not reported, not that the run was free. A replayed response (`Idempotent-Replayed: true`) is never charged again but may restate the original run's figure, so do not add the header up across retries of one `Idempotency-Key`. Use the Comfy platform for balances, usage, and invoices.
+Router stops waiting on a request after a fixed time, and the bound depends on the route:
 
-The catalog provides billing facts, including `billing.charges_on_policy_rejection`, but no prices. Handle `yes`, `no`, and `unknown` explicitly. When it is `yes`, a synchronous `content_policy_violation` error can carry `X-Comfy-Credits-Used`: it does when the provider refused the model's generated output and Comfy recorded usage for that refused generation, and carries that amount. An input-side refusal, a same-key replay, and a charge too small to show in the header's two decimals do not carry it; a refusal without the header is not reported, not free. See [billing](/development/comfy-router/billing#model-billing-facts).
+| Route | Bound | What you see |
+| --- | --- | --- |
+| Synchronous | 10 minutes by default, counted from when the request starts to arrive, so the upload counts | `504` with `deadline_exceeded` |
+| Queued, waiting for a slot | 6 hours | The status read shows `COMPLETED` with `error_type: queue_timeout`. The request never reached the provider and isn't charged. |
 
-To see a price before a run, call `POST /v2/models/{provider}/{model}/estimate`, or read the `estimate` object on a queued submit's `201`. If estimates are switched off for a deployment, the route answers `403` with `error_type: not_enabled` and the submit omits `estimate`. Each is priced at Comfy's standard list price (a model billed the cost its vendor reports is instead priced from the vendor's published price list — `exact` for a small opted-in set of models when that list fully determines the figure, `estimated` otherwise, including some quotes the list would fully determine) and does not reflect contract or customer-specific rates: a workspace with negotiated pricing is quoted the list price and charged its contract rate. The figure is an estimate, not the final charge, and the settled charge in your workspace's usage and billing records is final. Nor is it a price lock. A run on your own provider key is not billed by Comfy even when `/estimate` returns a figure for it, and an `unknown` estimate carries no figure; that does not mean free. `X-Comfy-Credits-Used` remains a rounded post-hoc figure for a run, not a receipt. See [Pre-flight cost estimates](/development/comfy-router/reference#pre-flight-cost-estimates) for how to read `exact`, `estimated`, and `unknown`. The models that cannot be priced before a run are listed in [models without a pre-flight estimate](#models-without-a-pre-flight-estimate).
+<Warning>
+  A `504` doesn't cancel work the provider already accepted. A generation the provider completes is still charged. To collect that generation instead of paying for a second run, follow [Set your client timeout and recover after a timeout](/development/comfy-router/errors#timeouts-and-collection).
+</Warning>
 
-ElevenLabs supports bring your own key for workspaces where it is enabled. Every `elevenlabs/*` call from such a workspace then runs on your own ElevenLabs API key and is billed by ElevenLabs, not by Comfy. Any `voice_id` you pass must belong to your own ElevenLabs account (or its voice library), not Comfy's. On such a workspace the voice list (`GET /proxy/elevenlabs/v2/voices`) returns your own account's voices — cloned, generated, professional and premade — and honours a `category` filter you pass, where without your own key it lists only premade voices. A voice you clone with `/proxy/elevenlabs/v1/voices/add` is saved in your own ElevenLabs account. A key ElevenLabs rejects answers `401` / `byok_credential_rejected`.
+Set your HTTP client's timeout above 10 minutes, so you receive Router's `504` and its request ID instead of a local timeout.
 
-## Models without a pre-flight estimate
+If a run can take longer than 10 minutes, [queue it](/development/comfy-router/queue).
 
-Router cannot yet reliably price a call to the models below before it runs, so expect `/estimate` and a queued submit's `estimate` to answer `source: unknown` for them, though some may return a figure for a particular body. `unknown` means no figure was given, not that the run is free. The [Comfy charges and usage](#comfy-charges-and-usage) rules still apply: a run on your own provider key is not billed by Comfy, and `X-Comfy-Credits-Used` is optional, so a missing header means the cost was not reported. A model not listed here can still answer `unknown` for a particular body, so read `source` on every estimate.
+## Follow a run and collect its result
 
-This list shrinks as estimate coverage grows. It is generated from Router's own pricing code, and models that are not publicly available are never listed.
+Router answers a synchronous call with one final response. It sends no streamed output, progress updates, or preview frames while the model runs, and a request that sets `stream: true` gets the same single response. Show an indeterminate progress state while you wait.
+
+Router doesn't notify your application when a queued request finishes: it has no completion webhook. Poll the [status read](/development/comfy-router/queue#check-the-status) instead. It shows:
+
+- **While the request waits**: `IN_QUEUE`, with `queue_position`.
+- **While it runs**: `IN_PROGRESS`, with `X-Comfy-Estimated-Duration-Seconds` and `X-Comfy-Estimated-Duration-P90-Seconds` headers.
+- **When it's done**: `COMPLETED`.
+
+Wait the `Retry-After` value between reads. The `Retry-After` value grows with the request's queue position or run time, up to 10 seconds.
+
+<Warning>
+  A queued result that still holds a provider-hosted URL can be collected for only 5 minutes after the request finishes. After that, the collect answers `410` with `result_expired`.
+</Warning>
+
+Collect the result when the status read shows `COMPLETED`. [Download results before their URLs expire](/development/comfy-router/save-outputs#download-results-before-their-urls-expire) covers how long each result URL lasts.
+
+<span id="models-without-a-pre-flight-estimate" />
+
+## Check which models have no pre-flight estimate
+
+Before a run, `POST /v2/models/{provider}/{model}/estimate` and a queued submit's `estimate` quote its cost. Router can't price a call to the models below before it runs. A quote for these models answers `source: unknown`, and a quote for a particular body can still return a figure. `unknown` means the quote carries no figure, not that the run is free. A model not listed here can also answer `unknown` for a particular body, so read `source` on every quote. [Estimate a run before you send it](/development/comfy-router/billing#estimate-a-run-before-you-send-it) explains how to read a quote.
 
 {/* BEGIN GENERATED: models without a pre-flight estimate. Do not hand-edit; regenerate with -update-quote-coverage-docs. */}
 
@@ -124,57 +144,21 @@ This list shrinks as estimate coverage grows. It is generated from Router's own 
 
 {/* END GENERATED: models without a pre-flight estimate */}
 
-Edits on `openai/gpt-image-2`, `openai/gpt-image-2.5-flare`, `openai/gpt-image-2.5-sunburst`, `openai/gpt-image-2.6-flare`, and `openai/gpt-image-2.6-sunburst` also have no pre-flight estimate. An edit call to one of these models, or a generation call that carries an input image, answers `source: unknown`. A text-only generation call to them is estimated, which is why they are not in the list above.
+Edits on `openai/gpt-image-2`, `openai/gpt-image-2.5-flare`, `openai/gpt-image-2.5-sunburst`, `openai/gpt-image-2.6-flare`, and `openai/gpt-image-2.6-sunburst` also have no pre-flight estimate. An edit call to one of these models, or a generation call that carries an input image, answers `source: unknown`. A text-only generation call to them is estimated, which is why they aren't in the list above.
 
-## Router does not cover every partner operation
+## Use partner proxy routes for other operations
 
-Router runs models. File uploads, account reads, asset management, streaming, and provider job controls can require partner-proxy routes under `/proxy/…`, which sit outside Router and are not described by its contract. Router's own surface is the [Comfy Router specification](/router-openapi.yaml); support varies by provider.
+Router's contract covers model calls only: the catalog, schema, estimate, synchronous run, and queued submit, status, result, and cancel routes under `/v2/models`. A provider operation that isn't a model call, such as uploading a reference image to Krea (`POST /proxy/krea/assets`) or listing ElevenLabs voices (`GET /proxy/elevenlabs/v2/voices`), runs on a partner proxy route under `/proxy/`. The [Comfy Router specification](/router-openapi.yaml) doesn't describe those routes.
 
-### Krea 3 reference images: upload first, or use a public https URL
+## Queue long runs and handle errors
 
-In `krea/krea-3`'s `image_urls`, an `image_url` returned by `POST /proxy/krea/assets` (an `https://app-uploads.krea.ai/...` URL) is always accepted. Whether other links are accepted depends on the environment; on api.comfy.org they currently are. More than 8 entries is rejected with `422` before any fetch, by the request's schema check.
-
-- **Where other links are accepted**, any public `https` image URL works. Router fetches each reference itself to read its size before the model runs. Before any fetch, a request with any link that is not an `app-uploads.krea.ai` link is also rejected with `400` `invalid_input` when its body is over 25100288 bytes, is not valid UTF-8, or carries a top-level field the krea-3 request schema does not declare, so send only the documented fields. A reference you have to fix is rejected with `400` `invalid_input` naming its host: a host that does not exist or is not publicly reachable, an origin that answers with a `4xx` other than `408` or `429`, too many redirects, a redirect to a link that is not `https` or to a host that is not publicly reachable, content that is not a supported image, a response with no length that ends before the image's size header, or an image whose size header is not within the first 2 MiB (see below). Any other fetch failure is a `5xx` error instead (`500` `internal_error` on Router). Some of those clear on their own (a DNS resolver error, a timeout, a dropped connection, an origin that answers `5xx`, `408` or `429`, or a host whose DNS answer switches to a non-public address between Router's host check and its connection, which on retry can succeed or be rejected with the `400` for a non-public host), so retry them later. Others fail the same way every time, for example a TLS certificate the fetch does not trust (self-signed, expired or for the wrong host name), or an origin that answers a `2xx` other than `200` or a `3xx` the fetch does not follow (such as `204`, `206`, `300`, `304` or `305`, or a `301`, `302`, `303`, `307` or `308` with no `Location`). If a retry fails the same way, upload the image first. A request queued with `POST /v2/models/krea/krea-3/requests` is not retried on such a `5xx` when any of its links is not an `app-uploads.krea.ai` link, so resubmit it yourself if the cause can clear. An `app-uploads.krea.ai` link that is not a live upload is rejected with `400` like any other unreachable reference. A queued request's `400` carries only the generic `invalid_input` detail, so it does not name the host, and the queue does not retry it. A queued `400` can come from any field, not only `image_urls` (for example an unsupported `resolution` or `thinking_mode`), so check the other fields first. If they are valid, upload each image with `POST /proxy/krea/assets` and resubmit with those `image_url` values and a new `Idempotency-Key` (or none): reusing the key with a changed body is refused with `409` `invalid_input`, which says nothing about the images, and reusing it with the same body is answered `201` with the original `request_id` and `Idempotent-Replayed: true`, so it does not start a new run, and its result URL (`GET /v2/models/krea/krea-3/requests/{request_id}`) returns the same `400` (its status URL answers `200` with `error_type` `invalid_input`). If that resubmit also fails with `400`, the image itself is the problem (for example it is not a supported image, or its size header is not within the first 2 MiB).
-- **Where other links are not accepted**, every entry must be an upload's `image_url`. Router checks only that the link parses as an `https` URL whose host is exactly `app-uploads.krea.ai` (no other host and no explicit port): any other link, including a public `https` URL you host yourself, is rejected with `400` `invalid_input` saying "image_urls must be image_url values returned by POST /proxy/krea/assets" before the model runs, so upload the image instead. A link that passes that check but is not a live upload (expired, deleted or mistyped) still gets past it, and Router then fails to read the image's size and answers with a `5xx` error, not a `400`. An uploaded image that Router cannot read (for example it is not a supported image, or its size header is not within the first 2 MiB) also fails with a `5xx` (`500` `internal_error` on Router) here rather than a `400`, and the image is still the problem, so uploading it again does not help.
-- **Right after a server starts**, before it has learned which rule applies, any `https` URL that is not an `app-uploads.krea.ai` link can fail with a `503` (`service_unavailable` on Router) that is safe to retry (a queued request is retried on it automatically).
-
-Router reads only the first 2 MiB of each reference to find its size, so an image whose size information it cannot finish reading inside that window (for example a JPEG carrying more than 2 MiB of embedded metadata, or a paletted PNG whose transparency data, or with none the start of its first image-data chunk, sits past 2 MiB, such as after more than 2 MiB of text or color-profile chunks) is rejected with `400` saying its size header is not within the first 2 MiB, and uploading it does not help: re-save it without the large metadata first, or save a paletted PNG as a non-paletted (truecolor) PNG. Send an internationalized host name in its ASCII (punycode) form, for example `xn--bcher-kva.de` rather than `bücher.de`: Router looks the host up as written, and a non-ASCII name is rejected as a host that does not exist.
-
-Uploading works in every environment, so it is the portable choice; always pass the `image_url` exactly as the upload returned it. If your image is not already at a public `https` URL, upload it first:
-
-1. Upload each reference image as `multipart/form-data`, with the image in the form field `file` (JPEG, PNG, or WebP, up to 75 MB). Authenticate the same way you do for Router, with `X-API-Key` or `Authorization: Bearer`.
-
-   ```bash
-   curl -X POST https://api.comfy.org/proxy/krea/assets \
-     -H "X-API-Key: $COMFY_API_KEY" \
-     -F "file=@reference.png"
-   ```
-
-2. Read `image_url` from the JSON response and pass it in `image_urls`:
-
-   ```json
-   {
-     "prompt": "Place the product on a clean studio background",
-     "resolution": "1k",
-     "image_urls": ["<image_url from step 1>"]
-   }
-   ```
-
-Text-to-image calls omit `image_urls` and need no upload.
-
-## Model outputs and stored assets
-
-Input and output fields vary by model. Moving from a provider SDK or proxy can change both the route and how you read the result.
-
-Some assets are rehosted on Comfy storage; others are provider URLs or inline bytes. See [Result assets](/development/comfy-router/reference#result-assets) for lifetimes and replay behavior.
-
-## Next
+Once your calls stay inside these limits, queue long runs and handle each error bucket.
 
 <CardGroup cols={2}>
-  <Card title="Quickstart" icon="rocket" href="/development/comfy-router/quickstart">
-    Generate your first image through Comfy Router.
+  <Card title="Queue requests" icon="list-check" href="/development/comfy-router/queue">
+    Submit a run, poll its status, and collect the result without holding a connection.
   </Card>
-  <Card title="Using the Router API" icon="code" href="/development/comfy-router/api">
-    Choose a model, inspect its schema, and handle results and retries.
+  <Card title="Errors and retries" icon="rotate" href="/development/comfy-router/errors">
+    Read each error bucket and retry without a second charge.
   </Card>
 </CardGroup>
