@@ -2,8 +2,9 @@
 """
 Link validation script for multilingual documentation.
 
-Validates that each locale's documents link to matching locale content:
-- zh / ja / ko docs must not use English internal links or snippet imports
+Validates that each locale's documents link to matching locale content when it
+exists, and use English fallback links when a translated target is unavailable:
+- zh / ja / ko docs must prefer translated targets when those files exist
 - English docs must not use localized (zh / ja / ko) links or images
 - Localized docs may use shared English images under /images/ (not /images/zh/)
 
@@ -15,6 +16,7 @@ Usage:
 
 import argparse
 import glob
+import os
 import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple
@@ -35,10 +37,20 @@ LOCALES = {
         'doc_dirs': ('ko', 'snippets/ko'),
         'link_prefixes': ('/ko/', '/snippets/ko/'),
     },
+    'de': {
+        'name': 'German',
+        'doc_dirs': ('de', 'snippets/de'),
+        'link_prefixes': ('/de/', '/snippets/de/', '/images/de/'),
+    },
+    'ru': {
+        'name': 'Russian',
+        'doc_dirs': ('ru', 'snippets/ru'),
+        'link_prefixes': ('/ru/', '/snippets/ru/'),
+    },
 }
 
 DOC_PATH_PATTERNS = (
-    'zh/', 'ja/', 'ko/',
+    'zh/', 'ja/', 'ko/', 'de/', 'ru/',
     'tutorials/', 'built-in-nodes/', 'interface/', 'installation/',
     'development/', 'custom-nodes/', 'troubleshooting/', 'registry/', 'specs/',
     'get_started/', 'changelog/', 'comfy-cli/', 'snippets/', 'community/',
@@ -47,6 +59,12 @@ DOC_PATH_PATTERNS = (
 
 # Shared asset paths that localized docs may reference without a locale prefix.
 SHARED_PATH_PREFIXES = ('/images/',)
+
+# Snippet sources generated outside the translation pipeline and shared by every
+# locale. `snippets/rankings/rankings-data.jsx` is rewritten daily by
+# .github/workflows/rankings-data-refresh.yml, and its chart component reads
+# that one file, so a per-locale copy would go stale the next morning.
+SHARED_SNIPPET_PREFIXES = ('/snippets/rankings/',)
 
 FENCE_LINE_RE = re.compile(r'^(```+|~~~+)')
 
@@ -179,6 +197,24 @@ def is_english_internal_link(link: str) -> bool:
     return True
 
 
+def localized_target_exists(locale: str, link: str) -> bool:
+    """Whether an equivalent localized document exists for this English link."""
+    path = re.split(r'[?#]', link, maxsplit=1)[0].replace('\\', '/')
+    if not path.startswith('/'):
+        return False
+
+    if path.startswith('/snippets/'):
+        localized = f"snippets/{locale}/{path[len('/snippets/') :]}"
+    else:
+        localized = f"{locale}/{path.lstrip('/')}"
+
+    candidates = [localized]
+    if not localized.endswith(('.mdx', '.md')):
+        candidates.extend((f"{localized}.mdx", f"{localized}.md"))
+        candidates.extend((f"{localized}/index.mdx", f"{localized}/index.md"))
+    return any(os.path.isfile(candidate) for candidate in candidates)
+
+
 def is_shared_asset_path(path: str) -> bool:
     """Paths that stay un-prefixed in localized docs (e.g. shared /images/)."""
     normalized = path.replace('\\', '/')
@@ -190,8 +226,12 @@ def is_english_snippet_import(import_path: str) -> bool:
     normalized = import_path.replace('\\', '/')
     if not normalized.startswith('/snippets/'):
         return False
+    if normalized.startswith(SHARED_SNIPPET_PREFIXES):
+        return False
     remainder = normalized[len('/snippets/'):]
-    return not remainder.startswith(('zh/', 'ja/', 'ko/'))
+    if not remainder.endswith('.mdx'):
+        return False  # shared JSX/data snippets are not localized
+    return not remainder.startswith(tuple(f'{code}/' for code in LOCALES))
 
 
 def _extract_links_from_segment(segment: str) -> List[Dict[str, Any]]:
@@ -362,6 +402,9 @@ def fix_path_for_locale(locale: str, path: str) -> Optional[str]:
     if not is_english_internal_link(normalized):
         return None
 
+    if not localized_target_exists(locale, normalized):
+        return None
+
     if normalized.startswith('/snippets/'):
         return f'/snippets/{locale}/{normalized[len("/snippets/"):]}'
     return f'/{locale}{normalized}'
@@ -417,7 +460,7 @@ def fix_locale_paths(file_path: str, content: str) -> Tuple[str, bool]:
 
 
 def validate_localized_link(file_path: str, locale: str, link: str, match: str) -> None:
-    """Localized docs must not point to English internal paths or other locales."""
+    """Prefer locale paths, but allow English fallback if no locale target exists."""
     locale_name = LOCALES[locale]['name']
     link_locale = get_link_locale(link)
 
@@ -432,7 +475,7 @@ def validate_localized_link(file_path: str, locale: str, link: str, match: str) 
         )
         return
 
-    if is_english_internal_link(link):
+    if is_english_internal_link(link) and localized_target_exists(locale, link):
         add_error(
             file_path,
             'link',

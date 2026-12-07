@@ -17,7 +17,8 @@ Push **draft** release notes to Strapi CMS. Content is **simplified for end user
 
 - Do **not** use `pnpm translate` to fill CMS staging — use `pnpm cms:prepare:en` then `cms:prepare:locales`.
 - Get user approval on **staging EN** before `cms:prepare:locales`; on **all staging** before `cms:sync`.
-- Sync and publish **comfyui only** by default (`--project comfyui`). Use `--project cloud` only after explicit user confirmation.
+- Sync and publish **comfyui only** by default (`--project comfyui`).
+- **Cloud hard gate:** every time someone asks to push/sync/publish to CMS, **ask again** whether Cloud should go out. Run `--project cloud` only after they manually confirm Cloud staging (links + copy) in that request. Pasted Cloud URLs or “push to CMS” alone are not Cloud approval. The gate covers **preview, sync, and publish**. See skill `cms-changelog-sync` → **Hard gate: Cloud push / publish**.
 - Strapi publish is **manual by default** — run `pnpm cms:publish` after review (not automatic on sync).
 - Do commit `.github/scripts/cms/staging/` and `published-versions.json` after Strapi publish.
 
@@ -82,14 +83,16 @@ Persists to `attention-overrides.json` (used on sync). Or edit that file manuall
 ## Commands
 
 ```bash
-pnpm cms:prepare:en -- --force v0.25.0      # Step 1: simplify EN
-pnpm cms:prepare:locales -- v0.25.1         # Step 2: translate (after EN approved)
-pnpm cms:preview -- v0.25.1                 # Step 3: dry-run sync
-pnpm cms:sync -- v0.25.1                    # Step 3: push drafts (after staging approved)
-pnpm cms:publish -- v0.25.1                 # publish + refresh published-versions.json
+pnpm cms:prepare:en -- --force v0.25.0                 # Step 1: simplify EN
+pnpm cms:prepare:locales -- v0.25.1                    # Step 2: translate (after EN approved)
+pnpm cms:preview -- --project comfyui v0.25.1          # Step 3: dry-run sync (comfyui only)
+pnpm cms:sync -- --project comfyui v0.25.1             # Step 3: push drafts (after staging approved)
+pnpm cms:publish -- --project comfyui v0.25.1          # publish + refresh published-versions.json
+# Cloud: pnpm cms:preview|sync|publish -- --project cloud …  only after Hard gate confirmation
+pnpm cms:verify-live -- --project cloud v0.25.1        # exact public API readback, all locales
 ```
 
-Default: **comfyui + cloud** on prepare. **Sync/publish default for agents: comfyui only** — add `--project cloud` only when the user confirms.
+Default: **comfyui + cloud** on prepare. **Sync/publish/preview default for agents: comfyui only** — add `--project cloud` only when the user **explicitly confirms Cloud** after the agent asks (hard gate; every CMS push/publish request; includes preview).
 
 Local default (no args): **all unpublished EN versions** (from `published-versions.json`). Full backfill: `CMS_SYNC_ALL=1`.
 
@@ -101,14 +104,15 @@ Configured in `cms-config.json` → `simplify`:
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `max_bullets_total` | **10** | Bullets for the **entire version** (not per section) |
+| `max_bullets_total` | **10** | Bullets for the **entire version** (not per section). A target for optional items: lifecycle bullets are mandatory and may take the version over it |
 | `max_sections` | **3** | `**New Open-Source Model Support**` → `**Partner Node Updates**` → optional `**New Node Updates**` (bold labels, not `##`) |
 
 - Section order is **fixed** when present: open-source models first, partner nodes second, node updates last
-- **New Node Updates is optional by default.** Omit from the CMS popup even if docs has New Nodes; include only when a human explicitly asks
+- **New Node Updates is optional by default** for ordinary new nodes. Omit those from the CMS popup even if docs has New Nodes, unless a human asks
+- **Never drop** node deprecation, removal, replacement, or EOL. Partner/API lifecycle goes under **Partner Node Updates**. Core/built-in lifecycle goes under **New Node Updates** (emit that section for those items even if nobody asked for new-node listings). Name the replacement when one exists. Lifecycle bullets outrank `max_bullets_total`: if they do not fit, keep them and drop ordinary new-node additions and minor partner tweaks first
 - Each bullet: **[**Name**](pr_url): 12–25 word description** — preserve model/node traits from source
 - **Keep PR links** when the source has them
-- **Drop** performance tweaks, minor fixes, Load3D/UI housekeeping, and New Nodes unless requested
+- **Drop** performance tweaks, minor fixes, Load3D/UI housekeeping, and ordinary New Nodes unless requested. Do not drop lifecycle items; they outrank the bullet limit
 - English only (Step 1): `pnpm cms:prepare:en -- --force v0.25.0`
 - Translate only (Step 2): `pnpm cms:prepare:locales -- --force v0.25.0` — reads existing `staging/en/`, never re-simplifies
 
@@ -129,9 +133,10 @@ See [`.env.local.example`](../../../.env.local.example) (`TRANSLATE_*` for prepa
 After reviewing drafts in Strapi (or trusting staging content):
 
 ```bash
-pnpm cms:publish --preview -- v0.25.1   # dry-run
-pnpm cms:publish -- v0.25.1             # publish + auto-refresh published-versions.json
-pnpm cms:publish -- v0.25.1 --no-registry   # publish only, skip JSON
+pnpm cms:publish --preview -- --project comfyui v0.25.1   # dry-run
+pnpm cms:publish -- --project comfyui v0.25.1             # publish + auto-refresh published-versions.json
+pnpm cms:publish -- --project comfyui v0.25.1 --no-registry   # publish only, skip JSON
+# Cloud publish: only after Hard gate confirmation, with --project cloud
 ```
 
 - Publishes every locale that has a **draft** (en first, then zh/ja/ko/fr/ru/es)
@@ -139,6 +144,43 @@ pnpm cms:publish -- v0.25.1 --no-registry   # publish only, skip JSON
 - Default (no version): all **unpublished EN versions** that have EN drafts in Strapi
 - Bulk: add `--yes` or `CMS_PUBLISH_CONFIRM=1`; all drafts: `CMS_PUBLISH_ALL=1`
 - Uses Strapi Content API `PUT ?status=published`
+
+## Cloud launch evidence and rollback
+
+Cloud is a production launch, not a test send. Before publishing, record all of the
+following in the launch issue or PR:
+
+1. The exact target version and confirmation that Cloud is running that version.
+2. A rendered preview from the native What's New component using the exact staged
+   content. A Markdown diff or `cms:preview` output is not a rendered preview.
+3. A named rollback owner and the before-state for all seven locales. For a new
+   version, the before-state records that the version is absent. For an overwrite,
+   save the current public API payload so the owner can restore the prior content.
+
+The Cloud write path requires the preview and ownership evidence on the command:
+
+```bash
+pnpm cms:publish -- --project cloud v0.25.1 \
+  --rendered-preview artifacts/cloud-v0.25.1-whats-new.png \
+  --rollback-owner "Release owner"
+```
+
+After the API cache refreshes, verify the exact staged content, target version,
+publish metadata, and every configured locale in one read-only command:
+
+```bash
+pnpm cms:verify-live -- --project cloud v0.25.1
+```
+
+The verifier exits nonzero for a missing locale, duplicate record, unpublished
+record, or any content mismatch. Do not call the launch verified until it passes.
+If it fails, the named owner pauses the launch and uses the recorded before-state
+to restore an overwritten record or remove the new record through the reviewed CMS
+admin path. Do not use `cms:verify-live` to verify the rollback because it compares
+the public record with the new staging content. Instead, fetch every locale from the
+public releases API and compare restored records with the saved before-state payload.
+If the rollback removes a newly created version, confirm that no exact-version record
+remains in any configured locale.
 
 ## Published registry
 

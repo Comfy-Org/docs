@@ -1,0 +1,816 @@
+---
+title: "Comfy Router で Nano Banana 2 を使う"
+description: "Comfy Router 経由で HTTP を使って Nano Banana 2 (Gemini 3.1 Flash Image) で画像を生成するための Python、TypeScript、cURL スニペット、およびリクエストのフィールドと結果の形状"
+sidebarTitle: "Nano Banana 2"
+translationSourceHash: 0ae09cf0
+translationFrom: development/comfy-router/models/google/nano-banana-2/code.mdx
+translationBlockHashes:
+  "_intro": e6f85ac2
+  "Quick start": 7fb17070
+  "Serving providers": a9deb946
+  "Schema": 8d10a051
+  "Examples": d294783d
+---
+
+
+
+
+
+
+
+{/* 生成されたファイルです。このディレクトリの code.yaml を編集し、`pnpm code-pages:gen` を実行してください。 */}
+
+import RouterCodeFooter from "/snippets/ja/comfy-router/model-code-footer.mdx";
+
+Nano Banana 2 の API リファレンスです。Nano Banana 2（Gemini 3.1 Flash Image）はテキストから画像を生成し、入力画像が指定された場合はその画像を編集します。
+
+**入力：** テキスト, 画像, ビデオ · **出力：** 画像 + テキスト
+
+## クイックスタート
+
+[お使いの Comfy ワークスペース](https://platform.comfy.org/profile/api-keys?onboarding=router)でキーを作成し、`COMFY_API_KEY` としてエクスポートします。Python と TypeScript のスニペットは Comfy SDK（`pip install comfy-sdk` および `npm install @comfyorg/sdk`）を使用しています。cURL のスニペットは、生の HTTP で同じ呼び出しを行います。
+
+**モデル ID:** `vertexai/gemini-3.1-flash-image`
+
+**エンドポイント:** `POST https://api.comfy.org/v2/models/vertexai/gemini-3.1-flash-image`
+
+<Tabs defaultTabIndex={1}>
+  <Tab title="結果を待つ">
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# 環境変数から COMFY_API_KEY を読み取ります。
+# SDK は冪等キーを自動的に作成し、自動リトライのために再利用します。
+async def main():
+    async with AsyncComfy() as client:
+        result = await client.models.run(
+            "vertexai/gemini-3.1-flash-image",
+            {
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "text": "a single red maple leaf on a plain white background, studio lighting",
+                            },
+                        ],
+                    },
+                ],
+                "generationConfig": {
+                    "responseModalities": ["IMAGE"],
+                    "imageConfig": {
+                        "aspectRatio": "1:1",
+                    },
+                },
+            },
+        )
+
+    print("image (base64):", result["candidates"][0]["content"]["parts"][0]["inlineData"]["data"])
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 環境変数から COMFY_API_KEY を読み取ります。
+// SDK は冪等キーを自動的に作成し、自動リトライのために再利用します。
+type Result = { candidates: { content: { parts: { inlineData: { data: string } }[] } }[] };
+const result = await comfy.models.run<Result>("vertexai/gemini-3.1-flash-image", {
+  contents: [
+    {
+      role: "user",
+      parts: [
+        {
+          text: "a single red maple leaf on a plain white background, studio lighting",
+        },
+      ],
+    },
+  ],
+  generationConfig: {
+    responseModalities: ["IMAGE"],
+    imageConfig: {
+      aspectRatio: "1:1",
+    },
+  },
+});
+if (result.kind !== "json") throw new Error("expected a JSON result");
+
+console.log("image (base64):", result.data.candidates[0].content.parts[0].inlineData.data);
+```
+
+```bash cURL
+curl https://api.comfy.org/v2/models/vertexai/gemini-3.1-flash-image \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"contents\": [{\"role\":\"user\",\"parts\":[{\"text\":\"a single red maple leaf on a plain white background, studio lighting\"}]}], \"generationConfig\": {\"responseModalities\":[\"IMAGE\"],\"imageConfig\":{\"aspectRatio\":\"1:1\"}}}"
+```
+</CodeGroup>
+  </Tab>
+  <Tab title="キューに送信して後で収集する">
+同じボディを `POST https://api.comfy.org/v2/models/vertexai/gemini-3.1-flash-image/requests` に送信します。Router は実行が受け付けられるとすぐに `201` と `request_id` を返し、結果は準備が整い次第、このプロセスまたは別のプロセスから収集されます。[キュー配信](/ja/development/comfy-router/queue)では、ステータス、キャンセル、収集の流れを説明しています。
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# 環境変数から COMFY_API_KEY を読み取ります。
+# 各 submit() 呼び出しは独自の Idempotency-Key を発行し、自動リトライで再利用します。
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "vertexai/gemini-3.1-flash-image",
+            {
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "text": "a single red maple leaf on a plain white background, studio lighting",
+                            },
+                        ],
+                    },
+                ],
+                "generationConfig": {
+                    "responseModalities": ["IMAGE"],
+                    "imageConfig": {
+                        "aspectRatio": "1:1",
+                    },
+                },
+            },
+        )
+        print("request_id:", handle.request_id)  # モデル ID と合わせて、別のプロセスが必要とするすべて
+
+        # リクエストが完了するまでポーリングし、サーバーが指定する Retry-After だけ待機します。
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # プロバイダー自身のペイロードで、models.run() が返すのと同じ値です。
+        # 失敗またはキャンセルされたリクエストは、ここで型付きの Router エラーを発生させます。
+        result = await handle.get()
+
+    print("image (base64):", result["candidates"][0]["content"]["parts"][0]["inlineData"]["data"])
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 環境変数から COMFY_API_KEY を読み取ります。
+// 各 submit() 呼び出しは独自の Idempotency-Key を発行し、自動リトライで再利用します。
+type Result = { candidates: { content: { parts: { inlineData: { data: string } }[] } }[] };
+const handle = await comfy.models.submit<Result>("vertexai/gemini-3.1-flash-image", {
+  contents: [
+    {
+      role: "user",
+      parts: [
+        {
+          text: "a single red maple leaf on a plain white background, studio lighting",
+        },
+      ],
+    },
+  ],
+  generationConfig: {
+    responseModalities: ["IMAGE"],
+    imageConfig: {
+      aspectRatio: "1:1",
+    },
+  },
+});
+console.log("requestId:", handle.requestId); // モデル ID と合わせて、別のプロセスが必要とするすべて
+
+// リクエストが完了するまでポーリングし、サーバーが指定する Retry-After だけ待機します。
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// models.run() が返すのと同じ結果です。失敗またはキャンセルされたリクエストは、ここで reject されます。
+const result = await handle.get();
+if (result.kind !== "json") throw new Error("expected a JSON result");
+
+console.log("image (base64):", result.data.candidates[0].content.parts[0].inlineData.data);
+```
+
+```bash cURL
+# 1. 送信。Router は request_id、status_url、response_url、cancel_url とともに 201 を返します。
+curl https://api.comfy.org/v2/models/vertexai/gemini-3.1-flash-image/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"contents\": [{\"role\":\"user\",\"parts\":[{\"text\":\"a single red maple leaf on a plain white background, studio lighting\"}]}], \"generationConfig\": {\"responseModalities\":[\"IMAGE\"],\"imageConfig\":{\"aspectRatio\":\"1:1\"}}}"
+
+# 2. ステータスが COMPLETED になるまでポーリングし、各レスポンスが指定する Retry-After 秒だけ待機します。
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/vertexai/gemini-3.1-flash-image/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 収集。モデルのネイティブ出力とともに 200、まだ実行中の場合はステータスボディとともに 202 を返します。
+curl https://api.comfy.org/v2/models/vertexai/gemini-3.1-flash-image/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+  </Tab>
+</Tabs>
+
+## サービングプロバイダー
+
+このモデルは、リクエストで別のプロバイダーが指定されない限り、Comfy Router が直接提供します。以下のプロバイダーも、同じエンドポイントかつ同じモデル ID でこのモデルを提供しており、`model_provider` クエリパラメータで選択します。
+
+- **Comfy**（デフォルト）: `POST https://api.comfy.org/v2/models/vertexai/gemini-3.1-flash-image`
+- **fal**、`fal/fal-nano-banana-2` として: `POST https://api.comfy.org/v2/models/vertexai/gemini-3.1-flash-image?model_provider=fal`
+- **MiniMax**、`minimax/minimax-nano-banana-2` として: `POST https://api.comfy.org/v2/models/vertexai/gemini-3.1-flash-image?model_provider=minimax`
+- **Pika**、`pika/pika-nano-banana-2` として: `POST https://api.comfy.org/v2/models/vertexai/gemini-3.1-flash-image?model_provider=pika`
+- **Runware**、`runware/runware-nano-banana-2` として: `POST https://api.comfy.org/v2/models/vertexai/gemini-3.1-flash-image?model_provider=runware`
+- **WaveSpeed**、`wavespeed/wavespeed-nano-banana-2` として: `POST https://api.comfy.org/v2/models/vertexai/gemini-3.1-flash-image?model_provider=wavespeed`
+
+`strict_mode` のデフォルトは false であるため、Router はこのページで説明されているネイティブのリクエストボディをプロバイダー独自のスキーマに変換し、レスポンスを元に戻す変換を行います。API リファレンスの [`model_provider`、`strict_mode`、`fallback_provider`](/ja/development/comfy-router/reference#post-v2modelsprovidermodel) を参照し、この方法でルーティングされるすべてのモデルについては[サービングプロバイダー](/ja/development/comfy-router/providers)を参照してください。
+
+## スキーマ
+
+### 入力
+
+<ParamField body="contents" type="object[]" required>
+  モデルとの現在の会話のコンテンツです。単一ターンのクエリでは1つのインスタンスになります。マルチターンのクエリでは、会話履歴と最新のリクエストを含む繰り返しフィールドになります。
+</ParamField>
+
+<ParamField body="contents[].parts" type="object[]" required>
+   
+</ParamField>
+
+<ParamField body="contents[].parts[].fileData" type="object">
+  URI ベースのデータです。
+</ParamField>
+
+<ParamField body="contents[].parts[].fileData.fileUri" type="string">
+  URI
+</ParamField>
+
+<ParamField body="contents[].parts[].fileData.mimeType" type="string">
+  data フィールドまたは fileUri フィールドで指定されたファイルのメディアタイプです。指定可能な値は以下のとおりです。gemini-2.0-flash-lite および gemini-2.0-flash では、オーディオファイルの最大長は 8.4 時間、ビデオファイル（音声なし）の最大長は 1 時間です。詳細は Gemini のオーディオとビデオの要件を参照してください。テキストファイルは UTF-8 でエンコードされている必要があります。テキストファイルのコンテンツはトークン上限にカウントされます。画像の解像度に制限はありません。
+
+  指定可能な値: `application/pdf`、`audio/mpeg`、`audio/mp3`、`audio/wav`、`image/png`、`image/jpeg`、`image/webp`、`text/plain`、`video/mov`、`video/mpeg`、`video/mp4`、`video/mpg`、`video/avi`、`video/wmv`、`video/mpegps`、`video/flv`、`image/heic`、`image/heif`、`audio/flac`、`video/webm`
+</ParamField>
+
+<ParamField body="contents[].parts[].inlineData" type="object">
+  生のバイト列によるインラインデータです。gemini-2.0-flash-lite および gemini-2.0-flash では、inlineData を使用して最大 3000 枚の画像を指定できます。
+</ParamField>
+
+<ParamField body="contents[].parts[].inlineData.data" type="string (byte)">
+  プロンプトにインラインで含める画像、PDF、またはビデオの base64 エンコードです。メディアをインラインで含める場合は、そのデータのメディアタイプ（mimeType）も指定する必要があります。サイズ上限: 20MB
+
+  形式: `byte`
+</ParamField>
+
+<ParamField body="contents[].parts[].inlineData.mimeType" type="string">
+  data フィールドまたは fileUri フィールドで指定されたファイルのメディアタイプです。指定可能な値は以下のとおりです。gemini-2.0-flash-lite および gemini-2.0-flash では、オーディオファイルの最大長は 8.4 時間、ビデオファイル（音声なし）の最大長は 1 時間です。詳細は Gemini のオーディオとビデオの要件を参照してください。テキストファイルは UTF-8 でエンコードされている必要があります。テキストファイルのコンテンツはトークン上限にカウントされます。画像の解像度に制限はありません。
+
+  指定可能な値: `application/pdf`、`audio/mpeg`、`audio/mp3`、`audio/wav`、`image/png`、`image/jpeg`、`image/webp`、`text/plain`、`video/mov`、`video/mpeg`、`video/mp4`、`video/mpg`、`video/avi`、`video/wmv`、`video/mpegps`、`video/flv`、`image/heic`、`image/heif`、`audio/flac`、`video/webm`
+</ParamField>
+
+<ParamField body="contents[].parts[].mediaProcessing" type="string">
+  モデルがこのパートのビデオをどのように読み取るかを指定します。固定レートのフレームサンプリングではなく、モデルが検査するセグメントを判断できるようにするには "AGENTIC" を設定します。省略するとデフォルトの固定レートサンプリングになります。gemini-3.7-flash 以降の Flash モデルでサポートされています。
+</ParamField>
+
+<ParamField body="contents[].parts[].speechMetadata" type="object">
+  テキスト読み上げモデル向けのターンごとの設定です。speaker は、マルチスピーカーのリクエストでこのパートを読み上げる設定済みのスピーカーを指定します。style は "cheerful" など、読み上げの表現を記述します。どちらも入力トークンとしてカウントされます。
+</ParamField>
+
+<ParamField body="contents[].parts[].speechMetadata.speaker" type="string">
+   
+</ParamField>
+
+<ParamField body="contents[].parts[].speechMetadata.style" type="string">
+   
+</ParamField>
+
+<ParamField body="contents[].parts[].text" type="string">
+  テキストプロンプトまたはコードスニペットです。
+</ParamField>
+
+<ParamField body="contents[].parts[].thought" type="boolean">
+  このパートがモデルによる思考/推論のステップであることを示します。
+</ParamField>
+
+<ParamField body="contents[].role" type="string">
+  指定可能な値: `user`、`model`
+</ParamField>
+
+<ParamField body="generationConfig" type="object">
+  生成のためのサンプリング、長さ、出力の設定です。すべてのフィールドは任意です。以下で `default` を宣言しているフィールドは省略時にその値が適用され、それ以外のフィールドはモデル固有の動作に従います。
+</ParamField>
+
+<ParamField body="generationConfig.imageConfig" type="object">
+  画像生成の設定です
+</ParamField>
+
+<ParamField body="generationConfig.imageConfig.aspectRatio" type="string">
+  生成画像のアスペクト比です
+</ParamField>
+
+<ParamField body="generationConfig.imageConfig.imageOutputOptions" type="object">
+  任意。生成画像の出力形式です。
+</ParamField>
+
+<ParamField body="generationConfig.imageConfig.imageOutputOptions.compressionQuality" type="integer">
+  任意。出力画像の圧縮品質です。
+</ParamField>
+
+<ParamField body="generationConfig.imageConfig.imageOutputOptions.mimeType" type="string">
+  任意。出力を保存する画像形式です。対象は Vertex AI の経路、すなわち Comfy 自身の認証情報で処理されるリクエストと、GCP サービスアカウントで認証された BYOK リクエストです。そこでは `image/png` と `image/jpeg` が受け付けられ、大文字と小文字を区別せずに照合され、リクエストの転送前に小文字に正規化されます。それ以外の値は、このフィールドを名指しした 400 エラーで拒否されます。省略時のデフォルトは `image/png` です。Google AI Studio の APIキーで認証された BYOK リクエストは例外です。その上流には該当するプロパティ自体が存在せず、指定されていると呼び出し全体が拒否されるため、このフィールドは尊重も拒否もされずにリクエストから削除され、出力形式は AI Studio が選択したものになります。どの経路でも、送信した値を前提とせず、返されたレスポンスのパート（`inlineData.mimeType`、`uploadImagesToStorage` が設定されている場合は `fileData.mimeType`）からメディアタイプを読み取ってください。
+</ParamField>
+
+<ParamField body="generationConfig.imageConfig.imageSize" type="string">
+  省略可能。生成される画像のサイズを指定します。サポートされる値は 1K、2K、4K です。指定しない場合、モデルはデフォルト値の 1K を使用します。
+</ParamField>
+
+<ParamField body="generationConfig.maxOutputTokens" type="integer">
+  レスポンスで生成できるトークンの最大数。トークンは約4文字に相当します。100トークンはおよそ60～80語に相当します。
+
+  範囲: `16` ～ `65536`
+</ParamField>
+
+<ParamField body="generationConfig.responseFormat" type="object[]">
+  テキスト読み上げモデルの出力オーディオ形式。audio.mimeType を AUDIO_WAV、AUDIO_L16、AUDIO_MULAW、または AUDIO_ALAW に設定します。省略した場合、オーディオは AUDIO_WAV になります。
+</ParamField>
+
+<ParamField body="generationConfig.responseFormat[].audio" type="object">
+   
+</ParamField>
+
+<ParamField body="generationConfig.responseFormat[].audio.mimeType" type="string">
+  AUDIO_WAV、AUDIO_L16、AUDIO_MULAW、または AUDIO_ALAW のいずれか。
+</ParamField>
+
+<ParamField body="generationConfig.responseModalities" type="`TEXT`, `IMAGE`, `AUDIO`[]">
+   
+</ParamField>
+
+<ParamField body="generationConfig.seed" type="integer">
+  シードを特定の値に固定すると、モデルは繰り返しのリクエストに対して同じレスポンスを提供するよう最大限努力します。決定論的な出力は保証されません。また、temperature などのモデルやパラメータ設定を変更すると、同じシード値を使用していてもレスポンスにばらつきが生じることがあります。デフォルトでは、ランダムなシード値が使用されます。以下のモデルで使用できます: gemini-2.5-flash、gemini-2.5-pro、gemini-2.5-flash-preview-04-1、gemini-2.5-pro-preview-05-0、gemini-2.0-flash-lite-00、gemini-2.0-flash-001
+</ParamField>
+
+<ParamField body="generationConfig.speechConfig" type="object">
+  テキスト読み上げモデル（gemini-3.8-flash-tts および gemini-3.8-flash-lite-tts）の音声設定。1人の話者には voiceConfig を、2人の話者には multiSpeakerVoiceConfig を設定します。
+</ParamField>
+
+<ParamField body="generationConfig.speechConfig.multiSpeakerVoiceConfig" type="object">
+  2人の話者による会話の音声。各話者名は、その話者が読み上げるパートの speechMetadata.speaker と一致している必要があります。
+</ParamField>
+
+<ParamField body="generationConfig.speechConfig.multiSpeakerVoiceConfig.speakerVoiceConfigs" type="object[]">
+   
+</ParamField>
+
+<ParamField body="generationConfig.speechConfig.multiSpeakerVoiceConfig.speakerVoiceConfigs[].speaker" type="string">
+  話者名。speechMetadata.speaker で使用される名前です。
+</ParamField>
+
+<ParamField body="generationConfig.speechConfig.multiSpeakerVoiceConfig.speakerVoiceConfigs[].voiceConfig" type="object">
+  テキスト読み上げ話者の音声。Kore や Puck などの事前構築済みの音声名、または Extended Voice Library の ID です。
+</ParamField>
+
+<ParamField body="generationConfig.speechConfig.voiceConfig" type="object">
+  テキスト読み上げ話者の音声。Kore や Puck などの事前構築済みの音声名、または Extended Voice Library の ID です。
+</ParamField>
+
+<ParamField body="generationConfig.speechConfig.voiceConfig.voice" type="string">
+   
+</ParamField>
+
+<ParamField body="generationConfig.stopSequences" type="string[]">
+   
+</ParamField>
+
+<ParamField body="generationConfig.temperature" type="number" default="1">
+  temperature は、レスポンス生成中のサンプリングに使用されます。これは topP と topK が適用されるときに行われます。temperature はトークン選択のランダム性の度合いを制御します。低い temperature は、自由度が低い、または創造性の低いレスポンスが求められるプロンプトに適しています。一方、高い temperature は、より多様または創造的な結果につながる可能性があります。temperature が 0 の場合、最も確率の高いトークンが常に選択されることを意味します。この場合、特定のプロンプトに対するレスポンスはほぼ決定論的になりますが、少量のばらつきが生じる可能性はあります。モデルが一般的すぎる、短すぎるレスポンスを返す場合、またはフォールバックレスポンスを返す場合は、temperature を上げてみてください
+
+  範囲: `0` ～ `2`
+
+  形式: `float`
+</ParamField>
+
+<ParamField body="generationConfig.thinkingConfig" type="object">
+  省略可能。thinking 機能の設定。thinking は、モデルが複雑なタスクをより小さなステップに分解して、より高品質なレスポンスを生成するプロセスです。
+</ParamField>
+
+<ParamField body="generationConfig.thinkingConfig.includeThoughts" type="boolean">
+  省略可能。true の場合、モデルは自身の思考をレスポンスに含めます。
+</ParamField>
+
+<ParamField body="generationConfig.thinkingConfig.thinkingBudget" type="integer">
+  省略可能。モデルの思考プロセス用のトークン予算。モデルはこの予算内に収まるよう最大限努力します。
+</ParamField>
+
+<ParamField body="generationConfig.thinkingConfig.thinkingLevel" type="string">
+  省略可能。モデルの思考レベル。
+
+  指定可能な値: `THINKING_LEVEL_UNSPECIFIED`、`LOW`、`MEDIUM`、`HIGH`、`MINIMAL`、`XHIGH`
+</ParamField>
+
+<ParamField body="generationConfig.topK" type="integer" default="40">
+  Top-K は、モデルが出力用のトークンを選択する方法を変更します。Top-K が 1 の場合、次に選択されるトークンは、モデルの語彙内のすべてのトークンの中で最も確率が高いものになります。Top-K が 3 の場合、次に選択されるトークンは、temperature を使用して、最も確率の高い 3 つのトークンの中から選択されます。
+
+  範囲: `1` ～ `…`
+</ParamField>
+
+<ParamField body="generationConfig.topP" type="number" default="0.95">
+  指定した場合、nucleus サンプリングが使用されます。
+Top-P は、モデルが出力用のトークンを選択する方法を変更します。トークンは、確率の合計が top-P の値に等しくなるまで、最も確率の高いもの（top-K を参照）から最も低いものへと選択されます。たとえば、トークン A、B、C の確率がそれぞれ 0.3、0.2、0.1 で、top-P の値が 0.5 の場合、モデルは temperature を使用して A または B のいずれかを次のトークンとして選択し、C を候補から除外します。
+ランダム性の低いレスポンスには低い値を、ランダム性の高いレスポンスには高い値を指定します。
+
+  範囲: `0` ～ `1`
+
+  形式: `float`
+</ParamField>
+
+<ParamField body="safetySettings" type="object[]">
+  安全でないコンテンツをブロックするためのリクエストごとの設定。GenerateContentResponse.candidates に適用されます。
+</ParamField>
+
+<ParamField body="safetySettings[].category" type="string" required>
+  指定可能な値: `HARM_CATEGORY_SEXUALLY_EXPLICIT`、`HARM_CATEGORY_HATE_SPEECH`、`HARM_CATEGORY_HARASSMENT`、`HARM_CATEGORY_DANGEROUS_CONTENT`
+</ParamField>
+
+<ParamField body="safetySettings[].threshold" type="string" required>
+  指定可能な値: `OFF`、`BLOCK_NONE`、`BLOCK_LOW_AND_ABOVE`、`BLOCK_MEDIUM_AND_ABOVE`、`BLOCK_ONLY_HIGH`
+</ParamField>
+
+<ParamField body="systemInstruction" type="object">
+  モデルの性能を高める方向に導くための指示。たとえば「できるだけ簡潔に回答してください」「回答に専門用語を使わないでください」などがあります。テキスト文字列はトークン上限にカウントされます。systemInstruction の role フィールドは無視され、モデルの性能には影響しません。注意: parts にはテキストのみを使用し、各 part の content は別々の段落にしてください。
+</ParamField>
+
+<ParamField body="systemInstruction.parts" type="object[]" required>
+  1 つのメッセージを構成する順序付きの part のリスト。part ごとに異なる IANA MIME タイプを持つ場合があります。最大トークン数や画像数などの入力の制限については、Google のモデルページにあるモデル仕様を参照してください。
+</ParamField>
+
+<ParamField body="systemInstruction.parts[].text" type="string">
+  テキストプロンプトまたはコードスニペット。
+</ParamField>
+
+<ParamField body="systemInstruction.role" type="string">
+  メッセージを作成するエンティティの識別情報。以下の値がサポートされています。user: メッセージが実在の人物によって送信されたことを示します。通常はユーザーが生成したメッセージです。model: メッセージがモデルによって生成されたことを示します。model 値は、マルチターンの会話中にモデルからのメッセージを会話に挿入するために使用されます。マルチターンでない会話では、このフィールドは空欄または未設定のままにできます。
+
+  指定可能な値: `user`、`model`
+</ParamField>
+
+<ParamField body="tools" type="object[]">
+  システムがモデルの知識と範囲の外にあるアクションまたは一連のアクションを実行するために、外部システムとやり取りできるようにするコード。Function calling を参照してください。
+</ParamField>
+
+<ParamField body="tools[].functionDeclarations" type="object[]">
+   
+</ParamField>
+
+<ParamField body="tools[].functionDeclarations[].description" type="string">
+   
+</ParamField>
+
+<ParamField body="tools[].functionDeclarations[].name" type="string" required>
+   
+</ParamField>
+
+<ParamField body="tools[].functionDeclarations[].parameters" type="object">
+  関数パラメータの JSON スキーマ
+</ParamField>
+
+<ParamField body="uploadImagesToStorage" type="boolean">
+  true の場合、生成済みの画像はクラウドストレージにアップロードされ、インラインの base64 データではなく署名付き URL として返されます。URL は 24 時間後に期限切れになります。
+</ParamField>
+
+<ParamField body="videoMetadata" type="object">
+  ビデオ入力の場合、ビデオの開始と終了のオフセットを Duration 形式で指定します。たとえば 1:00 から始まる 10 秒のクリップを指定するには、"startOffset": \{ "seconds": 60 } と "endOffset": \{ "seconds": 70 } を設定します。メタデータは、ビデオデータが inlineData または fileData で提示されている場合にのみ指定してください。
+</ParamField>
+
+<ParamField body="videoMetadata.endOffset" type="object">
+  ビデオのタイムライン位置に対する再生時間のオフセットを表します。
+</ParamField>
+
+<ParamField body="videoMetadata.endOffset.nanos" type="integer">
+  ナノ秒単位の秒の小数部分（符号付き）。小数を含む負の秒値の場合でも、nanos 値は非負である必要があります。
+
+  範囲: `0` から `999999999`
+</ParamField>
+
+<ParamField body="videoMetadata.endOffset.seconds" type="integer">
+  期間の秒数（符号付き）。-315,576,000,000 から +315,576,000,000 まで（両端を含む）である必要があります。
+
+  範囲: `-315576000000` から `315576000000`
+</ParamField>
+
+<ParamField body="videoMetadata.startOffset" type="object">
+  ビデオのタイムライン位置に対する再生時間のオフセットを表します。
+</ParamField>
+
+<ParamField body="videoMetadata.startOffset.nanos" type="integer">
+  ナノ秒単位の秒の小数部分（符号付き）。小数を含む負の秒値の場合でも、nanos 値は非負である必要があります。
+
+  範囲: `0` から `999999999`
+</ParamField>
+
+<ParamField body="videoMetadata.startOffset.seconds" type="integer">
+  期間の秒数（符号付き）。-315,576,000,000 から +315,576,000,000 まで（両端を含む）である必要があります。
+
+  範囲: `-315576000000` から `315576000000`
+</ParamField>
+
+Router が `GET /v2/models/vertexai/gemini-3.1-flash-image/openapi.json` で提供するスキーマから生成されています。これは、リクエストがプロバイダーに到達する前に Router が呼び出しを検証する際に使用するのと同じドキュメントです。
+
+### 出力
+
+<ResponseField name="candidates" type="object[]">
+   
+</ResponseField>
+
+<ResponseField name="candidates[].citationMetadata" type="object">
+   
+</ResponseField>
+
+<ResponseField name="candidates[].citationMetadata.citations" type="object[]">
+   
+</ResponseField>
+
+<ResponseField name="candidates[].citationMetadata.citations[].authors" type="string[]">
+   
+</ResponseField>
+
+<ResponseField name="candidates[].citationMetadata.citations[].endIndex" type="integer">
+   
+</ResponseField>
+
+<ResponseField name="candidates[].citationMetadata.citations[].license" type="string">
+   
+</ResponseField>
+
+<ResponseField name="candidates[].citationMetadata.citations[].publicationDate" type="string (date)">
+  形式: `date`
+</ResponseField>
+
+<ResponseField name="candidates[].citationMetadata.citations[].startIndex" type="integer">
+   
+</ResponseField>
+
+<ResponseField name="candidates[].citationMetadata.citations[].title" type="string">
+   
+</ResponseField>
+
+<ResponseField name="candidates[].citationMetadata.citations[].uri" type="string">
+   
+</ResponseField>
+
+<ResponseField name="candidates[].content" type="object">
+  モデルとの現在の会話のコンテンツ。単一ターンのクエリでは単一のインスタンスです。マルチターンのクエリでは、会話履歴と最新のリクエストを含む繰り返しフィールドです。
+</ResponseField>
+
+<ResponseField name="candidates[].content.parts" type="object[]" required>
+   
+</ResponseField>
+
+<ResponseField name="candidates[].content.parts[].fileData" type="object">
+  URI ベースのデータ。
+</ResponseField>
+
+<ResponseField name="candidates[].content.parts[].fileData.fileUri" type="string">
+  URI
+</ResponseField>
+
+<ResponseField name="candidates[].content.parts[].fileData.mimeType" type="string">
+  data フィールドまたは fileUri フィールドで指定されたファイルのメディアタイプ。許容される値は次のとおりです。gemini-2.0-flash-lite および gemini-2.0-flash では、オーディオファイルの最大長は 8.4 時間、ビデオファイル（音声なし）の最大長は 1 時間です。詳細については、Gemini のオーディオとビデオの要件を参照してください。テキストファイルは UTF-8 でエンコードする必要があります。テキストファイルの内容はトークン制限にカウントされます。画像の解像度に制限はありません。
+
+  指定可能な値: `application/pdf`, `audio/mpeg`, `audio/mp3`, `audio/wav`, `image/png`, `image/jpeg`, `image/webp`, `text/plain`, `video/mov`, `video/mpeg`, `video/mp4`, `video/mpg`, `video/avi`, `video/wmv`, `video/mpegps`, `video/flv`, `image/heic`, `image/heif`, `audio/flac`, `video/webm`
+</ResponseField>
+
+<ResponseField name="candidates[].content.parts[].inlineData" type="object">
+  生バイトのインラインデータ。gemini-2.0-flash-lite および gemini-2.0-flash では、inlineData を使用して最大 3000 枚の画像を指定できます。
+</ResponseField>
+
+<ResponseField name="candidates[].content.parts[].inlineData.data" type="string (byte)">
+  プロンプトにインラインで含める画像、PDF、またはビデオの base64 エンコード。メディアをインラインで含める場合は、データのメディアタイプ（mimeType）も指定する必要があります。サイズ制限: 20MB
+
+  形式: `byte`
+</ResponseField>
+
+<ResponseField name="candidates[].content.parts[].inlineData.mimeType" type="string">
+  data フィールドまたは fileUri フィールドで指定されたファイルのメディアタイプ。許容される値は次のとおりです。gemini-2.0-flash-lite および gemini-2.0-flash では、オーディオファイルの最大長は 8.4 時間、ビデオファイル（音声なし）の最大長は 1 時間です。詳細については、Gemini のオーディオとビデオの要件を参照してください。テキストファイルは UTF-8 でエンコードする必要があります。テキストファイルの内容はトークン制限にカウントされます。画像の解像度に制限はありません。
+
+  指定可能な値: `application/pdf`, `audio/mpeg`, `audio/mp3`, `audio/wav`, `image/png`, `image/jpeg`, `image/webp`, `text/plain`, `video/mov`, `video/mpeg`, `video/mp4`, `video/mpg`, `video/avi`, `video/wmv`, `video/mpegps`, `video/flv`, `image/heic`, `image/heif`, `audio/flac`, `video/webm`
+</ResponseField>
+
+<ResponseField name="candidates[].content.parts[].mediaProcessing" type="string">
+  モデルがこのパートのビデオをどのように読み取るか。"AGENTIC" を設定すると、固定レートのフレームサンプリングではなく、モデルが検査するセグメントを決定できます。デフォルトの固定レートサンプリングを使用する場合は省略します。gemini-3.7-flash 以降の Flash モデルでサポートされています。
+</ResponseField>
+
+<ResponseField name="candidates[].content.parts[].speechMetadata" type="object">
+  テキスト読み上げモデルのターンごとの設定。speaker は、マルチスピーカーリクエストでこのパートを読み上げる設定済みのスピーカーを指定します。style は話し方（たとえば "cheerful"）を記述します。どちらも入力トークンとしてカウントされます。
+</ResponseField>
+
+<ResponseField name="candidates[].content.parts[].speechMetadata.speaker" type="string">
+   
+</ResponseField>
+
+<ResponseField name="candidates[].content.parts[].speechMetadata.style" type="string">
+   
+</ResponseField>
+
+<ResponseField name="candidates[].content.parts[].text" type="string">
+  テキストプロンプトまたはコードスニペット。
+</ResponseField>
+
+<ResponseField name="candidates[].content.parts[].thought" type="boolean">
+  このパートがモデルによる思考/推論ステップであることを示します。
+</ResponseField>
+
+<ResponseField name="candidates[].content.role" type="string">
+  指定可能な値: `user`, `model`
+</ResponseField>
+
+<ResponseField name="candidates[].finishReason" type="string">
+   
+</ResponseField>
+
+<ResponseField name="candidates[].safetyRatings" type="object[]">
+   
+</ResponseField>
+
+<ResponseField name="candidates[].safetyRatings[].category" type="string">
+  指定可能な値: `HARM_CATEGORY_SEXUALLY_EXPLICIT`, `HARM_CATEGORY_HATE_SPEECH`, `HARM_CATEGORY_HARASSMENT`, `HARM_CATEGORY_DANGEROUS_CONTENT`
+</ResponseField>
+
+<ResponseField name="candidates[].safetyRatings[].probability" type="string">
+  コンテンツが指定された安全性カテゴリに違反する確率
+
+  指定可能な値: `NEGLIGIBLE`, `LOW`, `MEDIUM`, `HIGH`, `UNKNOWN`
+</ResponseField>
+
+<ResponseField name="createTime" type="string">
+  レスポンスが作成されたタイムスタンプ。
+</ResponseField>
+<ResponseField name="modelVersion" type="string">
+  レスポンスの生成に使用されたモデルのバージョン。
+</ResponseField>
+
+<ResponseField name="promptFeedback" type="object">
+   
+</ResponseField>
+
+<ResponseField name="promptFeedback.blockReason" type="string">
+   
+</ResponseField>
+
+<ResponseField name="promptFeedback.blockReasonMessage" type="string">
+   
+</ResponseField>
+
+<ResponseField name="promptFeedback.safetyRatings" type="object[]">
+   
+</ResponseField>
+
+<ResponseField name="promptFeedback.safetyRatings[].category" type="string">
+  指定可能な値: `HARM_CATEGORY_SEXUALLY_EXPLICIT`、`HARM_CATEGORY_HATE_SPEECH`、`HARM_CATEGORY_HARASSMENT`、`HARM_CATEGORY_DANGEROUS_CONTENT`
+</ResponseField>
+
+<ResponseField name="promptFeedback.safetyRatings[].probability" type="string">
+  コンテンツが指定された安全性カテゴリに違反する確率。
+
+  指定可能な値: `NEGLIGIBLE`、`LOW`、`MEDIUM`、`HIGH`、`UNKNOWN`
+</ResponseField>
+
+<ResponseField name="responseId" type="string">
+  レスポンスの一意な識別子。
+</ResponseField>
+
+<ResponseField name="usageMetadata" type="object">
+   
+</ResponseField>
+
+<ResponseField name="usageMetadata.cachedContentTokenCount" type="integer">
+  出力専用。入力のキャッシュ部分（キャッシュされたコンテンツ）に含まれるトークン数。
+</ResponseField>
+
+<ResponseField name="usageMetadata.candidatesTokenCount" type="integer">
+  レスポンスに含まれるトークン数。
+</ResponseField>
+
+<ResponseField name="usageMetadata.candidatesTokensDetails" type="object[]">
+  モダリティ別の候補トークンの内訳。
+</ResponseField>
+
+<ResponseField name="usageMetadata.candidatesTokensDetails[].modality" type="string">
+  入力または出力コンテンツのモダリティの種類。
+
+  指定可能な値: `MODALITY_UNSPECIFIED`、`TEXT`、`IMAGE`、`VIDEO`、`AUDIO`、`DOCUMENT`
+</ResponseField>
+
+<ResponseField name="usageMetadata.candidatesTokensDetails[].tokenCount" type="integer">
+  指定されたモダリティのトークン数。
+</ResponseField>
+
+<ResponseField name="usageMetadata.promptTokenCount" type="integer">
+  リクエストに含まれるトークン数。cachedContent が設定されている場合でも、これは実効的なプロンプト全体のサイズであり、キャッシュされたコンテンツのトークン数も含まれます。
+</ResponseField>
+
+<ResponseField name="usageMetadata.promptTokensDetails" type="object[]">
+  モダリティ別のプロンプトトークンの内訳。
+</ResponseField>
+
+<ResponseField name="usageMetadata.promptTokensDetails[].modality" type="string">
+  入力または出力コンテンツのモダリティの種類。
+
+  指定可能な値: `MODALITY_UNSPECIFIED`、`TEXT`、`IMAGE`、`VIDEO`、`AUDIO`、`DOCUMENT`
+</ResponseField>
+
+<ResponseField name="usageMetadata.promptTokensDetails[].tokenCount" type="integer">
+  指定されたモダリティのトークン数。
+</ResponseField>
+
+<ResponseField name="usageMetadata.thoughtsTokenCount" type="integer">
+  思考の出力に含まれるトークン数。
+</ResponseField>
+
+<ResponseField name="usageMetadata.toolUsePromptTokenCount" type="integer">
+  ツール使用プロンプトに含まれるトークン数。
+</ResponseField>
+
+<ResponseField name="usageMetadata.toolUsePromptTokensDetails" type="object[]">
+  モダリティ別のツール使用プロンプトトークンの内訳。
+</ResponseField>
+
+<ResponseField name="usageMetadata.toolUsePromptTokensDetails[].modality" type="string">
+  入力または出力コンテンツのモダリティの種類。
+
+  指定可能な値: `MODALITY_UNSPECIFIED`、`TEXT`、`IMAGE`、`VIDEO`、`AUDIO`、`DOCUMENT`
+</ResponseField>
+
+<ResponseField name="usageMetadata.toolUsePromptTokensDetails[].tokenCount" type="integer">
+  指定されたモダリティのトークン数。
+</ResponseField>
+
+<ResponseField name="usageMetadata.totalTokenCount" type="integer">
+  トークンの総数（プロンプト + 候補）。
+</ResponseField>
+
+<ResponseField name="usageMetadata.trafficType" type="string">
+  リクエストに使用されたトラフィックの種類（例: PROVISIONED_THROUGHPUT）。
+</ResponseField>
+
+## 例
+
+### 入力
+
+```json
+{
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "a single red maple leaf on a plain white background, studio lighting"
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "responseModalities": [
+      "IMAGE"
+    ],
+    "imageConfig": {
+      "aspectRatio": "1:1"
+    }
+  }
+}
+```
+
+### 出力
+
+```json
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "PGJhc2U2ND4="
+            }
+          }
+        ]
+      },
+      "finishReason": "STOP"
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 12,
+    "candidatesTokenCount": 1290
+  }
+}
+```
+
+デフォルトでは、生成済み画像の part には `inlineData.data` に base64 バイトデータが、`inlineData.mimeType` にメディアタイプが含まれます。バイトデータをデコードしてファイルに保存してください。`uploadImagesToStorage: true` を指定した場合、アップロードされた画像は代わりに、署名付き URL に `fileData.fileUri`、メディアタイプに `fileData.mimeType` を使用します。これらの画像は、URL が作成されてから 24 時間後に失効するため、失効する前にダウンロードしてください。アップロードに失敗すると、その画像はインラインのまま残ります。そのため、各 part に `inlineData` または `fileData` が含まれているかを確認してください。テキストの part も含まれる場合があり、画像が必ず最初の part であるとは限りません。上記のクイックスタートのサンプルにある `candidates[0].content.parts[0].inlineData.data` というパスは、このページのサンプルレスポンスにある単一のインライン part を読み取るものです。実際のレスポンスに対しては、位置 0 を指定するのではなく、`parts` をスキャンして目的のキーを探してください。
+
+<RouterCodeFooter />

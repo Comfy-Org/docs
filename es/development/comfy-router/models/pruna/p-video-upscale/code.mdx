@@ -1,0 +1,210 @@
+---
+title: "Usar P Video Upscale con Comfy Router"
+description: "Llama a pruna/p-video-upscale desde Comfy Router: endpoint, forma de la solicitud y respuesta que devuelve Router."
+sidebarTitle: "P Video Upscale"
+translationSourceHash: c984ea98
+translationFrom: development/comfy-router/models/pruna/p-video-upscale/code.mdx
+translationBlockHashes:
+  "_intro": b5f99b75
+  "Quick start": 4a1fb1ee
+  "Schema": 55c2385c
+  "Examples": 5758b8ad
+---
+
+{/* ARCHIVO GENERADO. Generado a partir de router-schemas/pruna/p-video-upscale.json por `pnpm code-pages:gen`. */}
+
+import RouterCodeFooter from "/snippets/es/comfy-router/model-code-footer.mdx";
+
+Referencia de API para `pruna/p-video-upscale`, servida por Comfy Router desde Pruna.
+
+**Entrada:** Video · **Salida:** Video + Audio
+
+<Warning>
+Este modelo solo admite entrega en cola. Envía la solicitud a `POST https://api.comfy.org/v2/models/pruna/p-video-upscale/requests` y consulta el resultado de forma repetida, como hacen los fragmentos de código a continuación. La ruta síncrona (`POST /v2/models/pruna/p-video-upscale`) responde `403` / `not_enabled`. [Entrega en cola](/es/development/comfy-router/queue) explica el estado, la cancelación y la recopilación de resultados.
+</Warning>
+
+## Inicio rápido
+
+Crea una clave en [tu espacio de trabajo de Comfy](https://platform.comfy.org/profile/api-keys?onboarding=router) y expórtala como `COMFY_API_KEY`. Los fragmentos de Python y TypeScript usan los SDK de Comfy (`pip install comfy-sdk` y `npm install @comfyorg/sdk`); el fragmento de cURL es la misma llamada sobre HTTP puro.
+
+**ID del modelo:** `pruna/p-video-upscale`
+
+**Endpoint:** `POST https://api.comfy.org/v2/models/pruna/p-video-upscale/requests`
+
+Router responde `201` con un `request_id` en cuanto se admite la ejecución, y el resultado se recoge cuando está listo, desde este proceso o desde otro.
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# Lee COMFY_API_KEY del entorno.
+# Cada llamada a submit() genera su propia Idempotency-Key y la reutiliza para los reintentos automáticos.
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "pruna/p-video-upscale",
+            {
+                "input": {
+                    "target": "1080p",
+                    "video": "https://example.com/source.mp4",
+                },
+            },
+        )
+        print("request_id:", handle.request_id)  # junto con el ID del modelo, es todo lo que necesita otro proceso
+
+        # Consulta en bucle hasta que la solicitud se complete, esperando el Retry-After que indica el servidor.
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # El payload propio del proveedor, el mismo valor que devuelve models.run().
+        # Una solicitud que falló o se canceló genera aquí el error tipado de Router.
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// Lee COMFY_API_KEY del entorno.
+// Cada llamada a submit() genera su propia Idempotency-Key y la reutiliza para los reintentos automáticos.
+const handle = await comfy.models.submit("pruna/p-video-upscale", {
+  input: {
+    target: "1080p",
+    video: "https://example.com/source.mp4",
+  },
+});
+console.log("requestId:", handle.requestId); // junto con el ID del modelo, es todo lo que necesita otro proceso
+
+// Consulta en bucle hasta que la solicitud se complete, esperando el Retry-After que indica el servidor.
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// El mismo resultado que devuelve models.run(). Una solicitud que falló o se canceló se rechaza aquí.
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. Envía. Router responde 201 con request_id, status_url, response_url y cancel_url.
+curl https://api.comfy.org/v2/models/pruna/p-video-upscale/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"input\": {\"target\":\"1080p\",\"video\":\"https://example.com/source.mp4\"}}"
+
+# 2. Consulta en bucle hasta que el estado sea COMPLETED, esperando los segundos de Retry-After que indica cada respuesta.
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/pruna/p-video-upscale/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. Recoge. 200 con la salida nativa del modelo, 202 con el cuerpo de estado mientras aún se ejecuta.
+curl https://api.comfy.org/v2/models/pruna/p-video-upscale/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+
+## Esquema
+
+### Entrada
+
+<ParamField body="input" type="object" required>
+  Parámetros de P-Video-Upscale. La tarea se factura por segundo del video devuelto, medido a partir del archivo devuelto y redondeado hacia arriba hasta el segundo entero. La tarifa la determinan el tamaño del video devuelto, que es `target` o, para una fuente que ya es más grande que `target`, el nivel superior con el que regresa (por encima de 4k se factura como 4k), y si la frecuencia de cuadros de salida supera los 30 fps. Cuando se omite `fps`, la salida conserva la frecuencia de cuadros de `video`, así que esa frecuencia decide el nivel. Una tarea `turbo` se factura a la tarifa turbo de ese tamaño, sea cual sea la frecuencia de cuadros. El filtro de seguridad siempre está activo; un valor `enable_safety_filter` en la solicitud se ignora.
+</ParamField>
+
+<ParamField body="input.fps" type="integer">
+  Frecuencia de cuadros de salida (16-60). Una frecuencia superior a la de la fuente se interpola. Cuando se omite, la salida conserva la frecuencia de la fuente.
+
+  Rango: `16` a `60`
+</ParamField>
+
+<ParamField body="input.target" type="string" default="&quot;1080p&quot;">
+  Preajuste de resolución de salida: 720p, 1080p, 2k o 4k. El preajuste define el área en píxeles; un video que no es 16:9 conserva su relación de aspecto. Un video que ya es más grande que el objetivo no se reduce, y se factura al nivel superior con el que regresa (por encima de 4k se factura como 4k).
+
+  Valores posibles: `720p`, `1080p`, `2k`, `4k`
+</ParamField>
+
+<ParamField body="input.turbo" type="boolean" default="false">
+  Tarea más rápida con una calidad ligeramente inferior, facturada a la tarifa turbo (alrededor de un tercio de la tarifa estándar) a cualquier frecuencia de cuadros.
+</ParamField>
+
+<ParamField body="input.video" type="string" required>
+  URI del video de entrada, de 512 MiB como máximo. Debe ser una URL http(s) legible públicamente cuando se omite `fps`, porque su frecuencia de cuadros se lee antes de enviar la tarea.
+</ParamField>
+
+Generado a partir del esquema que Router sirve en `GET /v2/models/pruna/p-video-upscale/openapi.json`, el mismo documento con el que valida una llamada antes de que la solicitud llegue al proveedor.
+
+### Salida
+
+<ResponseField name="error" type="string">
+  Mensaje de error. Presente cuando el estado es fallido.
+</ResponseField>
+
+<ResponseField name="generation_url" type="string">
+  URL del video finalizado. Presente cuando el estado es exitoso.
+</ResponseField>
+
+<ResponseField name="message" type="string">
+  Mensaje de progreso legible para las personas.
+</ResponseField>
+
+<ResponseField name="moderation" type="object">
+  Veredicto del verificador de seguridad de Pruna. Presente en un estado fallido cuando la moderación de contenido bloqueó la predicción.
+</ResponseField>
+
+<ResponseField name="moderation.blocked" type="boolean">
+  Indica si el verificador de seguridad bloqueó la predicción.
+</ResponseField>
+
+<ResponseField name="moderation.can_disable" type="boolean">
+  Indica si el bloqueo proviene de un filtro de seguridad que la solicitud podría desactivar.
+</ResponseField>
+
+<ResponseField name="moderation.categories" type="string[]">
+  Categorías de política de contenido que activaron el bloqueo, por ejemplo sexual.
+</ResponseField>
+
+<ResponseField name="moderation.message" type="string">
+  Resumen del bloqueo legible para las personas.
+</ResponseField>
+
+<ResponseField name="moderation.phase" type="string">
+  Qué se examinó: la entrada (la solicitud enviada) o la salida (el video generado).
+</ResponseField>
+
+<ResponseField name="moderation.reason" type="string">
+  Motivo del bloqueo legible para las personas.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Estado de la predicción: iniciando, procesando, exitoso, fallido o cancelado.
+</ResponseField>
+
+## Ejemplos
+
+### Entrada
+
+```json
+{
+  "input": {
+    "target": "1080p",
+    "video": "https://example.com/source.mp4"
+  }
+}
+```
+
+### Salida
+
+```json
+{
+  "generation_url": "https://example.invalid/pruna/p-video-2/output.mp4",
+  "status": "succeeded"
+}
+```
+
+<RouterCodeFooter />

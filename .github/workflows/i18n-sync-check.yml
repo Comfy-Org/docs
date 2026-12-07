@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -26,12 +26,26 @@ jobs:
         continue-on-error: true
         env:
           CHECK_I18N_OUTPUT: /tmp/i18n-check.json
-        run: node .github/scripts/i18n/check-i18n-sync.mjs \
-          "${{ github.event.pull_request.base.sha }}" \
-          "${{ github.event.pull_request.head.sha }}"
+        run: |
+          # Diff against the merge base, not the base branch tip: while a PR
+          # branch has not merged main yet, base..head also contains main-side
+          # commits in reverse and reports them as "changed in this PR".
+          BASE_SHA=$(git merge-base "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" | head -n1)
+          if [ -z "$BASE_SHA" ]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+            echo "::warning::No merge base with the base branch; comparing against its tip instead."
+          fi
+          echo "Comparing ${BASE_SHA}...${{ github.event.pull_request.head.sha }}"
+          node .github/scripts/i18n/check-i18n-sync.mjs \
+            "$BASE_SHA" \
+            "${{ github.event.pull_request.head.sha }}"
 
-      - name: Notify translator on PR
+      - name: Comment i18n sync status on PR
         if: always()
+        # PRs from forks get a read-only GITHUB_TOKEN, so posting the comment
+        # returns "Resource not accessible by integration". That is a token
+        # limit, not a defect in the translations: never fail the job on it.
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHECK_I18N_OUTPUT: /tmp/i18n-check.json
@@ -40,6 +54,32 @@ jobs:
             echo "No check output; skipping comment."
             exit 0
           fi
+
+          # Mirror the report into the job summary so it stays readable when the
+          # token cannot post or update the PR comment.
+          node -e '
+            const fs = require("fs");
+            if (!process.env.GITHUB_STEP_SUMMARY) process.exit(0);
+            const data = require(process.env.CHECK_I18N_OUTPUT);
+            const groups = Object.entries(data.missingByLang || {})
+              .map(([code, { name, files }]) => ({ code, name, files }))
+              .filter((g) => g.files.length > 0);
+            const lines = ["## i18n translation sync check", ""];
+            if (data.skipped) {
+              lines.push("Skipped: no English MDX files changed.");
+            } else if (groups.length === 0) {
+              lines.push("All English pages changed in this PR have matching translations.");
+            } else {
+              const total = groups.reduce((s, g) => s + g.files.length, 0);
+              lines.push(total + " localized file(s) may not be synced yet. The automated translation workflow handles these updates.");
+              for (const { code, name, files } of groups) {
+                lines.push("", "<details>", "<summary>" + name + " (" + code + "): " + files.length + "</summary>", "");
+                for (const f of files) lines.push("- " + f);
+                lines.push("", "</details>");
+              }
+            }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          ' || echo "::warning::Could not write the i18n report to the job summary."
 
           MISSING=$(node -e "
             const data = require('$CHECK_I18N_OUTPUT');
@@ -50,6 +90,18 @@ jobs:
           " 2>/dev/null) || true
 
           if [ -z "$MISSING" ]; then
+            REPO="${{ github.repository }}"
+            PR_NUMBER="${{ github.event.pull_request.number }}"
+            MARKER="<!-- i18n-sync-check -->"
+            EXISTING_ID=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+              --jq '.[] | select(.body | contains("'"$MARKER"'")) | .id' | head -1)
+            if [ -n "$EXISTING_ID" ]; then
+              if gh api -X DELETE "repos/${REPO}/issues/comments/${EXISTING_ID}"; then
+                echo "Removed the resolved i18n reminder comment."
+              else
+                echo "::warning::Could not remove the resolved i18n reminder comment (read-only token on fork PRs)."
+              fi
+            fi
             echo "No missing translations; skipping PR comment."
             exit 0
           fi
@@ -57,20 +109,29 @@ jobs:
           BODY_FILE=/tmp/i18n-comment.md
           BODY_FILE="$BODY_FILE" node -e "
             const data = require(process.env.CHECK_I18N_OUTPUT);
+            const groups = Object.entries(data.missingByLang)
+              .map(([code, { name, files }]) => ({ code, name, files }))
+              .filter(g => g.files.length > 0);
+            const total = groups.reduce((s, g) => s + g.files.length, 0);
+            const plural = (n) => n + ' file' + (n === 1 ? '' : 's');
             const lines = [
-              '## 🌐 i18n translation sync reminder',
+              '## 🌐 i18n translation sync check',
               '',
-              '@comfyui-wiki English documentation was updated in this PR. Please complete or schedule translation updates for the following files:',
+              'English docs changed in this PR. ' + plural(total) + ' in ' + groups.length + ' language' + (groups.length === 1 ? '' : 's') + ' may not be synced yet. The automated translation workflow handles these updates. Expand a language to see the files.',
               '',
             ];
-            for (const [code, { name, files }] of Object.entries(data.missingByLang)) {
-              lines.push('### ' + name + ' (\`' + code + '\`)');
-              for (const f of files) lines.push('- \`' + f + '\`');
+            for (const { code, name, files } of groups) {
+              lines.push('<details>');
+              lines.push('<summary>' + name + ' (<code>' + code + '</code>): ' + plural(files.length) + '</summary>');
+              lines.push('');
+              for (const f of files) lines.push('- <code>' + f.replace(/[&<>\`]/g, c => '&#' + c.charCodeAt(0) + ';') + '</code>');
+              lines.push('');
+              lines.push('</details>');
               lines.push('');
             }
             lines.push('---');
             lines.push('');
-            lines.push('**Local sync:** \`npm run translate\` (see [README — Automated translation](https://github.com/${{ github.repository }}/blob/main/README.md#automated-translation))');
+            lines.push('**Local sync:** \`npm run translate\` (see [README: Automated translation](https://github.com/${{ github.repository }}/blob/main/README.md#automated-translation))');
             lines.push('');
             lines.push('<!-- i18n-sync-check -->');
             require('fs').writeFileSync(process.env.BODY_FILE, lines.join('\n'));
@@ -84,12 +145,18 @@ jobs:
             --jq '.[] | select(.body | contains("'"$MARKER"'")) | .id' | head -1)
 
           if [ -n "$EXISTING_ID" ]; then
-            gh api -X PATCH "repos/${REPO}/issues/comments/${EXISTING_ID}" \
-              -f body="$(cat "$BODY_FILE")"
-            echo "Updated existing i18n reminder comment."
+            if gh api -X PATCH "repos/${REPO}/issues/comments/${EXISTING_ID}" \
+              -f body="$(cat "$BODY_FILE")"; then
+              echo "Updated existing i18n reminder comment."
+            else
+              echo "::warning::Could not update the i18n reminder comment (read-only token on fork PRs); the report is in the job summary."
+            fi
           else
-            gh pr comment "$PR_NUMBER" --body-file "$BODY_FILE"
-            echo "Posted new i18n reminder comment."
+            if gh pr comment "$PR_NUMBER" --body-file "$BODY_FILE"; then
+              echo "Posted new i18n reminder comment."
+            else
+              echo "::warning::Could not post the i18n reminder comment (read-only token on fork PRs); the report is in the job summary."
+            fi
           fi
 
       - name: Fail on redirect errors

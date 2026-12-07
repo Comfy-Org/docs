@@ -1,0 +1,185 @@
+---
+title: "将 LTX Video 合成与 Comfy Router 配合使用"
+description: "通过 Comfy Router 调用 ltx/ltx-video-compositing：端点、请求结构以及 Router 返回的响应。"
+sidebarTitle: "LTX Video 合成"
+translationSourceHash: 81deeead
+translationFrom: development/comfy-router/models/ltx/ltx-video-compositing/code.mdx
+translationBlockHashes:
+  "_intro": 5a4e9cd4
+  "Quick start": ebac8668
+  "Schema": 1e6c5220
+  "Examples": 331ce67c
+---
+
+{/* GENERATED FILE. Generated from router-schemas/ltx/ltx-video-compositing.json by `pnpm code-pages:gen`. */}
+
+import RouterCodeFooter from "/snippets/zh/comfy-router/model-code-footer.mdx";
+
+`ltx/ltx-video-compositing` 的 API 参考，由 Comfy Router 从 LTX 提供。
+
+**输入：**视频、文本 · **输出：**视频 + 音频
+
+<Warning>
+此模型仅支持排队调用。请将请求提交到 `POST https://api.comfy.org/v2/models/ltx/ltx-video-compositing/requests` 并轮询结果，如下方代码片段所示。同步路由（`POST /v2/models/ltx/ltx-video-compositing`）会返回 `403` / `not_enabled`。[队列投递](/zh/development/comfy-router/queue) 介绍了状态查询、取消和结果收集的流程。
+</Warning>
+
+## 快速开始
+
+在[你的 Comfy 工作区](https://platform.comfy.org/profile/api-keys?onboarding=router)中创建密钥，并将其导出为 `COMFY_API_KEY`。Python 和 TypeScript 代码片段使用 Comfy SDK（`pip install comfy-sdk` 和 `npm install @comfyorg/sdk`）；cURL 片段是通过原始 HTTP 发起的同一调用。
+
+**模型 ID：** `ltx/ltx-video-compositing`
+
+**端点：** `POST https://api.comfy.org/v2/models/ltx/ltx-video-compositing/requests`
+
+一旦运行被受理，Router 就会返回 `201` 和 `request_id`；结果准备就绪后即可收集，可由当前进程或另一个进程完成。
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# 从环境变量读取 COMFY_API_KEY。
+# 每次 submit() 调用都会生成自己的 Idempotency-Key，并在自动重试时复用它。
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "ltx/ltx-video-compositing",
+            {
+                "prompt": "The character in the center of the frame.",
+                "video_uri": "https://test-videos.co.uk/vids/sintel/mp4/h264/720/Sintel_720_10s_1MB.mp4",
+            },
+        )
+        print("request_id:", handle.request_id)  # 加上模型 ID，就是另一个进程所需的全部信息
+
+        # 轮询直到请求完成，等待服务器指定的 Retry-After。
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # 提供商自己的负载，与 models.run() 返回的值相同。
+        # 失败或已取消的请求会在此处抛出类型化的 Router 错误。
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 从环境变量读取 COMFY_API_KEY。
+// 每次 submit() 调用都会生成自己的 Idempotency-Key，并在自动重试时复用它。
+const handle = await comfy.models.submit("ltx/ltx-video-compositing", {
+  prompt: "The character in the center of the frame.",
+  video_uri: "https://test-videos.co.uk/vids/sintel/mp4/h264/720/Sintel_720_10s_1MB.mp4",
+});
+console.log("requestId:", handle.requestId); // 加上模型 ID，就是另一个进程所需的全部信息
+
+// 轮询直到请求完成，等待服务器指定的 Retry-After。
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// 与 models.run() 返回的结果相同。失败或已取消的请求会在此处被拒绝。
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. 提交。Router 返回 201，并附带 request_id、status_url、response_url 和 cancel_url。
+curl https://api.comfy.org/v2/models/ltx/ltx-video-compositing/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"prompt\": \"The character in the center of the frame.\", \"video_uri\": \"https://test-videos.co.uk/vids/sintel/mp4/h264/720/Sintel_720_10s_1MB.mp4\"}"
+
+# 2. 轮询直到 status 为 COMPLETED，每次响应都会指定 Retry-After 秒数，等待该时长。
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/ltx/ltx-video-compositing/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 收集。200 返回模型原生输出；如果仍在运行，202 返回状态正文。
+curl https://api.comfy.org/v2/models/ltx/ltx-video-compositing/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+
+## Schema
+
+### 输入
+
+<ParamField body="prompt" type="string">
+  可选。描述添加到镜头中的元素，例如它是什么以及位于何处。空白提示词会被忽略。
+</ParamField>
+
+<ParamField body="video_uri" type="string" required>
+  粗略合成结果（叠加在背景素材上的元素），以可公开访问的 HTTPS URL 或 base64 数据 URI 形式提供。通过 URL 最大 100 MB，作为数据 URI 最大 15 MB。恒定 20 至 60 fps，最长 20 秒。长边必须为 448 至 3840 像素，短边为 256 至 2176 像素，并且片段必须适应 LTX 针对该尺寸的帧数上限（例如 1920x1080 下为 761 帧，3840x2160 下为 185 帧）。
+</ParamField>
+
+本页内容根据 Router 在 `GET /v2/models/ltx/ltx-video-compositing/openapi.json` 提供的 schema 生成；在请求到达提供商之前，Router 也用同一份文档校验调用。
+
+### 输出
+
+<ResponseField name="completed_at" type="string">
+  任务完成时间戳（ISO 8601）
+</ResponseField>
+
+<ResponseField name="created_at" type="string">
+  任务创建时间戳（ISO 8601）
+</ResponseField>
+
+<ResponseField name="error" type="object">
+  当 status 为 failed 时存在
+</ResponseField>
+
+<ResponseField name="error.message" type="string">
+   
+</ResponseField>
+
+<ResponseField name="error.type" type="string">
+   
+</ResponseField>
+
+<ResponseField name="id" type="string">
+  唯一任务标识符
+</ResponseField>
+
+<ResponseField name="result" type="object">
+  当 status 为 completed 时存在；输出 URL 在完成后 24 小时过期
+</ResponseField>
+
+<ResponseField name="result.video_url" type="string">
+  已生成视频的 URL
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  任务状态（pending、processing、completed、failed）
+</ResponseField>
+
+## 示例
+
+### 输入
+
+```json
+{
+  "prompt": "The character in the center of the frame.",
+  "video_uri": "https://test-videos.co.uk/vids/sintel/mp4/h264/720/Sintel_720_10s_1MB.mp4"
+}
+```
+
+### 输出
+
+```json
+{
+  "completed_at": "2026-01-01T00:00:20Z",
+  "created_at": "2026-01-01T00:00:00Z",
+  "id": "3f7a1b28-5c0d-4e91-8a6f-1b2c3d4e5f60",
+  "result": {
+    "video_url": "https://example.invalid/ltx/output.mp4"
+  },
+  "status": "completed"
+}
+```
+
+<RouterCodeFooter />

@@ -1,0 +1,433 @@
+---
+title: "Comfy Router로 Kling 4.0 사용하기"
+description: "Comfy Router를 통해 kling/kling-4.0을 호출합니다. 엔드포인트, 요청 형태, 그리고 Router가 반환하는 응답을 설명합니다."
+sidebarTitle: "Kling 4.0"
+translationSourceHash: 948a6466
+translationFrom: development/comfy-router/models/kling/kling-4-0/code.mdx
+translationBlockHashes:
+  "_intro": 7b2afdf1
+  "Quick start": 44d4a538
+  "Schema": e8c2f903
+  "Examples": c9f5b052
+---
+
+{/* GENERATED FILE. Generated from router-schemas/kling/kling-4.0.json by `pnpm code-pages:gen`. */}
+
+import RouterCodeFooter from "/snippets/ko/comfy-router/model-code-footer.mdx";
+
+`kling/kling-4.0`의 API 레퍼런스이며, Kling에서 Comfy Router를 통해 제공됩니다.
+
+**입력:** 텍스트, 이미지, 비디오 · **출력:** 비디오
+
+<Note>
+Kling 4.0은 워크스페이스별로 활성화되는 Router의 [네이티브 패스스루](/ko/development/comfy-router/native-passthrough)를 통해 Kling 자체의 요청 및 응답 본문으로도 호출할 수 있습니다.
+</Note>
+
+## 빠른 시작
+
+[Comfy 워크스페이스](https://platform.comfy.org/profile/api-keys?onboarding=router)에서 키를 생성하고 `COMFY_API_KEY`로 내보내기 하세요. Python과 TypeScript 스니펫은 Comfy SDK(`pip install comfy-sdk`, `npm install @comfyorg/sdk`)를 사용하며, cURL 스니펫은 동일한 호출을 원시 HTTP로 수행한 것입니다.
+
+**모델 ID:** `kling/kling-4.0`
+
+**엔드포인트:** `POST https://api.comfy.org/v2/models/kling/kling-4.0`
+
+<Tabs defaultTabIndex={1}>
+  <Tab title="결과 기다리기">
+<CodeGroup>
+```python Python
+from comfy_sdk import Comfy
+
+# 환경 변수에서 COMFY_API_KEY를 읽습니다.
+# SDK는 자동으로 멱등성 키를 생성하고 자동 재시도에 재사용합니다.
+with Comfy() as client:
+    result = client.models.run(
+        "kling/kling-4.0",
+        {
+            "contents": [
+                {
+                    "text": "The fox turns toward the camera.",
+                    "type": "prompt",
+                },
+                {
+                    "type": "first_frame",
+                    "url": "https://example.com/fox.png",
+                },
+            ],
+            "settings": {
+                "duration": 3,
+                "resolution": "720p",
+            },
+        },
+    )
+
+print(result)
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 환경 변수에서 COMFY_API_KEY를 읽습니다.
+// SDK는 자동으로 멱등성 키를 생성하고 자동 재시도에 재사용합니다.
+const { data } = await comfy.models.run("kling/kling-4.0", {
+  contents: [
+    {
+      text: "The fox turns toward the camera.",
+      type: "prompt",
+    },
+    {
+      type: "first_frame",
+      url: "https://example.com/fox.png",
+    },
+  ],
+  settings: {
+    duration: 3,
+    resolution: "720p",
+  },
+});
+
+console.log(data);
+```
+
+```bash cURL
+curl https://api.comfy.org/v2/models/kling/kling-4.0 \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"contents\": [{\"text\":\"The fox turns toward the camera.\",\"type\":\"prompt\"},{\"type\":\"first_frame\",\"url\":\"https://example.com/fox.png\"}], \"settings\": {\"duration\":3,\"resolution\":\"720p\"}}"
+```
+</CodeGroup>
+  </Tab>
+  <Tab title="대기열에 넣고 나중에 수집">
+동일한 본문을 `POST https://api.comfy.org/v2/models/kling/kling-4.0/requests`로 전송합니다. Router는 실행이 접수되는 즉시 `request_id`와 함께 `201`로 응답하며, 결과는 준비가 되면 이 프로세스에서든 다른 프로세스에서든 수집할 수 있습니다. [대기열 전달](/ko/development/comfy-router/queue)에서 상태, 취소, 수집 방법을 단계별로 안내합니다.
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# 환경 변수에서 COMFY_API_KEY를 읽습니다.
+# 각 submit() 호출은 자체 Idempotency-Key를 생성하고 자동 재시도에 재사용합니다.
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "kling/kling-4.0",
+            {
+                "contents": [
+                    {
+                        "text": "The fox turns toward the camera.",
+                        "type": "prompt",
+                    },
+                    {
+                        "type": "first_frame",
+                        "url": "https://example.com/fox.png",
+                    },
+                ],
+                "settings": {
+                    "duration": 3,
+                    "resolution": "720p",
+                },
+            },
+        )
+        print("request_id:", handle.request_id)  # 모델 ID와 함께라면 다른 프로세스에 필요한 전부입니다
+
+        # 요청이 완료될 때까지 폴링하며, 서버가 지정한 Retry-After만큼 대기합니다.
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # 공급자의 원본 페이로드이며, models.run()이 반환하는 것과 같은 값입니다.
+        # 실패했거나 취소된 요청은 여기에서 타입이 지정된 Router 오류를 발생시킵니다.
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 환경 변수에서 COMFY_API_KEY를 읽습니다.
+// 각 submit() 호출은 자체 Idempotency-Key를 생성하고 자동 재시도에 재사용합니다.
+const handle = await comfy.models.submit("kling/kling-4.0", {
+  contents: [
+    {
+      text: "The fox turns toward the camera.",
+      type: "prompt",
+    },
+    {
+      type: "first_frame",
+      url: "https://example.com/fox.png",
+    },
+  ],
+  settings: {
+    duration: 3,
+    resolution: "720p",
+  },
+});
+console.log("requestId:", handle.requestId); // 모델 ID와 함께라면 다른 프로세스에 필요한 전부입니다
+
+// 요청이 완료될 때까지 폴링하며, 서버가 지정한 Retry-After만큼 대기합니다.
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// models.run()이 반환하는 것과 같은 결과입니다. 실패했거나 취소된 요청은 여기에서 거부됩니다.
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. 제출. Router는 request_id, status_url, response_url, cancel_url과 함께 201로 응답합니다.
+curl https://api.comfy.org/v2/models/kling/kling-4.0/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"contents\": [{\"text\":\"The fox turns toward the camera.\",\"type\":\"prompt\"},{\"type\":\"first_frame\",\"url\":\"https://example.com/fox.png\"}], \"settings\": {\"duration\":3,\"resolution\":\"720p\"}}"
+
+# 2. 상태가 COMPLETED가 될 때까지 폴링하며, 각 응답이 지정한 Retry-After 초만큼 대기합니다.
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/kling/kling-4.0/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 수집. 모델의 네이티브 출력과 함께 200, 아직 실행 중이면 상태 본문과 함께 202.
+curl https://api.comfy.org/v2/models/kling/kling-4.0/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+  </Tab>
+</Tabs>
+
+## 스키마
+
+### 입력
+
+<ParamField body="contents" type="object[]">
+  프롬프트와 입력 미디어입니다. 항목 타입이 Kling 작업을 결정합니다. "prompt", "first_frame", "middle_frame", "last_frame" 항목만 담고 있으면 이미지 기반 비디오 생성을 선택하고(프롬프트 1개와 최대 10개의 프레임), "refer_image", "feature_video", "base_video", "element", "voice" 항목을 하나라도 담고 있으면 omni 비디오를 선택합니다. `contents`가 없거나 비어 있으면 텍스트 기반 비디오 생성으로 유지됩니다. Omni 비디오는 프롬프트 항목에 더해 최대 15개의 입력(총 16개 항목)을 받으며, 이미지(프레임과 "refer_image") 최대 10개, 비디오("feature_video"와 "base_video", "base_video"는 최대 1개) 최대 5개, element 최대 7개, voice 최대 3개입니다. 이러한 제한 중 하나라도 초과하는 요청은 `contents`를 지목하는 422로 거부됩니다. 피사체를 사용하려면 `{"type": "element", "element_id": "<Kling element ID>", "id": "hero"}` 항목을 추가하고, voice를 사용하려면 `{"type": "voice", "voice_id": "<Kling voice ID>", "id": "narrator"}` 항목을 추가하세요. 둘 다 `id`가 필요하며, 프롬프트 항목에서는 이들을 @hero, @narrator로 참조합니다. element ID와 사용자 정의 voice ID는 이를 생성한 Kling 계정에 속합니다. "feature_video", "base_video" 또는 비디오 캐릭터 element가 포함된 요청은 비디오 입력 요율로 청구됩니다.
+</ParamField>
+
+<ParamField body="contents[].element_id" type="string">
+  type이 "element"일 때의 Kling element ID입니다. element는 Kling에 이미 존재하는 피사체(캐릭터 또는 객체)이며, 이 항목은 그것을 지정할 뿐 업로드하지는 않습니다. Kling은 element ID를 이를 생성한 Kling 계정에 한정하므로, 다른 Kling 계정에서 생성된 ID는 확인되지 않습니다. omni 비디오 요청당 최대 7개의 element를 사용할 수 있습니다. 비디오 캐릭터 element는 비디오 입력 요율로 청구되며, comfy-api는 `element_id`만으로는 이를 구분할 수 없으므로 추정치가 더 낮은 요율로 계산할 수 있습니다.
+</ParamField>
+
+<ParamField body="contents[].id" type="string">
+  호출자가 지정하는 이 입력의 참조 ID로, 프롬프트에서 @id로 사용됩니다. 작업 내에서 고유해야 합니다. "element"와 "voice"에서는 필수입니다.
+</ParamField>
+
+<ParamField body="contents[].text" type="string">
+  type이 "prompt"일 때의 텍스트 프롬프트입니다. 영어 기준 최대 26,000자 또는 비영어 기준 최대 11,000자이며, comfy-api는 1~26,000자를 적용하고 Kling 자체는 더 긴 비영어 텍스트를 거부합니다. 다른 항목을 참조하려면 @ 뒤에 해당 항목의 `id`를 적습니다. 예를 들어 `id`가 "hero"인 element 항목과 `id`가 "narrator"인 voice 항목이 있을 때 "@hero walks into the room and @narrator says hello"처럼 작성합니다.
+</ParamField>
+
+<ParamField body="contents[].type" type="string" required>
+  입력 타입입니다. 이미지 기반 비디오 생성은 "prompt", "first_frame", "middle_frame", "last_frame"만 허용하며 다른 타입은 거부합니다. Omni 비디오는 "refer_image", "feature_video"(참조 비디오), "base_video"(편집할 비디오, 최대 1개), "element"(`element_id`로 지정하는 피사체), "voice"(`voice_id`로 지정하는 voice)도 허용합니다. Kling 4.0 Flash는 /proxy 이미지 기반 비디오 생성 및 omni 비디오 경로와 Comfy Router id kling/kling-4.0-flash 모두에서 Kling 4.0보다 좁은 집합을 받습니다. 이미지 기반 비디오 생성에는 "prompt"와 "first_frame", omni 비디오에는 "prompt", "first_frame", "refer_image", "feature_video", "base_video", "element"이며 "voice"는 없습니다.
+
+  가능한 값: `prompt`, `first_frame`, `middle_frame`, `last_frame`, `refer_image`, `feature_video`, `base_video`, `element`, `voice`
+</ParamField>
+
+<ParamField body="contents[].url" type="string">
+  type이 프레임, "refer_image", "feature_video" 또는 "base_video"일 때의 이미지 또는 비디오 URL입니다. 이미지는 Base64일 수도 있습니다. 이미지는 .jpg, .jpeg 또는 .png이며 최대 30MB, 한 변당 최소 300px, 가로세로 비율은 2:5에서 5:2 사이입니다. 비디오는 .mp4 또는 .mov이며 최대 300MB, 길이는 3~30초입니다.
+</ParamField>
+
+<ParamField body="contents[].voice_id" type="string">
+  type이 "voice"일 때의 Kling voice ID로, Kling 프리셋 voice 또는 사용자 정의 voice입니다. Kling은 사용자 정의 voice ID를 이를 생성한 Kling 계정에 한정합니다. omni 비디오 요청당 최대 3개의 voice를 사용할 수 있습니다. Kling 4.0 Flash(/proxy 경로 및 Router id kling/kling-4.0-flash)는 voice 항목을 받지 않습니다.
+</ParamField>
+
+<ParamField body="options" type="object">
+  워터마크 옵션과 같은 일반 설정입니다. `options.callback_url`과 `options.external_task_id`는 Kling 4.0에서 지원되지 않으며, Comfy Router는 `options` 안에 둘 중 하나라도 설정한 요청을 거부합니다. 최상위 `callback_url` 또는 `external_task_id`는 이 스키마에 속하지 않으며 요청이 Kling에 도달하기 전에 제거됩니다.
+</ParamField>
+
+<ParamField body="options.watermark_info" type="object">
+  워터마크가 적용된 결과를 동시에 생성할지 여부입니다. 사용자 정의 워터마크는 지원되지 않습니다. 명시적 null은 /proxy Kling 4.0 검사와 Kling이 그러하듯 없는 것으로 처리됩니다.
+</ParamField>
+
+<ParamField body="options.watermark_info.enabled" type="boolean">
+  true는 워터마크가 적용된 결과를 생성함을, false는 생성하지 않음을 의미합니다. 기본값은 false입니다.
+</ParamField>
+
+<ParamField body="prompt" type="string">
+  텍스트 기반 비디오 생성 프롬프트입니다. `contents`가 없거나 비어 있을 때 필수이며, 비어 있지 않은 `contents`와 함께 지정하면 거부됩니다. 영어 기준 최대 26,000자 또는 비영어 기준 최대 11,000자이며, comfy-api는 1~26,000자를 적용하고 Kling 자체는 더 긴 비영어 텍스트를 거부합니다.
+</ParamField>
+
+<ParamField body="settings" type="object" required>
+  해상도, 가로세로 비율, 재생 시간과 같은 출력 설정입니다.
+</ParamField>
+
+<ParamField body="settings.aspect_ratio" type="string">
+  생성되는 프레임의 가로세로 비율(너비:높이)입니다. 텍스트 기반 비디오 생성에서는 "21:9", "16:9", "9:16", "1:1", "4:3", "3:4" 중 하나이며(기본값 "16:9"), omni 비디오에서는 이 값들 또는 "adaptive"입니다(기본값 "adaptive"). 이미지 기반 비디오 생성은 이미지의 비율을 따릅니다. 명시적 null은 /proxy Kling 4.0 검사와 Kling이 그러하듯 없는 것으로 처리됩니다.
+
+  가능한 값: `21:9`, `16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `adaptive`
+</ParamField>
+
+<ParamField body="settings.duration" type="integer">
+  비디오 길이(초)이며 3에서 30까지입니다. `contents`에 "base_video"가 포함된 경우가 아니면 필수입니다. 이 경우 편집 작업은 이를 생략하여 기본 비디오의 길이를 유지할 수 있습니다. 이러한 호출은 보류되며 요청된 해상도에서 30초 최댓값으로 추정됩니다. 이는 가격이 아닌 상한이며, 완료된 작업에 대해 Kling이 보고하는 가격을 기준으로 청구됩니다.
+
+  범위: `3` ~ `30`
+</ParamField>
+
+<ParamField body="settings.dynamic_range" type="string">
+  생성된 비디오의 다이나믹 레인지입니다. "sdr" 또는 "hdr" 중 하나입니다. 기본값은 "sdr"입니다. "hdr"은 "1080p" 또는 "4k" 해상도가 필요하며 "720p"에서는 거부됩니다. HDR 비디오는 출력 초당 비용이 더 높습니다. 명시적 null은 /proxy Kling 4.0 검사와 Kling이 그러하듯이 없는 것으로 처리됩니다.
+
+  가능한 값: `sdr`, `hdr`
+</ParamField>
+
+<ParamField body="settings.resolution" type="string" required>
+  생성된 비디오의 해상도입니다. "720p", "1080p" 또는 "4k" 중 하나입니다. 필수입니다.
+
+  가능한 값: `720p`, `1080p`, `4k`
+</ParamField>
+
+Router가 `GET /v2/models/kling/kling-4.0/openapi.json`에서 제공하는 스키마로부터 생성되었으며, 이는 요청이 공급자에 도달하기 전에 호출을 검증하는 데 사용하는 것과 동일한 문서입니다.
+
+### 출력
+
+<ResponseField name="code" type="integer">
+  오류 코드입니다. 0은 성공을 나타냅니다.
+</ResponseField>
+
+<ResponseField name="data" type="object[]">
+  쿼리와 일치하는 작업입니다.
+</ResponseField>
+
+<ResponseField name="data[].create_time" type="integer">
+  작업 생성 시간입니다. 밀리초 단위의 Unix 타임스탬프입니다.
+
+  형식: `int64`
+</ResponseField>
+
+<ResponseField name="data[].external_id" type="string">
+  이 작업에 지정된 사용자 정의 작업 ID입니다(있는 경우).
+</ResponseField>
+
+<ResponseField name="data[].id" type="string">
+  작업 ID입니다.
+</ResponseField>
+
+<ResponseField name="data[].message" type="string">
+  작업 상태 정보이며, 작업이 실패하면 실패 사유를 표시합니다.
+</ResponseField>
+
+<ResponseField name="data[].outputs" type="object[]">
+  작업에 대해 생성된 출력입니다.
+</ResponseField>
+
+<ResponseField name="data[].outputs[].duration" type="string">
+  생성된 비디오의 재생 시간(초)입니다.
+</ResponseField>
+
+<ResponseField name="data[].outputs[].group_id" type="string">
+  그룹화 표시자이며, 그룹화된 이미지에만 존재합니다.
+</ResponseField>
+
+<ResponseField name="data[].outputs[].id" type="string">
+  시스템이 생성한 출력 ID입니다.
+</ResponseField>
+
+<ResponseField name="data[].outputs[].mp3_duration" type="string">
+  생성된 MP3 오디오의 재생 시간(초)입니다.
+</ResponseField>
+
+<ResponseField name="data[].outputs[].mp3_url" type="string">
+  생성된 오디오의 MP3 URL입니다(핫링크 보호 적용).
+</ResponseField>
+
+<ResponseField name="data[].outputs[].name" type="string">
+  생성된 소재의 이름입니다.
+</ResponseField>
+
+<ResponseField name="data[].outputs[].owned_by" type="string">
+  소재의 소스입니다. "kling"은 공식 라이브러리를 나타내며, 숫자는 크리에이터 ID입니다.
+</ResponseField>
+
+<ResponseField name="data[].outputs[].status" type="string">
+  소재의 상태입니다. "succeeded" 또는 "deleted" 중 하나입니다.
+</ResponseField>
+
+<ResponseField name="data[].outputs[].type" type="string">
+  출력 콘텐츠 유형입니다. "video", "image", "audio", "voice" 또는 "element" 중 하나입니다.
+</ResponseField>
+
+<ResponseField name="data[].outputs[].url" type="string">
+  생성된 결과의 URL입니다(핫링크 보호 적용). 30일 이후에 삭제됩니다.
+</ResponseField>
+
+<ResponseField name="data[].outputs[].watermark_url" type="string">
+  워터마크가 적용된 결과의 URL입니다(핫링크 보호 적용).
+</ResponseField>
+
+<ResponseField name="data[].outputs[].wav_duration" type="string">
+  생성된 WAV 오디오의 재생 시간(초)입니다.
+</ResponseField>
+
+<ResponseField name="data[].outputs[].wav_url" type="string">
+  생성된 오디오의 WAV URL입니다(핫링크 보호 적용).
+</ResponseField>
+
+<ResponseField name="data[].status" type="string">
+  작업 상태입니다. "submitted", "processing", "succeeded" 또는 "failed" 중 하나입니다.
+</ResponseField>
+
+<ResponseField name="data[].update_time" type="integer">
+  작업 업데이트 시간입니다. 밀리초 단위의 Unix 타임스탬프입니다.
+
+  형식: `int64`
+</ResponseField>
+
+<ResponseField name="message" type="string">
+  오류 메시지입니다.
+</ResponseField>
+
+<ResponseField name="request_id" type="string">
+  시스템이 생성한 요청 ID입니다.
+</ResponseField>
+
+## 예시
+
+### 입력
+
+```json
+{
+  "contents": [
+    {
+      "text": "The fox turns toward the camera.",
+      "type": "prompt"
+    },
+    {
+      "type": "first_frame",
+      "url": "https://example.com/fox.png"
+    }
+  ],
+  "settings": {
+    "duration": 3,
+    "resolution": "720p"
+  }
+}
+```
+
+### 출력
+
+```json
+{
+  "code": 0,
+  "data": [
+    {
+      "create_time": 1798761600000,
+      "id": "kling-v2-task-7c8d9e0f1a2b",
+      "message": "",
+      "outputs": [
+        {
+          "duration": "5",
+          "id": "kling-v2-output-2b1a0f9e8d7c",
+          "type": "video",
+          "url": "https://example.invalid/kling/v2/generated.mp4"
+        }
+      ],
+      "status": "succeeded",
+      "update_time": 1798761820000
+    }
+  ],
+  "message": "SUCCEED",
+  "request_id": "3d7e5c91-0b42-4f68-9a13-8e2c6d4b0a75"
+}
+```
+
+<RouterCodeFooter />
