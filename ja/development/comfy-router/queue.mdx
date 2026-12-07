@@ -2,7 +2,7 @@
 title: "Comfy Router リクエストのキューイング"
 sidebarTitle: "キューのリクエスト"
 description: "Comfy Router の実行を送信してステータスをポーリングし、後からキューのルートまたは Python / TypeScript SDK で結果を収集またはキャンセルします。"
-translationSourceHash: 1cb97acd
+translationSourceHash: 8ded9cb3
 translationFrom: development/comfy-router/queue.mdx
 translationBlockHashes:
   "_intro": bb9adff0
@@ -10,11 +10,12 @@ translationBlockHashes:
   "Queue routes": e666df87
   "Submit and collect a request": 8e776a91
   "Queue response shapes": 5d24692b
-  "Save outputs to your workspace": fd6ac22c
+  "Save outputs to your workspace": 457a3264
   "Idempotency and billing": 13db3c04
   "Queue error responses": 20a13cff
   "Next": af716b3d
 ---
+
 
 `POST /v2/models/{provider}/{model}` は、モデルの処理が完了するまで接続を保持します。キュー配信は同じモデル ID と同じネイティブなリクエストボディを受け取りますが、Router が実行を受理した時点で応答を返します。`request_id` をすぐに受け取り、準備ができたときに同じプロセスまたは別のプロセスから結果を取得します。
 
@@ -268,7 +269,7 @@ async with AsyncComfy() as client:
 
 ## 出力をワークスペースに保存する
 
-キューに入った結果のリンクは 24 時間で失効します。生成されたファイルを Comfy Cloud ワークスペースに保持するには、キューの送信時に `persist_outputs=true` を送ります。
+キューの結果リンクは 24 時間で失効します。生成されたファイルを Comfy Cloud ワークスペースに保持するには、キュー送信時に `persist_outputs=true` を送信します。
 
 ```bash
 curl "$BASE/requests?persist_outputs=true" \
@@ -280,21 +281,30 @@ curl "$BASE/requests?persist_outputs=true" \
 
 [リクエストの送信と収集](#リクエストの送信と収集) と同じ `$BASE`（`https://api.comfy.org/v2/models/{provider}/{model}`）を使用します。リクエストボディは変更されません。
 
-実行が成功すると、Router は生成された各メディアファイルをそのワークスペースのアセットにコピーします。ファイル名は `output-1.jpg`、`output-2.png` などのようになります。数字は出力の位置を表し、拡張子はファイルに一致します。各アセットには `source:router-api` タグが付与され、`router` メタデータ（`model`、`request_id`、`output_index`）が含まれるため、リクエストと突き合わせることができます。ファイルは他のワークスペース出力アセットと同様に保持され、24 時間の結果リンクとともに失効することはありません。
+実行が成功すると、Router は生成された各メディアファイルをそのワークスペースのアセットにコピーします。ファイル名は `output-1.jpg`、`output-2.png` などになります。番号は出力の位置を示し、拡張子はファイルに一致します。各アセットには `source:router-api` タグが付けられ、`router` メタデータ（`model`、`request_id`、`output_index`）が含まれるため、リクエストと突き合わせることができます。ファイルは他のワークスペース出力アセットと同様に保持され、24 時間の結果リンクとともに失効することはありません。
 
-生成の課金は、このフラグを付けないキューの実行と同じです。保存はリクエストがすでに完了し課金された後に実行されるため、保存が失敗しても課金、リクエストのステータス、収集する結果は変わりません。ステータスおよび結果のレスポンスには、アセット ID や保存ステータスは含まれません。ファイルはワークスペースのアセットで確認してください。短命なリンクがまだ必要な場合は、結果を速やかに収集してください。
+保存されたファイルを一覧表示するには、Comfy Cloud のアセット API を使用し、同じ API キーでワークスペースのアセットをそのタグでフィルタします:
+
+```bash
+curl "https://cloud.comfy.org/api/assets?include_tags=source:router-api" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+一覧はデフォルトで 1 ページあたり 20 アセットを、新しい順に返します。レスポンスに `has_more: true` が含まれる場合は、`offset` を追加して次のページをリクエストします（例: `&offset=20`、次に `&offset=40`）。`has_more` が `false` になるまで繰り返します。`limit` でページサイズを最大 500 まで増やせます。オフセットページはスナップショットではありません。ページを進めている間にアセットが削除されると、後続のページがずれて 1 件スキップされることがあります。すべてのアセットが必要な場合は、最初から一覧を取得し直してください。
+
+生成の課金は、このフラグを付けないキューの実行と同じです。保存は、リクエストがすでに完了して課金された後に実行されるため、保存が失敗しても課金、リクエストのステータス、収集する結果は変わりません。ステータスおよび結果のレスポンスにはアセット ID や保存ステータスが含まれないため、リクエストが `COMPLETED` と表示された後も保存が進行中である可能性があります。一覧には以前のリクエストで保存されたファイルも含まれるため、アセットをこのリクエストに照合するには、その `router` メタデータの `request_id` を使用します。結果を収集した直後に、このリクエストの `request_id` を持つアセットがない場合は、保存に失敗したと判断する前に待ってから再度一覧を取得してください。短命なリンクがまだ必要な場合は、結果を速やかに収集してください。
 
 保存は、完了した出力に生成済みメディア URL が含まれるキューの実行に適用されます。インラインバイトのみを返すモデルなど、一部のモデルはこの方法で保存できません。実行を保存できない場合でも、生成は完了し、通常どおり収集できます。1 回のリクエストで保存できるファイルは最大 16 個で、各ファイルは最大 512 MiB です。
 
-省略、または `false`（デフォルト）: 何も保存されません。`true` と `false` のみが受け付けられ、それ以外の値は `400` で拒否され、`error_type: invalid_input` が返ります。同期ルートはこのオプションをサポートしていません。`POST /v2/models/{provider}/{model}` に `persist_outputs=true` を指定すると `400` で拒否され、`error_type: invalid_input` が返ります。キューの送信を使用してください。
+省略、または `false`（デフォルト）: 何も保存されません。`true` と `false` のみが受け付けられ、それ以外の値は `400` で拒否され、`error_type: invalid_input` が返ります。同期ルートはこのオプションをサポートしていません。`POST /v2/models/{provider}/{model}` に `persist_outputs=true` を指定すると `400` で拒否され、`error_type: invalid_input` が返ります。キュー送信を使用してください。
 
 ゼロデータリテンションが有効なワークスペースは出力を保存できず、`403` で拒否され `error_type: persist_outputs_forbidden` が返ります。何もキューに追加されず、課金もされません。保存せずにリクエストを実行するには `persist_outputs` を付けずに再送信するか、ワークスペース管理者にワークスペースの保持設定について問い合わせてください。ワークスペースの保持設定をまだ確認できない場合、送信は `503` で拒否され `error_type: service_unavailable` が返ります。バックオフして再試行してください。
 
 同じ `Idempotency-Key` での再送信では、オリジナルと同じ `persist_outputs` 値を送る必要があり、そうでない場合は `409` で拒否されます。
 
-Python および TypeScript SDK の `submit()` ヘルパーはこのオプションを受け取りません。上記の curl の例のように、キューの送信時にクエリパラメーターとして送ってください。
+Python および TypeScript SDK の `submit()` ヘルパーはこのオプションを受け取りません。上記の curl の例のように、キュー送信時にクエリパラメーターとして送信してください。
 
-[API リファレンス](/ja/development/comfy-router/reference#エンドポイント)では、キューの送信時のパラメーターについて説明しています。
+[API リファレンス](/ja/development/comfy-router/reference#エンドポイント)では、キュー送信時のパラメーターについて説明しています。
 
 ## 冪等性と課金
 

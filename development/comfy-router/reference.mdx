@@ -602,7 +602,7 @@ The partner model's native JSON input, identical to the body the synchronous rou
 
 **Collect the result of one submitted request.**
 
-The collect endpoint. On a request that has finished successfully it returns the partner model's own native output, byte for byte what the synchronous route's `200` carries for the same model and the same input - so the two delivery modes produce one result shape and a caller can move between them without a second parser.
+The collect endpoint. On a request that has finished successfully it returns the partner model's own native output, byte for byte what the synchronous route's `200` carries for the same model and the same input - so the two delivery modes produce one result shape and a caller can move between them without a second parser. On a request admitted with `persist_outputs: true` that `200` carries no Router field for the output save, for the same reason: the body is never re-enveloped, not even to report it. Read the save's outcome from `X-Comfy-Asset-Save-Status`/`X-Comfy-Asset-Outputs`/`X-Comfy-Assets` on this same `200`, or from `asset_save_status`/`asset_outputs`/`assets` on the status read, which carries them in its own body and stays readable once this route answers a settled request `410 result_expired`.
 
 **Parameters**
 
@@ -629,7 +629,7 @@ The collect endpoint. On a request that has finished successfully it returns the
 <ResponseField name="200" type="RouterModelOutput">
   OK - the result stored for a request that produced one - a request that completed successfully, or a terminal one that carries both a recorded charge and a stored result - returned unchanged under the partner's own media type, exactly as the synchronous route's `200` returns it, and under the same provider-selection contract the submit accepted: without `model_provider`, or with `model_provider` and `strict_mode=false` (the default, translated back into this model's native contract when possible, falling back to the alternate provider's own raw response on a translation failure - logged, never silent), the shape is this model's own native output; with `strict_mode=true` it is the alternate provider's response returned unchanged. For a model whose partner answers a generation directly as bytes, the body is those bytes under the partner's own `Content-Type` rather than `application/json`; branch on the response `Content-Type` and do not assume a JSON document.
 
-  Body: [`RouterModelOutput`](#routermodeloutput) or raw bytes (`*/*`) -- Headers: `X-Comfy-Request-Id`, `X-Content-Type-Options`, `X-Comfy-Credits-Used`
+  Body: [`RouterModelOutput`](#routermodeloutput) or raw bytes (`*/*`) -- Headers: `X-Comfy-Request-Id`, `X-Content-Type-Options`, `X-Comfy-Credits-Used`, `X-Comfy-Asset-Save-Status`, `X-Comfy-Asset-Outputs`, `X-Comfy-Assets`
 </ResponseField>
 
 <ResponseField name="202" type="RouterQueueStatusResponse">
@@ -1257,6 +1257,20 @@ Raised by Router itself, before or around the call to the model.
   Sent on: `409`, `502`, `504`
 </ResponseField>
 
+<ResponseField name="X-Comfy-Asset-Outputs" type="string">
+  One JSON-encoded string holding an array of `RouterAssetOutput` - decode it with a JSON parser rather than splitting it, as `X-Comfy-Router-Dropped-Params` is decoded.
+</ResponseField>
+
+<ResponseField name="X-Comfy-Asset-Save-Status" type="RouterAssetSaveStatus">
+  Mirrors `asset_save_status` on the queued status read, for the one response that cannot carry it in its own body: the collect route's `200`, whose body is the partner model's own native output - never re-enveloped with Router's own fields, even for a `persist_outputs` request.
+
+  Type: [`RouterAssetSaveStatus`](#routerassetsavestatus)
+</ResponseField>
+
+<ResponseField name="X-Comfy-Assets" type="string">
+  One JSON-encoded string holding an array of `RouterAsset`, mirroring `assets` on the queued status read for the same reason `X-Comfy-Asset-Outputs` exists.
+</ResponseField>
+
 <ResponseField name="X-Comfy-Credits-Used" type="string">
   What this run cost, in Comfy credits, priced from the same rate card the charge itself is billed against - so a caller needs no price table of its own, and on a run that reached the provider through more than one billed call it is their sum rather than the last one.
 </ResponseField>
@@ -1645,6 +1659,52 @@ Request body for a Kling 4.0 text-to-video generation. `settings.duration` and `
 <ResponseField name="options" type="object">
   General configuration such as watermark options. `options.callback_url` and `options.external_task_id` are not supported on Kling 4.0; Comfy Router refuses a request that sets either inside `options`. A top-level `callback_url` or `external_task_id` is not part of this schema and is removed before the request reaches Kling. An explicit null `options` is treated as absent, as the /proxy Kling 4.0 check and Kling do.
 </ResponseField>
+
+### RouterAsset
+
+One saved output, named by the asset id it was imported as, on `RouterQueueStatusFields.assets`. A convenience over `asset_outputs`, carrying one entry for every output whose `RouterAssetOutput.status` is `saved`, in the same order.
+
+**Fields**
+
+<ResponseField name="asset_id" type="string" required>
+  The id of the asset in the Cloud asset library.
+</ResponseField>
+
+### RouterAssetOutput
+
+One generated output's own save outcome, on `RouterQueueStatusFields.asset_outputs`. Router-authored only - `reason` is never partner text, output content or a URL.
+
+**Fields**
+
+<ResponseField name="output_index" type="integer" required>
+  The output's position in the request's own output document, the same index that output is addressed by elsewhere in that document.
+</ResponseField>
+
+<ResponseField name="status" type="RouterAssetOutputStatus" required>
+  Whether one generated output was saved, on `RouterAssetOutput.status`. Always a final answer for that one output - never `pending` or `saving`, which describe the save as a whole (`RouterAssetSaveStatus`) rather than any one output's own outcome.
+
+  Type: [`RouterAssetOutputStatus`](#routerassetoutputstatus)
+</ResponseField>
+
+<ResponseField name="asset_id" type="string">
+  The id of the asset this output was saved as, in the Cloud asset library. Present only when `status` is `saved`.
+</ResponseField>
+
+<ResponseField name="reason" type="string">
+  A Router-authored reason this output was not saved. Present only when `status` is not `saved`.
+</ResponseField>
+
+### RouterAssetOutputStatus
+
+Whether one generated output was saved, on `RouterAssetOutput.status`. Always a final answer for that one output - never `pending` or `saving`, which describe the save as a whole (`RouterAssetSaveStatus`) rather than any one output's own outcome.
+
+Type: `string`
+
+### RouterAssetSaveStatus
+
+Where the save of a `persist_outputs` request's generated output stands, on `RouterQueueStatusFields.asset_save_status`. `pending` - admitted, the save has not started. `saving` - started, not finished. `saved` - every output was saved. `failed` - no output was saved. `partial` - some outputs were saved and some were not; see `asset_outputs` for which and why. `not_applicable` - there was nothing to save: the run failed or was cancelled, or the workspace is under zero data retention. A save that is `failed` or `partial` never changes the request's own `status` or `error_type`, the charge, or the stored result - a request that generated successfully stays `COMPLETED` with no `error_type` regardless of how its save ended.
+
+Type: `string`
 
 ### RouterBilledWorkspace
 
@@ -2104,6 +2164,24 @@ The half of `RouterQueueStatusResponse` that is not the URL block: one queued re
   Present only on a `COMPLETED` request that did not succeed, carrying the same coarse bucket the result read puts on `X-Comfy-Error-Type` when it returns that failure. It is what distinguishes a terminal request that succeeded from one that failed or was cancelled - there is no separate terminal status for either - and it is absent on success rather than null, so branch on its presence.
 
   Type: [`RouterErrorType`](#routererrortype)
+</ResponseField>
+
+<ResponseField name="asset_save_status" type="RouterAssetSaveStatus">
+  Present only on a request admitted with `persist_outputs: true`; absent, not null, on every other request, which asked for no save and has nothing to report here. It and `asset_outputs`/`assets` stay readable for a request whose stored result has since aged out - including one the collect route now answers `410 result_expired` - so this status read is where a save's outcome remains visible after the generated output itself is gone from Comfy. A save that is `failed` or `partial` never changes this request's own `status` or `error_type`, the charge, or the stored result.
+
+  Type: [`RouterAssetSaveStatus`](#routerassetsavestatus)
+</ResponseField>
+
+<ResponseField name="asset_outputs" type="array of RouterAssetOutput">
+  Present only alongside `asset_save_status`, and only once the save has looked at the output document - absent, or empty, while `asset_save_status` is `pending`. One entry per generated output, naming whether that output was saved and, when it was not, a Router-authored reason. Carries the same outputs as `assets` plus that reason.
+
+  Type: array of [`RouterAssetOutput`](#routerassetoutput)
+</ResponseField>
+
+<ResponseField name="assets" type="array of RouterAsset">
+  Present only alongside `asset_save_status`. One entry for every output `asset_outputs` reports `saved`, in the same order, naming only the asset id - a convenience for a caller that needs no more than the ids of what was saved. A caller that also needs to know about an output that was not saved reads `asset_outputs` instead.
+
+  Type: array of [`RouterAsset`](#routerasset)
 </ResponseField>
 
 ### RouterQueueStatusResponse
