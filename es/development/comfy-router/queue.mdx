@@ -2,7 +2,7 @@
 title: "Poner en cola solicitudes de Comfy Router"
 sidebarTitle: "Solicitudes en cola"
 description: "Envía una ejecución de Comfy Router, consulta su estado y recógela o cancélala después con las rutas de cola o los SDK de Python y TypeScript."
-translationSourceHash: 1cb97acd
+translationSourceHash: 8ded9cb3
 translationFrom: development/comfy-router/queue.mdx
 translationBlockHashes:
   "_intro": bb9adff0
@@ -10,11 +10,12 @@ translationBlockHashes:
   "Queue routes": e666df87
   "Submit and collect a request": 8e776a91
   "Queue response shapes": 5d24692b
-  "Save outputs to your workspace": fd6ac22c
+  "Save outputs to your workspace": 457a3264
   "Idempotency and billing": 13db3c04
   "Queue error responses": 20a13cff
   "Next": af716b3d
 ---
+
 
 `POST /v2/models/{provider}/{model}` mantiene la conexión abierta hasta que el modelo termina. La entrega en cola usa el mismo ID de modelo y el mismo cuerpo de solicitud nativo, pero responde en cuanto Router ha admitido la ejecución. Recibes un `request_id` de inmediato y recuperas el resultado cuando está listo, desde el mismo proceso o desde otro.
 
@@ -278,13 +279,22 @@ curl "$BASE/requests?persist_outputs=true" \
   -d '{"prompt": "a red teapot on a windowsill, morning light"}'
 ```
 
-Usa el mismo `$BASE` que en [Enviar y recopilar una solicitud](#enviar-y-recoger-una-solicitud): `https://api.comfy.org/v2/models/{provider}/{model}`. El cuerpo de la solicitud no cambia.
+Usa el mismo `$BASE` que en [Enviar y recoger una solicitud](#enviar-y-recoger-una-solicitud): `https://api.comfy.org/v2/models/{provider}/{model}`. El cuerpo de la solicitud no cambia.
 
 Después de una ejecución correcta, Router copia cada archivo multimedia generado en los recursos de ese espacio de trabajo. Los archivos se nombran `output-1.jpg`, `output-2.png`, etcétera. El número es la posición de la salida y la extensión coincide con el archivo. Cada recurso se etiqueta con `source:router-api` e incluye metadatos de `router` (`model`, `request_id` y `output_index`) para que puedas relacionarlo con la solicitud. Los archivos se conservan como otros recursos de salida del espacio de trabajo; no vencen con los enlaces a resultados de 24 horas.
 
-La generación se factura igual que una ejecución en cola sin la opción. El guardado se ejecuta después de que la solicitud ya haya finalizado y se haya cobrado, así que un guardado que falla no cambia el cargo, el estado de la solicitud ni el resultado que recoges. Las respuestas de estado y resultado no incluyen IDs de recursos ni un estado de guardado. Busca los archivos en los recursos del espacio de trabajo. Recoge el resultado cuanto antes si aún necesitas los enlaces de corta duración.
+Para listar los archivos guardados, filtra los recursos del espacio de trabajo por esa etiqueta con la API de recursos de Comfy Cloud, usando la misma clave API:
 
-El guardado se aplica a las ejecuciones en cola cuya salida finalizada incluye una URL de medios generados. No es posible guardar algunos modelos de esta manera, incluidos los que solo devuelven bytes en línea. Si no es posible guardar una ejecución, la generación se completa igualmente y se puede recoger como de costumbre. Se guardan como máximo 16 archivos por solicitud, y cada archivo puede pesar hasta 512 MiB.
+```bash
+curl "https://cloud.comfy.org/api/assets?include_tags=source:router-api" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+El listado devuelve 20 recursos por página de forma predeterminada, más recientes primero. Cuando la respuesta tenga `has_more: true`, solicita la página siguiente añadiendo `offset` (por ejemplo `&offset=20` y luego `&offset=40`) hasta que `has_more` sea `false`. Puedes aumentar el tamaño de página con `limit`, hasta 500. Las páginas por desplazamiento no son una instantánea: si un recurso se elimina mientras avanzas por las páginas, una página posterior se desplaza y puede saltarse uno. Vuelve a listar desde el principio cuando necesites todos los recursos.
+
+La generación se factura igual que una ejecución en cola sin la opción. El guardado se ejecuta después de que la solicitud ya haya finalizado y se haya cobrado, así que un guardado que falla no cambia el cargo, el estado de la solicitud ni el resultado que recoges. Las respuestas de estado y resultado no incluyen IDs de recursos ni un estado de guardado, así que el guardado puede seguir en progreso después de que la solicitud indique `COMPLETED`. Relaciona los recursos con esta solicitud mediante el `request_id` de sus metadatos de `router`, ya que el listado también contiene archivos guardados por solicitudes anteriores. Si ningún recurso lleva el `request_id` de esta solicitud justo después de recoger el resultado, espera y vuelve a listar antes de suponer que el guardado falló. Recoge el resultado cuanto antes si aún necesitas los enlaces de corta duración.
+
+El guardado se aplica a las ejecuciones en cola cuya salida finalizada incluye una URL de medios generados. Algunos modelos no se pueden guardar de esta manera, incluidos los que solo devuelven bytes en línea. Si una ejecución no se puede guardar, la generación se completa igualmente y se puede recoger como de costumbre. Se guardan como máximo 16 archivos por solicitud, y cada archivo puede pesar hasta 512 MiB.
 
 Omitido, o `false` (el valor predeterminado): no se guarda nada. Solo se aceptan `true` y `false`; cualquier otro valor se rechaza con `400` y `error_type: invalid_input`. La ruta síncrona no admite la opción: `persist_outputs=true` en `POST /v2/models/{provider}/{model}` se rechaza con `400` y `error_type: invalid_input`. Usa el envío en cola.
 
