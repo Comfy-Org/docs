@@ -1,0 +1,72 @@
+---
+title: "Save Comfy Router outputs to your workspace"
+sidebarTitle: "Save outputs"
+description: "Keep Comfy Router outputs with persist_outputs on queued runs, and see how long result URLs last and what Comfy keeps of inputs and outputs."
+---
+
+When you run a model through Comfy Router, the result often links to the generated files instead of carrying them, and those links expire. A [queued request](/development/comfy-router/queue)'s result stays readable for 24 hours after the request finishes, and a file link can expire sooner. To keep the files, download them when you collect the result, or ask Router to save them to your Comfy Cloud workspace when you submit the run.
+
+<Note>
+  Router saves files only from models whose result links to the generated file:
+
+  - **Black Forest Labs**: `bfl/flux-2-pro`, `bfl/flux-2-max`, `bfl/flux-pro-1.1`, `bfl/flux-pro-1.1-ultra`, `bfl/flux-kontext-pro`, `bfl/flux-kontext-max`, `bfl/flux-pro-1.0-expand`, and `bfl/flux-pro-1.0-fill`.
+  - **xAI**: every `xai/*` Grok Imagine image and video model.
+  - **HeyGen**: `heygen/starfish`.
+
+  On any other model, the run completes as usual and nothing is saved.
+</Note>
+
+## Save a run's outputs to your workspace
+
+Saving copies a run's generated files into your workspace's assets, where they don't expire with the result's links. You ask for it on the queued submit, so you need the same setup as for [queued requests](/development/comfy-router/queue#before-you-start). Add `persist_outputs=true` to the queued submit's URL, and send the same request body as without it:
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests?persist_outputs=true" \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "a red teapot on a windowsill, morning light"}'
+```
+
+Router answers `201` with the same handle as any queued submit. Follow the request as [Queued requests](/development/comfy-router/queue#check-the-status) describes. Saving doesn't change what the run is charged. For prices and credit amounts, see [Comfy Router pricing](https://router.comfy.org/pricing/).
+
+Keep these rules in mind when you send the option:
+
+- `persist_outputs` takes only `true` or `false`. Any other value is refused with `400` and `invalid_input`. Leaving it out is the same as `false`.
+- Only the queued submit accepts it. The synchronous route, `POST /v2/models/{provider}/{model}`, refuses `persist_outputs=true` with `400` and `invalid_input`, and runs nothing.
+- A retry with the same `Idempotency-Key` must send the same `persist_outputs` value as the original. A different value is refused with `409`.
+
+## Find saved outputs in your workspace
+
+Router saves the files after the request finishes, into the assets of the workspace behind your key. Each file is an output asset:
+
+- **Name**: `output-1`, `output-2`, and so on, in the order the files appear in the result, with an extension that matches the file, such as `output-1.png`.
+- **Tag**: `source:router-api`.
+- **Metadata**: a `router` object with the `model`, the `request_id`, and the `output_index`, so you can match the asset to its request.
+
+Router saves at most 16 files from one request, and each file can be up to 512 MiB. Saved assets have no expiry date, so they stay in the workspace until you delete them.
+
+The status read and the result don't report whether the save worked, and they don't include asset IDs. To confirm the save, look for the files in the workspace's assets. A save that fails doesn't change the request's status, its charge, or the result you collect, so collect the result as usual and download the files if they're missing from the workspace.
+
+## Handle a refused save
+
+Router checks `persist_outputs=true` before it queues the request, so a refused submit queues nothing and charges nothing:
+
+- **`403` with `persist_outputs_forbidden`**: the workspace has zero data retention enabled, so it can't save outputs. Submit again without `persist_outputs` to run the request without saving, or ask your workspace admin about the workspace's retention setting.
+- **`503` with `service_unavailable`**: Router couldn't confirm the workspace's retention setting yet. Retry the submit after a short wait.
+
+## Download results before their URLs expire
+
+A result's file URLs don't last as long as the result itself. Router copies some models' files onto Comfy storage and puts a signed Comfy URL in the result. That URL lasts at most 24 hours from when Router signs it, and 12 hours for some models, such as `minimax/*`. A URL that the provider hosts follows the provider's own expiry, which can be much shorter.
+
+On a queued request, a result that still holds a provider's URL can be collected for only 5 minutes after the request finishes. After that, the collect answers `410` with `result_expired`.
+
+Download each file when you collect the result, instead of storing the URL. [Result assets](/development/comfy-router/reference#result-assets) lists which models' files Router copies and how long each URL lasts.
+
+## Know what Comfy keeps
+
+Comfy keeps a queued request's input and result only for as long as it needs to run the request and return the result to you:
+
+- **Input and result**: Router keeps them for 24 hours after the request finishes. After that, it clears both. The status read still answers, and the collect answers `410` with `result_expired`.
+- **Zero data retention**: if your workspace has zero data retention enabled, Router clears a queued request's input when the request finishes. It clears the result from 10 minutes after you first collect it, or from 1 hour after the request finishes if you never collect it. Store the result on your side when you first collect it.
+- **Saved assets**: the files you saved with `persist_outputs` stay in your workspace until you delete them.

@@ -1,59 +1,107 @@
 ---
 title: "Comfy Router realtime models"
 sidebarTitle: "Realtime models"
-description: "Open live sessions with Genie 4, the fal world models, and Grok Voice through Comfy Router: WebSocket sessions, WebRTC signalling, authentication, limits, and billing."
+description: "Open live Comfy Router sessions with Genie 4, Grok Voice, and the fal world models over WebSocket or WebRTC, with session limits and billing."
 ---
 
-Most Router models take one request and return a finished result. Realtime models instead hold a live session: you send input while the model runs and receive its output as it is produced. Router serves them on two surfaces:
+Comfy Router serves a few models as live sessions instead of single requests: you can steer a Genie 4 world with key presses, talk with Grok Voice, or stream a fal world model to a browser. A session holds a connection open and bills for every second it runs, so each model has a maximum session length, and Router checks your balance before it opens one. Find the model in the catalog, plan its length and cost, then open its session over WebSocket or WebRTC.
 
-| Model | What it does | Surface |
-| --- | --- | --- |
-| `google/genie-4` | Genie 4 interactive world model, steered by keys and text | WebSocket session, `GET /v2/realtime/google/google/genie-4` |
-| `xai/grok-voice/realtime` | Grok Voice speech-to-speech conversation | WebSocket session, `GET /v2/realtime/fal/xai/grok-voice/realtime` |
-| `fal-ai/abot-world-0` | Interactive world model, video over WebRTC | WebRTC signalling, `POST /v2/realtime/wma/fal` |
-| `fal-ai/lingbot-world-2` | Interactive world model, video over WebRTC | WebRTC signalling, `POST /v2/realtime/wma/fal` |
+## Find realtime models
 
-All four are billed **per second of session time**, drawn from the same workspace credit balance as other Router calls. See [Router pricing](/development/comfy-router/pricing) for rates. A session needs a funded workspace: with no credits, opening one is refused with `402`.
+Before you open a session, make sure you have:
+
+- **A Comfy API Key saved in `COMFY_API_KEY`**: A key from your Comfy workspace.
+- **Comfy Credits in that workspace**: A balance above zero.
+
+<Tip>
+  A variable you set with `export` lasts only for the current terminal session. To keep it, add the `export` line to your shell profile.
+</Tip>
+
+Each realtime model is a catalog entry with a `realtime` block that says how to open its session. `POST /v2/models/{provider}/{model}` doesn't run a realtime model and answers `model_not_found`. These realtime models are in the catalog:
+
+| Model | Catalog ID | What it does | Session route | Longest session |
+| --- | --- | --- | --- | --- |
+| Genie 4 | `google/genie-4` | Interactive world, steered by keys and text | WebSocket, `GET /v2/realtime/google/google/genie-4` | 120 seconds |
+| Grok Voice | `xai/grok-voice` | Speech-to-speech conversation | WebSocket, `GET /v2/realtime/fal/xai/grok-voice/realtime` | 30 minutes |
+| `fal-ai/abot-world-0` | `fal-ai/abot-world-0` | Interactive world model, video over WebRTC | WebRTC signalling, `POST /v2/realtime/wma/fal` | 480 seconds |
+| `fal-ai/lingbot-world-2` | `fal-ai/lingbot-world-2` | Interactive world model, video over WebRTC | WebRTC signalling, `POST /v2/realtime/wma/fal` | 480 seconds |
+
+In the full catalog, `GET /v2/models`, a realtime model is an entry with a `realtime` block, and Router lists one only while its session route serves it. To read one model's block, fetch its catalog entry. The request authenticates your key and spends no credits, so it also confirms your setup before you open a paid session:
+
+```bash
+curl https://api.comfy.org/v2/models/google/genie-4 \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+When it works, the response is the model's catalog entry, and its `realtime` block reads:
+
+```json
+{
+  "connect_url": "/v2/realtime/google/google/genie-4",
+  "method": "GET",
+  "transport": "websocket",
+  "wire_format": "json",
+  "auth": ["x-api-key", "comfy-realtime.v1", "comfy-bearer"],
+  "billing_unit": "per_second",
+  "max_session_seconds": 120
+}
+```
+
+`connect_url` is a path on the host you read the catalog from: use `wss://` for a `GET` WebSocket upgrade and `https://` for a `POST`. `wire_format` is the message encoding, `json` or `msgpack`. `max_session_seconds` is the longest one session can run. A `401` means Router doesn't accept the key.
 
 <Note>
-  The WebSocket path is `/v2/realtime/{provider}/{model}`, where `{provider}` is the broker that serves the model and `{model}` is the full model id. That is why `google` appears twice in the Genie 4 path.
+  In a WebSocket route, `{provider}` names the service that serves the model and the rest is the model's endpoint ID. That is why `google` appears twice in the Genie 4 path.
 </Note>
 
-## Authentication
+## Plan session length and cost
+
+Every realtime session bills per second of session time, from the same workspace Comfy Credits as other Router calls. Per-second rates are on [router.comfy.org/pricing](https://router.comfy.org/pricing/), and [Billing](/development/comfy-router/billing#check-how-router-prices-a-run) gives the credit conversion. When your balance is zero or less, Router refuses to open a session with `402`.
+
+Over WebSocket, these rules apply:
+
+- **Concurrency**: Your workspace can hold one live session at a time.
+- **Billing unit**: A session bills whole seconds, rounded up, with a minimum of one second.
+- **Balance checks**: Router caps a session at the time your balance covers, and re-checks your balance every 15 seconds. If your balance drops, Router shortens the session to match.
+- **When your credits run out**: When your balance can't cover one more second, or the account is blocked, Router drops the connection without a close frame. Most clients report close code `1006`. If you ran out of credits, top up before you reconnect.
+- **When billing starts**: It depends on the model, as each model's section below says.
+
+Over WebRTC, the video streams directly between your browser and fal, so Router can't stop a session once it starts. These rules apply:
+
+- **Billing**: Each WebRTC session bills its full 480 seconds, even when you close it early.
+- **Balance check**: To open a WebRTC session, your balance must cover 480 seconds of the new session plus 480 seconds of every WebRTC session your workspace already has open.
+- **Concurrency**: Your workspace can hold two WebRTC sessions at a time.
+
+## Authenticate a session
 
 Realtime routes accept the same credentials as other Router calls.
 
-- **From a server**, send your API key in `X-API-Key: comfyui-...` or `Authorization: Bearer comfyui-...` on the WebSocket upgrade request or the signalling request. Keep API keys on your server; never ship them to a browser.
-- **From a browser**, a WebSocket cannot set request headers. A browser signed in to a Comfy account passes its Firebase ID token in the subprotocol offer instead, alongside `comfy-realtime.v1`:
+- **From a server**, send your API key in `X-API-Key: comfyui-...` or `Authorization: Bearer comfyui-...` on the WebSocket upgrade request or the signalling request. Keep API keys on your server. Don't ship them to a browser.
+- **From a browser**, a WebSocket can't set request headers. A browser signed in to a Comfy account passes its Firebase ID token in the subprotocol offer instead, alongside `comfy-realtime.v1`:
 
   ```js
   const ws = new WebSocket(url, ["comfy-realtime.v1", "comfy-bearer." + idToken]);
   ```
 
-  The token must be an unexpired Firebase ID token. API keys are never accepted this way, and credentials are never accepted in the URL query string. An offer that carries `comfy-bearer.` without `comfy-realtime.v1` is refused with `400` before any session opens. When you offer `comfy-realtime.v1`, the server selects it in the `101` response.
+  The token must be an unexpired Firebase ID token. Router never accepts an API key this way, and never accepts a credential in the URL query string. An offer that carries `comfy-bearer.` without `comfy-realtime.v1` is refused with `400` before any session opens.
 
-  The subprotocol offer applies to the WebSocket sessions only. WebRTC signalling is ordinary HTTP, so a browser sends `Authorization: Bearer <Firebase ID token>` as a header there.
+  The subprotocol offer applies to WebSocket sessions only. A WebRTC model's catalog entry lists `x-api-key` as its only credential, so send WebRTC signalling through your server, as [Open a WebRTC world-model session](#open-a-webrtc-world-model-session) shows.
 
-## WebSocket sessions
+## Open a WebSocket session
 
-Open a session with a WebSocket upgrade to `wss://api.comfy.org/v2/realtime/{provider}/{model}`. Router authenticates the upgrade, checks your balance, and relays frames between your client and the model for the life of the session.
+Genie 4 and Grok Voice run over WebSocket. Open a session with a WebSocket upgrade to `wss://api.comfy.org` plus the model's `connect_url`. Router authenticates the upgrade, checks your balance, and relays messages between your client and the model until the session ends. If your workspace already has a live session, Router refuses a second upgrade with `429` and `code: router.realtime.session_already_live`. Close the first session before you open another.
 
-### Session rules
+### Run Genie 4
 
-- **One live WebSocket session per workspace.** A second upgrade while one is live is refused with `429` and `code: router.realtime.session_already_live`. Close the first session before opening another.
-- **Metering starts with the first frame.** Billing runs in whole seconds, with a minimum of one second. For `google/genie-4`, billing starts when the model sends its first frame; if the session ends before that, within the first 20 seconds, it is not billed. If no frame has arrived after 20 seconds, billing counts from the moment the upgrade succeeded. Other models are billed from the `101`.
-- **Balance is re-checked while the session runs.** Router meters the session and re-checks your balance every 15 seconds. If the balance still covers some time, the session's cap is shortened to match (a Genie 4 session then ends at that cap with `1000`). When the balance can no longer cover even one more second, or the account is blocked, Router drops the connection without a close frame (most clients report close code `1006`). If you ran out of credits, top up before reconnecting. A session's maximum length is also shortened up front to what your balance covers.
+`google/genie-4` generates an interactive world from a text prompt, and you move through it with key presses. A session runs for at most 120 seconds, or less when your balance covers less. Billing starts when the model sends its first video frame. A session that ends within its first 20 seconds, before the first frame, isn't billed. If no frame arrives within 20 seconds, billing counts from the moment the upgrade succeeded.
 
-### Genie 4
-
-`google/genie-4` generates an interactive world from a text prompt that you then move through with key presses. It accepts **text frames only**, each a JSON object with an `event_type`. A binary frame, or a message over 64 KiB, ends the session.
+Genie 4 accepts **text frames only**, each a JSON object with an `event_type`. A binary frame, or a message over 64 KiB, ends the session.
 
 | `event_type` | Fields | Notes |
 | --- | --- | --- |
-| `world_setup` | `world_prompt: { "text": "..." }` | Must be the first event. The prompt is required, non-empty and at most 8 KiB. Text only: a `reference_image` or any image or video field is refused. Repeating the same `world_setup` is ignored; sending one with a different prompt ends the session. |
-| `user_action` | `action`, `input` | `action` is `key_down`, `key_up` or `key_click`. `input` is one of the ten keys below. |
+| `world_setup` | `world_prompt: { "text": "..." }` | Send it before any `user_action` or `input`. The prompt is required, non-empty, and at most 8 KiB. Text only: a `reference_image` or any image or video field is refused. Repeating the same `world_setup` is ignored. Sending one with a different prompt ends the session. |
+| `user_action` | `action`, `input` | `action` is `key_down`, `key_up`, or `key_click`. `input` is one of the ten keys below. |
 | `input` | `content: [{ "type": "text", "text": "..." }]` | Steers the world with text. Text parts only, each at most 8 KiB. |
-| `interaction.complete` | none | Ends the session gracefully. Send it with no other fields. |
+| `interaction.complete` | none | Ends the session cleanly. Send it with no other fields. |
 
 The ten keys a `user_action` can name:
 
@@ -63,15 +111,23 @@ The ten keys a `user_action` can name:
 | Camera | `arrow_up`, `arrow_down`, `arrow_left`, `arrow_right` |
 | Actions | `space`, `key_e` |
 
-Any other event type, field or key, a `user_action` or `input` before `world_setup`, or a sustained flood of events (beyond a burst of about 120, then about 60 per second) ends the session with close code `1008` (policy violation). Nothing in the refused message reaches the model.
+These end the session with close code `1008` (policy violation):
+
+- Any other event type, field, or key.
+- A `user_action` or `input` before `world_setup`.
+- More than a burst of about 120 events, then about 60 per second.
+
+Nothing in the refused message reaches the model.
 
 The model's own events come back on the same socket. A session ends:
 
-- after the model's `interaction.completed` event, with close code `1000`;
-- after the model's `error` event, with the provider's close code or `1011`;
-- at the **120-second** session cap (or sooner, if your balance covers less), with close code `1000`.
+- After the model's `interaction.completed` event, with close code `1000`.
+- After the model's `error` event, with the provider's close code or `1011`.
+- At the session's cap, with close code `1000`.
 
-Error text in the model's events can be replaced with a generic message before it reaches you.
+The text in a model's `error` event can be a generic message, so don't rely on its wording.
+
+Each tab below opens a Genie 4 session. Pick the one for where your code runs: Python on a server with an API key, or a browser signed in to a Comfy account.
 
 <CodeGroup>
 
@@ -175,21 +231,27 @@ ws.addEventListener("close", (e) => console.log("closed", e.code));
 
 </CodeGroup>
 
-The browser example sends one `key_down` and one `key_up` per physical key press and skips auto-repeat, which keeps it well inside the event rate.
+The browser example sends one `key_down` and one `key_up` per physical key press and skips auto-repeat, so it stays under the Genie 4 event rate limit.
 
-### Grok Voice
+### Talk with Grok Voice
 
-`xai/grok-voice/realtime` is a speech-to-speech conversation. The session speaks fal's realtime wire format: send each event as a [MessagePack](https://msgpack.org)-encoded binary frame; responses arrive as MessagePack binary frames or JSON text frames. The events inside are xAI's realtime voice events.
+Grok Voice (`xai/grok-voice`) is a speech-to-speech conversation. A session runs for at most 30 minutes, or less when your balance covers less. Billing starts when the upgrade succeeds. At the cap, Router closes the connection without a close frame.
 
-You can send these client events: `session.update`, `x-fal-session.configure`, `input_audio_buffer.append`, `input_audio_buffer.commit`, `input_audio_buffer.clear`, `conversation.item.create`, `conversation.item.delete`, `conversation.item.truncate`, `response.create` and `response.cancel`. Each event may carry only its documented fields.
+The session speaks fal's realtime wire format: send each event as a [MessagePack](https://msgpack.org)-encoded binary frame. Responses arrive as MessagePack binary frames or JSON text frames. The events inside are xAI's realtime voice events.
 
-- Tools are limited to client-executed `function` tools. Server-side tools such as MCP servers and web or X search are refused.
+You can send these client events: `session.update`, `x-fal-session.configure`, `input_audio_buffer.append`, `input_audio_buffer.commit`, `input_audio_buffer.clear`, `conversation.item.create`, `conversation.item.delete`, `conversation.item.truncate`, `response.create`, and `response.cancel`. Each event can carry only its documented fields.
+
+- Tools are limited to client-executed `function` tools. Server-side tools, such as MCP servers and web or X search, are refused.
 - Image and video content is refused anywhere in an event.
-- If `session.model` is set, it must be `grok-voice-latest`, `grok-voice-3.0` or `grok-voice-2.0`.
+- If `session.model` is set, it must be `grok-voice-latest`, `grok-voice-3.0`, or `grok-voice-2.0`.
 
-A message that breaks these rules is not forwarded and ends the session with close code `1008`. The session cap is **30 minutes**, shortened up front to what your balance covers; at the cap the connection is closed without a close frame.
+A message that breaks these rules isn't forwarded and ends the session with close code `1008`.
 
-A Grok Voice session costs **$0.0011869 per second** (about $0.0712 per minute; at 211 credits = $1, about 0.25 credits per second or 15 credits per minute). It bills for the whole time the socket is open, whether or not audio is flowing.
+<Warning>
+  Grok Voice bills for the whole time the socket is open, whether or not audio is flowing. Close the socket when the conversation ends.
+</Warning>
+
+This Node.js example sends one text turn and closes the session when the reply is done:
 
 ```js Node
 // Node 20+
@@ -234,25 +296,40 @@ ws.on("message", (data, isBinary) => {
 ws.on("close", (code) => console.log("closed", code));
 ```
 
-To send speech instead of text, stream audio with `input_audio_buffer.append` (base64 `audio`), then `input_audio_buffer.commit` and `response.create`.
+To send speech instead of text, stream audio with `input_audio_buffer.append`, then send `input_audio_buffer.commit` and `response.create`. Router passes the event's `audio` field, a base64-encoded string, to the model unchanged, so encode the audio in the input format xAI documents for its realtime voice API. The spoken reply arrives in `response.output_audio.delta` events.
 
-## WebRTC world models
+## Open a WebRTC world-model session
 
-`fal-ai/abot-world-0` and `fal-ai/lingbot-world-2` stream video over WebRTC. The media travels **directly between the browser and fal**, peer to peer; Router handles only the HTTP signalling that sets the connection up, adding fal's credentials so your client never holds them.
+`fal-ai/abot-world-0` and `fal-ai/lingbot-world-2` stream video over WebRTC. The media travels **directly between the browser and fal**, peer to peer. Router handles only the HTTP signalling that sets up the connection, and adds fal's credentials so your client never holds them. Signalling needs your API key, so send it from your server and keep the key out of the browser.
 
-Every signalling call is a `POST` to `https://api.comfy.org/v2/realtime/wma/fal` with your Comfy credential, a JSON body, and the real destination in the `x-fal-target-url` header. This is the proxy contract fal's JavaScript client uses, so you can point that client's proxy setting at this route. Only these destinations are accepted; anything else is refused with `400` and `code: router.realtime.wma_target_rejected`:
+<Warning>
+  Each WebRTC session bills its full 480 seconds, even when you close it early. Router can't stop a session once it starts.
+</Warning>
+
+Before you open a session, plan it around these rules:
+
+- **Maximum length**: Each session runs for at most 480 seconds.
+- **Billing**: A closed session still bills its full 480 seconds, because Router can't confirm that fal stopped generating. Closing the session settles the bill at once. In the close response, `settled: false` means the bill is still being finalized and lands shortly.
+- **Balance check at open**: Your balance must cover 480 seconds of the new session plus 480 seconds of every WebRTC session your workspace already has open. If it doesn't, Router refuses `/session` with `402` and `code: router.realtime.insufficient_credits`.
+- **Concurrent sessions**: A workspace can hold 2 WebRTC world-model sessions at a time. A session keeps its slot until 15 seconds after its 480-second cap has passed, even after you close it. A third `/session` is refused with `429` and `code: router.realtime.concurrency_limit`. Wait for the `Retry-After` seconds the response names, when the earliest slot frees.
+- **Closing**: fal's JavaScript client doesn't close the session for you. After you close the peer connection, send the close call yourself, or the bill settles only when the slot frees.
+- **Heartbeats**: Send one every 5 seconds, as fal's client does. Router forwards at most one per second per session, and a faster heartbeat is refused with `429` and `Retry-After: 1`. Router accepts a heartbeat or close only for a `session_id` your account opened, and answers a heartbeat for a session you closed or an unknown ID with `404` and `code: router.realtime.wma_session_not_found`.
+
+Every signalling call is a `POST` to `https://api.comfy.org/v2/realtime/wma/fal` with your Comfy credential, a JSON body, and the real destination in the `x-fal-target-url` header. This is the proxy contract fal's JavaScript client uses. Router accepts only these destinations, and refuses any other with `400` and `code: router.realtime.wma_target_rejected`:
 
 | `x-fal-target-url` | Body | Purpose |
 | --- | --- | --- |
-| `https://wma.fal.run/ice` | `{"app_id": "<model>"}` | Fetch ICE servers. Opens no session and is not billed. |
-| `https://wma.fal.run/session` | includes `"app_id": "<model>"` | Open a session. The response carries its `session_id`. |
+| `https://wma.fal.run/ice` | `{"app_id": "<model>"}` | Fetch ICE servers. Opens no session and isn't billed. |
+| `https://fal.run/<model>/ice` | none, or an `app_id` that matches `<model>` | Fetch ICE servers for one model. Opens no session and isn't billed. |
+| `https://wma.fal.run/session` | `{"app_id": "<model>", "sdp": "<offer>", "type": "offer"}` | Open a session. The answer is `{"session_id", "sdp", "type"}`. Billing starts here. |
 | `https://wma.fal.run/session/heartbeat` | `{"session_id": "<id>"}` | Keep the session alive. |
 | `https://wma.fal.run/session/close` | `{"session_id": "<id>"}` | End the session. `DELETE /v2/realtime/wma/fal` with the same body does the same. |
 
-The body must be a JSON object of at most 64 KiB with no repeated keys. Spell `app_id` and `session_id` exactly so; a different capitalization is refused with `400`.
+The body must be a JSON object of at most 64 KiB with no repeated keys. Spell `app_id` and `session_id` exactly as shown. Router refuses a different capitalization with `400`. When fal answers a signalling call with an error, Router passes fal's status and body through unchanged.
+
+Fetching ICE servers opens no session and spends no credits, so it confirms that your credential and the model work before you open a billed session:
 
 ```bash
-# Fetch ICE servers for a world model (no session, no charge).
 curl -X POST https://api.comfy.org/v2/realtime/wma/fal \
   -H "X-API-Key: $COMFY_API_KEY" \
   -H "Content-Type: application/json" \
@@ -260,57 +337,160 @@ curl -X POST https://api.comfy.org/v2/realtime/wma/fal \
   -d '{"app_id": "fal-ai/lingbot-world-2"}'
 ```
 
-```js
-// Heartbeat and close from a browser signed in with a Comfy account.
-const signal = (target, body) =>
-  fetch("https://api.comfy.org/v2/realtime/wma/fal", {
+When it works, Router answers `200` with `{"ice_servers": [...]}`. Pass that list to `RTCPeerConnection` before you create the offer.
+
+### Set up the peer connection
+
+Signalling doesn't use trickle ICE. Gather every ICE candidate first, then send one complete SDP offer to `/session`. Before you create the offer, add:
+
+- **One receive-only video transceiver**: The model sends video and receives no media, so add no audio or outgoing track.
+- **One data channel labelled `control`**: You steer the world with JSON messages on this channel.
+
+### Steer the world
+
+The `control` channel carries fal's world-model messages. Router doesn't read or change them, and fal defines their format. These are the messages Comfy's own world-model page uses:
+
+| Direction | `type` | Fields | Purpose |
+| --- | --- | --- | --- |
+| Send | `configure` | `prompt`, `image_url` | Start the world. Send it first. The prompt is at most 2000 characters, and `image_url` is an `https://` URL of the starting image. |
+| Send | `commands` | `active`, `activated` | Move. Each is a list of `forward`, `backward`, `left`, `right`, `look_up`, `look_down`, `look_left`, or `look_right`: the commands held down, and the ones pressed since the last message. |
+| Send | `prompt` | `prompt` | Steer the world with new text. |
+| Receive | `configured` | | The world started. |
+| Receive | `prompt_applied` | | The model applied a new prompt. |
+| Receive | `error` | | fal reported a problem with a message. |
+| Receive | `stream_exhausted` | | The session reached its 480-second cap. |
+
+### Example: open, steer, and close a session
+
+The server route forwards each signalling call to Router with your API key. The browser code sets up the peer connection and calls that route.
+
+<CodeGroup>
+
+```js Server (Node)
+// Node 20+. Forwards the browser's signalling calls to Router with your key.
+// Run: COMFY_API_KEY=comfyui-... node signal-server.mjs
+import { createServer } from "node:http";
+
+const ROUTER = "https://api.comfy.org/v2/realtime/wma/fal";
+
+createServer(async (req, res) => {
+  if (req.method !== "POST" || req.url !== "/signal") {
+    res.writeHead(404).end();
+    return;
+  }
+  // Check here that the caller is signed in to your app before you spend credits.
+  let body = "";
+  for await (const chunk of req) body += chunk;
+  const upstream = await fetch(ROUTER, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${idToken}`,
+      "X-API-Key": process.env.COMFY_API_KEY,
       "Content-Type": "application/json",
-      "x-fal-target-url": target,
+      "x-fal-target-url": req.headers["x-fal-target-url"] ?? "",
     },
+    body,
+  });
+  res.writeHead(upstream.status, { "Content-Type": "application/json" });
+  res.end(await upstream.text());
+}).listen(8787);
+```
+
+```js Browser
+// Calls your server route, which adds the API key. Serve the page from the same origin.
+const SIGNAL = "/signal";
+const APP_ID = "fal-ai/lingbot-world-2";
+
+async function signal(target, body) {
+  const res = await fetch(SIGNAL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-fal-target-url": target },
     body: JSON.stringify(body),
   });
+  const data = await res.json();
+  if (!res.ok) throw new Error(`${res.status} ${data.code ?? ""} ${data.detail ?? ""}`);
+  return data;
+}
+
+// 1. Fetch ICE servers. This is free.
+const { ice_servers } = await signal("https://wma.fal.run/ice", { app_id: APP_ID });
+const pc = new RTCPeerConnection({ iceServers: ice_servers });
+
+// 2. Receive video only, and open the control channel.
+pc.addTransceiver("video", { direction: "recvonly" });
+pc.ontrack = (e) => { document.querySelector("video").srcObject = e.streams[0]; };
+const control = pc.createDataChannel("control");
+control.onopen = () => control.send(JSON.stringify({
+  type: "configure",
+  prompt: "A quiet harbor town at sunset, seen from the docks",
+  image_url: "https://example.com/harbor.jpg",
+}));
+control.onmessage = (e) => console.log("<-", JSON.parse(e.data).type);
+
+// 3. Gather every ICE candidate, then send one complete offer.
+await pc.setLocalDescription(await pc.createOffer());
+await new Promise((resolve) => {
+  if (pc.iceGatheringState === "complete") return resolve();
+  pc.addEventListener("icegatheringstatechange", () => {
+    if (pc.iceGatheringState === "complete") resolve();
+  });
+});
+
+// Opening the session starts billing for its full 480 seconds.
+const answer = await signal("https://wma.fal.run/session", {
+  app_id: APP_ID,
+  sdp: pc.localDescription.sdp,
+  type: pc.localDescription.type,
+});
+await pc.setRemoteDescription({ type: answer.type, sdp: answer.sdp });
+const sessionId = answer.session_id;
 
 const beat = setInterval(
-  () => signal("https://wma.fal.run/session/heartbeat", { session_id: sessionId }),
+  () => signal("https://wma.fal.run/session/heartbeat", { session_id: sessionId }).catch(console.error),
   5000,
 );
 
-// When the user stops: tear down the peer connection, then close the session.
-clearInterval(beat);
-peerConnection.close();
-const res = await signal("https://wma.fal.run/session/close", { session_id: sessionId });
-console.log(await res.json()); // { session_id, closed: true, settled: true | false }
+// Move forward while W is held.
+window.addEventListener("keydown", (e) => {
+  if (e.code !== "KeyW" || e.repeat || control.readyState !== "open") return;
+  control.send(JSON.stringify({ type: "commands", active: ["forward"], activated: ["forward"] }));
+});
+window.addEventListener("keyup", (e) => {
+  if (e.code !== "KeyW" || control.readyState !== "open") return;
+  control.send(JSON.stringify({ type: "commands", active: [], activated: [] }));
+});
+
+// When the user stops: close the peer connection, then close the session yourself.
+async function stop() {
+  clearInterval(beat);
+  pc.close();
+  const closed = await signal("https://wma.fal.run/session/close", { session_id: sessionId });
+  console.log(closed); // { session_id, closed: true, settled: true | false }
+}
 ```
 
-### Session lifecycle and billing
+</CodeGroup>
 
-- **Maximum length.** Each session runs for at most **480 seconds**.
-- **Heartbeats.** Send one every 5 seconds, as fal's client does. Router forwards at most one per second per session; a faster heartbeat is refused with `429` and `Retry-After: 1`. Heartbeats and closes are accepted only for a `session_id` your account opened and has not closed; otherwise the answer is `404` with `code: router.realtime.wma_session_not_found`.
-- **Billing.** A session is billed per second from when it opens until 5 seconds after its last heartbeat, up to the 480-second maximum. Closing the session settles the bill right away; a session whose heartbeats stop for more than 15 seconds is settled on its own. The close response's `settled: false` means the bill is still being finalized and lands shortly.
-- **Balance check at open.** Router cannot stop a peer-to-peer session once it starts, so opening one requires a balance that covers the full 480 seconds of this session plus the full length of every WebRTC session your workspace already has open. If it does not, `/session` is refused with `402` and `code: router.realtime.insufficient_credits`. This is a check, not a reservation: other spend can draw on the same balance while a session runs.
-- **Concurrent sessions.** A workspace can hold **2** WebRTC world-model sessions at a time. A closed session keeps its slot until about 480 seconds after it opened (plus a short settle window), so a quick close-and-reopen can be refused with `429` and `code: router.realtime.concurrency_limit`; wait for the `Retry-After` the response names.
+## Handle errors
 
-When fal itself answers a signalling call with an error, Router passes fal's status and body through unchanged.
-
-## Errors
-
-A refused upgrade or signalling call answers with an HTTP status and a JSON body carrying `detail`, `error_type` and a `code` that names the reason. Branch on `code` or `error_type` rather than on `detail`. Once a WebSocket session is open, problems are reported with a close code instead.
+A refused upgrade or signalling call answers with an HTTP status and a JSON body carrying `detail`, `error_type`, and a `code` that names the reason. Branch on `code` or `error_type`, not on `detail`. Once a WebSocket session is open, Router reports problems with a close code instead.
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
 | `400` | `router.realtime.subprotocol_required` | A `comfy-bearer.` offer came without `comfy-realtime.v1`. |
+| `400` | `router.realtime.wma_target_rejected` | `x-fal-target-url` isn't one of the WebRTC signalling destinations. |
+| `400` | `router.realtime.wma_invalid_body` | The signalling body isn't a valid JSON object, or it repeats or miscapitalizes a key. |
 | `401` | | No valid credential. |
 | `402` | `router.realtime.insufficient_credits` | The workspace balance is too low to open a session. |
-| `403` | `router.realtime.model_unavailable` | The model is not available to your account. |
+| `403` | `router.realtime.model_unavailable` | The model isn't available to your account. |
 | `403` | `router.realtime.account_blocked` | The account is blocked. |
-| `404` | `router.realtime.model_not_allowed` | The model is not served on this route. Check the path and model id. |
+| `403` | `router.realtime.provider_disabled` | Your workspace's partner-provider policy doesn't allow this model's provider. |
+| `404` | `router.realtime.model_not_allowed` | The model isn't served on this route. Check the path and model ID. |
+| `404` | `router.realtime.wma_session_not_found` | No open WebRTC session with that `session_id` belongs to your account. |
 | `426` | `router.realtime.upgrade_required` | The WebSocket route got a plain HTTP request. Check that no proxy strips the `Upgrade` and `Connection` headers. |
 | `429` | `router.realtime.rate_limited` | Too many requests, or the provider is at capacity. Wait for `Retry-After`. |
 | `429` | `router.realtime.session_already_live` | Your workspace already has a live WebSocket session. |
 | `429` | `router.realtime.concurrency_limit` | Too many concurrent sessions. Retry later. |
+| `502` | `router.realtime.upstream_refused` | Router couldn't reach the provider. |
 | `503` | `router.realtime.shutting_down` | The server handling the request is restarting. Retry. |
 
 The upgrade and the `/ice` and `/session` signalling calls spend the same per-caller [request allowance](/development/comfy-router/limitations#requests-are-rate-limited-per-caller) as other Router calls.
@@ -318,18 +498,20 @@ The upgrade and the `/ice` and `/session` signalling calls spend the same per-ca
 | Close code | Meaning |
 | --- | --- |
 | `1000` | Normal end: the model finished, or a Genie 4 session reached its cap. |
-| `1006` | No close frame arrived. Router causes include a Grok Voice session reaching its time cap, running out of credits, or a blocked account; a network drop or proxy timeout looks the same. Not sent by Router; your client reports it when the connection drops. |
-| `1008` | A client message broke the model's rules (see each model above). |
+| `1006` | No close frame arrived. Router causes include a Grok Voice session reaching its time cap, running out of credits, or a blocked account. A network drop or proxy timeout looks the same. Router doesn't send this code: your client reports it when the connection drops. |
+| `1008` | A client message broke the model's rules. Each model's section lists them. |
 | `1011` | The model reported an error. |
 | `1012` | The server is restarting. Open a new session. |
 
 ## Next
 
+To check what else Router limits and how it charges your credits, see these pages.
+
 <CardGroup cols={2}>
   <Card title="Capabilities and limits" icon="list-check" href="/development/comfy-router/limitations">
     What Router supports, and its deadlines and rate limits.
   </Card>
-  <Card title="Router pricing" icon="coins" href="/development/comfy-router/pricing">
-    Rates and billing options.
+  <Card title="Billing" icon="coins" href="/development/comfy-router/billing">
+    How Router charges your workspace credits.
   </Card>
 </CardGroup>
