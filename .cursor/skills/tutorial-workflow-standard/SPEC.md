@@ -30,7 +30,7 @@ Each distinct template on a page gets its own `###` subsection:
 - **Never** use any `templates/*.webp` in **Input materials** or **Example output** sections. Those sections must use `input/{file}` and `output/{file}` from `index.json` only.
 
 <CardGroup cols={2}>
-  <Card title="Run on Comfy Cloud" icon="cloud" href="https://cloud.comfy.org/?template={template_name}&utm_source=docs&utm_medium=referral&utm_campaign={page-stem}">
+  <Card title="Run on Comfy Cloud" icon="cloud" href="https://cloud.comfy.org/?template={template_name}&utm_source=comfy_docs&utm_medium=product&utm_campaign={page-stem}">
     Open in Comfy Cloud
   </Card>
   <Card title="Download Workflow" icon="download" href="https://github.com/Comfy-Org/workflow_templates/blob/main/templates/{template_name}.json">
@@ -40,7 +40,7 @@ Each distinct template on a page gets its own `###` subsection:
 ```
 
 - **`page-stem`**: MDX filename without extension (e.g. `z-image-turbo` for `z-image-turbo.mdx`).
-- **UTM**: always `utm_source=docs&utm_medium=referral&utm_campaign={page-stem}`. Replace `inhouse_social`, `boogu_image_launch`, or other legacy campaign values.
+- **UTM**: always `utm_source=comfy_docs&utm_medium=product&utm_campaign={page-stem}`. Replace `inhouse_social`, `boogu_image_launch`, or other legacy campaign values.
 - **CardGroup**: always `cols={2}` for Cloud + Download pairs. Never use `cols={1}` for these.
 - **CardGroup lines must NOT start with `|`** — that renders as broken markdown tables.
 
