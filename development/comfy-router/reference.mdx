@@ -92,6 +92,70 @@ List available model IDs and billing facts. Use `next_cursor` while `has_more` i
   Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
 </ResponseField>
 
+### `GET /v2/models/requests`
+
+**List your queued requests that asked to save their outputs.**
+
+One page of the caller's own queued requests that were submitted with `persist_outputs: true`, newest first, in the workspace the caller is acting in. Each entry carries the request's identity, its queue state, the three URLs that address it, and where the save of its outputs stands, including the ids of the assets it saved. A request whose save is still `pending` or `saving`, or whose save `failed`, is listed too. Requests submitted without `persist_outputs: true` are never listed, and no entry carries a request's input or its generated output. The history outlives the stored result: a request's generated output is held for 24 hours after it completes, after which the result read answers `410 result_expired`, but the request stays listed with its `asset_save_status`, `asset_outputs` and `assets`, so this list is how a caller finds a saved request's `request_id` and asset ids again. While saving outputs is not enabled - the same condition under which the queued submit refuses `persist_outputs=true` - this route answers `403` with `error_type: not_enabled`.
+
+**Parameters**
+
+<ParamField query="cursor" type="RouterPageCursor">
+  Opaque pagination cursor.
+
+  Type: [`RouterPageCursor`](#routerpagecursor) -- Opaque cursor returned as `next_cursor`, 1–512 characters
+</ParamField>
+
+<ParamField query="limit" type="integer">
+  Number of requests to return in one page, from 1 to 100; 20 when omitted.
+
+  1–100, Default: 20
+</ParamField>
+
+**Responses**
+
+<ResponseField name="200" type="RouterQueueRequestList">
+  OK - one page of the caller's save-enabled queued requests, newest first.
+
+  Body: [`RouterQueueRequestList`](#routerqueuerequestlist) -- Headers: `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="400" type="RouterErrorResponse">
+  Invalid request. Check the error type and request body.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="401" type="RouterErrorResponse">
+  Missing or invalid credentials.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="403" type="RouterErrorResponse">
+  The request is not allowed for this caller or model.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="429" type="RouterErrorResponse">
+  `rate_limited`: the per-caller request allowance is spent. Wait for `Retry-After` before sending the next request.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After`
+</ResponseField>
+
+<ResponseField name="503" type="RouterErrorResponse">
+  Router is temporarily unavailable. Retry with backoff.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="default" type="RouterErrorResponse">
+  A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
 ### `GET /v2/models/{provider}/{model}`
 
 **Read one partner model's catalog entry by canonical model ID.**
@@ -602,7 +666,7 @@ The partner model's native JSON input, identical to the body the synchronous rou
 
 **Collect the result of one submitted request.**
 
-The collect endpoint. On a request that has finished successfully it returns the partner model's own native output, byte for byte what the synchronous route's `200` carries for the same model and the same input - so the two delivery modes produce one result shape and a caller can move between them without a second parser.
+The collect endpoint. On a request that has finished successfully it returns the partner model's own native output, byte for byte what the synchronous route's `200` carries for the same model and the same input - so the two delivery modes produce one result shape and a caller can move between them without a second parser. On a request admitted with `persist_outputs: true` that `200` carries no Router field for the output save, for the same reason: the body is never re-enveloped, not even to report it. Read the save's outcome from `X-Comfy-Asset-Save-Status`/`X-Comfy-Asset-Outputs`/`X-Comfy-Assets` on this same `200`, or from `asset_save_status`/`asset_outputs`/`assets` on the status read, which carries them in its own body and stays readable once this route answers a settled request `410 result_expired`.
 
 **Parameters**
 
@@ -629,7 +693,7 @@ The collect endpoint. On a request that has finished successfully it returns the
 <ResponseField name="200" type="RouterModelOutput">
   OK - the result stored for a request that produced one - a request that completed successfully, or a terminal one that carries both a recorded charge and a stored result - returned unchanged under the partner's own media type, exactly as the synchronous route's `200` returns it, and under the same provider-selection contract the submit accepted: without `model_provider`, or with `model_provider` and `strict_mode=false` (the default, translated back into this model's native contract when possible, falling back to the alternate provider's own raw response on a translation failure - logged, never silent), the shape is this model's own native output; with `strict_mode=true` it is the alternate provider's response returned unchanged. For a model whose partner answers a generation directly as bytes, the body is those bytes under the partner's own `Content-Type` rather than `application/json`; branch on the response `Content-Type` and do not assume a JSON document.
 
-  Body: [`RouterModelOutput`](#routermodeloutput) or raw bytes (`*/*`) -- Headers: `X-Comfy-Request-Id`, `X-Content-Type-Options`, `X-Comfy-Credits-Used`
+  Body: [`RouterModelOutput`](#routermodeloutput) or raw bytes (`*/*`) -- Headers: `X-Comfy-Request-Id`, `X-Content-Type-Options`, `X-Comfy-Credits-Used`, `X-Comfy-Asset-Save-Status`, `X-Comfy-Asset-Outputs`, `X-Comfy-Assets`
 </ResponseField>
 
 <ResponseField name="202" type="RouterQueueStatusResponse">
@@ -1257,6 +1321,20 @@ Raised by Router itself, before or around the call to the model.
   Sent on: `409`, `502`, `504`
 </ResponseField>
 
+<ResponseField name="X-Comfy-Asset-Outputs" type="string">
+  One JSON-encoded string holding an array of `RouterAssetOutput` - decode it with a JSON parser rather than splitting it, as `X-Comfy-Router-Dropped-Params` is decoded.
+</ResponseField>
+
+<ResponseField name="X-Comfy-Asset-Save-Status" type="RouterAssetSaveStatus">
+  Mirrors `asset_save_status` on the queued status read, for the one response that cannot carry it in its own body: the collect route's `200`, whose body is the partner model's own native output - never re-enveloped with Router's own fields, even for a `persist_outputs` request.
+
+  Type: [`RouterAssetSaveStatus`](#routerassetsavestatus)
+</ResponseField>
+
+<ResponseField name="X-Comfy-Assets" type="string">
+  One JSON-encoded string holding an array of `RouterAsset`, mirroring `assets` on the queued status read for the same reason `X-Comfy-Asset-Outputs` exists.
+</ResponseField>
+
 <ResponseField name="X-Comfy-Credits-Used" type="string">
   What this run cost, in Comfy credits, priced from the same rate card the charge itself is billed against - so a caller needs no price table of its own, and on a run that reached the provider through more than one billed call it is their sum rather than the last one.
 </ResponseField>
@@ -1646,6 +1724,52 @@ Request body for a Kling 4.0 text-to-video generation. `settings.duration` and `
   General configuration such as watermark options. `options.callback_url` and `options.external_task_id` are not supported on Kling 4.0; Comfy Router refuses a request that sets either inside `options`. A top-level `callback_url` or `external_task_id` is not part of this schema and is removed before the request reaches Kling. An explicit null `options` is treated as absent, as the /proxy Kling 4.0 check and Kling do.
 </ResponseField>
 
+### RouterAsset
+
+One saved output, named by the asset id it was imported as, on `RouterQueueStatusFields.assets`. A convenience over `asset_outputs`, carrying one entry for every output whose `RouterAssetOutput.status` is `saved`, in the same order.
+
+**Fields**
+
+<ResponseField name="asset_id" type="string" required>
+  The id of the asset in the Cloud asset library.
+</ResponseField>
+
+### RouterAssetOutput
+
+One generated output's own save outcome, on `RouterQueueStatusFields.asset_outputs`. Router-authored only - `reason` is never partner text, output content or a URL.
+
+**Fields**
+
+<ResponseField name="output_index" type="integer" required>
+  The output's position in the request's own output document, the same index that output is addressed by elsewhere in that document.
+</ResponseField>
+
+<ResponseField name="status" type="RouterAssetOutputStatus" required>
+  Whether one generated output was saved, on `RouterAssetOutput.status`. Always a final answer for that one output - never `pending` or `saving`, which describe the save as a whole (`RouterAssetSaveStatus`) rather than any one output's own outcome.
+
+  Type: [`RouterAssetOutputStatus`](#routerassetoutputstatus)
+</ResponseField>
+
+<ResponseField name="asset_id" type="string">
+  The id of the asset this output was saved as, in the Cloud asset library. Present only when `status` is `saved`.
+</ResponseField>
+
+<ResponseField name="reason" type="string">
+  A Router-authored reason this output was not saved. Present only when `status` is not `saved`.
+</ResponseField>
+
+### RouterAssetOutputStatus
+
+Whether one generated output was saved, on `RouterAssetOutput.status`. Always a final answer for that one output - never `pending` or `saving`, which describe the save as a whole (`RouterAssetSaveStatus`) rather than any one output's own outcome.
+
+Type: `string`
+
+### RouterAssetSaveStatus
+
+Where the save of a `persist_outputs` request's generated output stands, on `RouterQueueStatusFields.asset_save_status`. `pending` - admitted, the save has not started. `saving` - started, not finished. `saved` - every output was saved. `failed` - no output was saved. `partial` - some outputs were saved and some were not; see `asset_outputs` for which and why. `not_applicable` - there was nothing to save: the run failed or was cancelled, or the workspace is under zero data retention. A save that is `failed` or `partial` never changes the request's own `status` or `error_type`, the charge, or the stored result - a request that generated successfully stays `COMPLETED` with no `error_type` regardless of how its save ended.
+
+Type: `string`
+
 ### RouterBilledWorkspace
 
 The wallet a refused call would have charged, on `RouterErrorResponse.billed_workspace`. Answers "which wallet is empty?" - it is not necessarily the workspace the caller's UI currently has selected, and a team member's personal credential names their personal wallet here even while a funded team is open. Present only alongside `denied_reason`.
@@ -1803,7 +1927,7 @@ Billing behavior to check before invoking a model. It does not include prices or
 **Fields**
 
 <ResponseField name="charges_on_policy_rejection" type="RouterChargesOnPolicyRejection" required>
-  Whether a call this model refuses on content-policy grounds is nevertheless charged to the caller. Providers differ, the difference is invisible at call time, and a user who sees an error and a charge for the same call has no way to have known - so it is stated per model, before the call, rather than left to per-provider folklore. When it is `yes`, a `content_policy_violation` error on the synchronous route can carry `X-Comfy-Credits-Used`: it does when the provider refused the model's generated output and Comfy recorded usage for that refused generation, and carries that amount. An input-side refusal, a same-key replay (`Idempotent-Replayed: true`), and a charge too small to show in the header's two decimals do not carry it; a refusal without the header is not reported, not proof it was free.
+  Whether a call this model refuses on content-policy grounds is nevertheless charged to the caller. Providers differ, the difference is invisible at call time, and a user who sees an error and a charge for the same call has no way to have known - so it is stated per model, before the call, rather than left to per-provider folklore. When it is `yes`, a `content_policy_violation` error on the synchronous route can carry `X-Comfy-Credits-Used`: it does when the provider refused the model's generated output and Comfy recorded usage for that refused generation, and carries that amount. A same-key replay of that refusal (`Idempotent-Replayed: true`) restates the same amount and is not charged again. An input-side refusal and a charge too small to show in the header's two decimals do not carry it; a refusal without the header is not reported, not proof it was free.
 
   Type: [`RouterChargesOnPolicyRejection`](#routerchargesonpolicyrejection)
 </ResponseField>
@@ -2070,6 +2194,104 @@ Identifier of one queued Router request - the handle a caller polls, cancels and
 
 Type: `string` -- `pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, uuid, Up to 36 characters
 
+### RouterQueueRequestList
+
+One page of the caller's save-enabled queued requests, newest first. `next_cursor` is present exactly when another page exists, and is the only stop condition for a walk.
+
+**Fields**
+
+<ResponseField name="requests" type="array of RouterQueueRequestSummary" required>
+  The requests on this page, newest first. Empty when there are none.
+
+  Type: array of [`RouterQueueRequestSummary`](#routerqueuerequestsummary)
+</ResponseField>
+
+<ResponseField name="next_cursor" type="RouterPageCursor">
+  An opaque cursor into a Router list. It is produced by the server and only ever round-tripped: it is not an offset, not a model ID, not ordered, and not stable across catalog rebuilds, so parsing one, incrementing one, or persisting one beyond the walk it came from are all outside the contract. Cursor rather than offset because the catalog is a moving list - an offset walk silently skips or repeats entries when entries are added or removed mid-walk, and a caller cannot tell that it happened.
+
+  Type: [`RouterPageCursor`](#routerpagecursor) -- Opaque cursor returned as `next_cursor`, 1–512 characters
+</ResponseField>
+
+### RouterQueueRequestSummary
+
+One entry of the request history: a queued request's identity and state, the three URLs that address it, and where the save of its outputs stands.
+
+Composes [`RouterQueueUrls`](#routerqueueurls), [`RouterQueueRequestSummaryFields`](#routerqueuerequestsummaryfields).
+
+Type: `object`
+
+### RouterQueueRequestSummaryFields
+
+The half of `RouterQueueRequestSummary` that is not the URL block. It carries no `queue_position` - read the request's status URL for that - and never the request's input or its generated output.
+
+**Fields**
+
+<ResponseField name="request_id" type="RouterQueueRequestId" required>
+  Identifier of one queued Router request - the handle a caller polls, cancels and collects a result by.
+
+  Type: [`RouterQueueRequestId`](#routerqueuerequestid) -- `pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, uuid, Up to 36 characters
+</ResponseField>
+
+<ResponseField name="model_id" type="RouterModelId" required>
+  A canonical Comfy Router model ID, `{provider}/{model}` - exactly the value that addresses the model on `POST /v2/models/{provider}/{model}`, so a caller can interpolate it into that path without re-deriving it from anything. Its `pattern` is `RouterProviderSegment` and `RouterModelSegment` joined by a single `/`, and `maxLength` is their sum plus that separator.
+
+  Type: [`RouterModelId`](#routermodelid) -- Model ID, e.g. `anthropic/claude-opus-4-6`, Up to 193 characters
+</ResponseField>
+
+<ResponseField name="provider" type="RouterProviderSegment" required>
+  Lowercase `provider` segment of the canonical `{provider}/{model}` model ID - the partner whose model is being addressed. The invocation route's `provider` path parameter and a catalog entry's `provider` field both reference this one schema, which is what keeps the listed IDs and the accepted IDs from drifting apart.
+
+  Type: [`RouterProviderSegment`](#routerprovidersegment) -- Alphanumeric slug, e.g. `anthropic`, Up to 64 characters
+</ResponseField>
+
+<ResponseField name="model" type="RouterModelSegment" required>
+  Lowercase `model` segment of the canonical `{provider}/{model}` model ID - the model to run within that provider. Shared by the invocation route's `model` path parameter and a catalog entry's `model` field, for the same no-drift reason as `RouterProviderSegment`.
+
+  Type: [`RouterModelSegment`](#routermodelsegment) -- Alphanumeric slug, e.g. `claude-opus-4-6`, Up to 128 characters
+</ResponseField>
+
+<ResponseField name="status" type="RouterQueueStatus" required>
+  The state of a queued Router request. It has exactly three values, and unlike `RouterErrorType` this one is a closed `enum`, because the two schemas are closed in opposite directions on purpose. `RouterErrorType` classifies failures and its set is expected to grow, so a generated client that hard-rejected an unrecognised bucket would fail hardest exactly when something had already gone wrong. This one is a lifecycle, and a lifecycle with a fourth state added later is a breaking change to every polling loop written against it whether it is declared as an enum or not - so it is declared as one, and the constraint is stated where a client can see it.
+
+  Type: [`RouterQueueStatus`](#routerqueuestatus)
+</ResponseField>
+
+<ResponseField name="error_type" type="RouterErrorType">
+  Present only on a `COMPLETED` request that did not succeed, with the same meaning as on the status read.
+
+  Type: [`RouterErrorType`](#routererrortype)
+</ResponseField>
+
+<ResponseField name="enqueued_at" type="string" required>
+  When the request was admitted to the queue. The list is ordered by it, newest first.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completed_at" type="string">
+  When the request reached `COMPLETED`. Absent while it has not.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="asset_save_status" type="RouterAssetSaveStatus" required>
+  Where the save of this request's outputs stands. Always present here, since only requests submitted with `persist_outputs: true` are listed, and it stays readable after the stored result has aged out.
+
+  Type: [`RouterAssetSaveStatus`](#routerassetsavestatus)
+</ResponseField>
+
+<ResponseField name="asset_outputs" type="array of RouterAssetOutput">
+  One entry per generated output, with the same meaning as on the status read: absent, or empty, while `asset_save_status` is `pending`.
+
+  Type: array of [`RouterAssetOutput`](#routerassetoutput)
+</ResponseField>
+
+<ResponseField name="assets" type="array of RouterAsset">
+  The ids of the assets this request saved, with the same meaning as on the status read.
+
+  Type: array of [`RouterAsset`](#routerasset)
+</ResponseField>
+
 ### RouterQueueStatus
 
 The state of a queued Router request. It has exactly three values, and unlike `RouterErrorType` this one is a closed `enum`, because the two schemas are closed in opposite directions on purpose. `RouterErrorType` classifies failures and its set is expected to grow, so a generated client that hard-rejected an unrecognised bucket would fail hardest exactly when something had already gone wrong. This one is a lifecycle, and a lifecycle with a fourth state added later is a breaking change to every polling loop written against it whether it is declared as an enum or not - so it is declared as one, and the constraint is stated where a client can see it.
@@ -2104,6 +2326,24 @@ The half of `RouterQueueStatusResponse` that is not the URL block: one queued re
   Present only on a `COMPLETED` request that did not succeed, carrying the same coarse bucket the result read puts on `X-Comfy-Error-Type` when it returns that failure. It is what distinguishes a terminal request that succeeded from one that failed or was cancelled - there is no separate terminal status for either - and it is absent on success rather than null, so branch on its presence.
 
   Type: [`RouterErrorType`](#routererrortype)
+</ResponseField>
+
+<ResponseField name="asset_save_status" type="RouterAssetSaveStatus">
+  Present only on a request admitted with `persist_outputs: true`; absent, not null, on every other request, which asked for no save and has nothing to report here. It and `asset_outputs`/`assets` stay readable for a request whose stored result has since aged out - including one the collect route now answers `410 result_expired` - so a save's outcome remains visible here after the generated output itself is gone from Comfy. A caller that no longer holds the `request_id` rediscovers it from the history list, `GET /v2/models/requests`, which lists every request submitted with `persist_outputs: true` with these same three fields. A save that is `failed` or `partial` never changes this request's own `status` or `error_type`, the charge, or the stored result.
+
+  Type: [`RouterAssetSaveStatus`](#routerassetsavestatus)
+</ResponseField>
+
+<ResponseField name="asset_outputs" type="array of RouterAssetOutput">
+  Present only alongside `asset_save_status`, and only once the save has looked at the output document - absent, or empty, while `asset_save_status` is `pending`. One entry per generated output, naming whether that output was saved and, when it was not, a Router-authored reason. Carries the same outputs as `assets` plus that reason.
+
+  Type: array of [`RouterAssetOutput`](#routerassetoutput)
+</ResponseField>
+
+<ResponseField name="assets" type="array of RouterAsset">
+  Present only alongside `asset_save_status`. One entry for every output `asset_outputs` reports `saved`, in the same order, naming only the asset id - a convenience for a caller that needs no more than the ids of what was saved. A caller that also needs to know about an output that was not saved reads `asset_outputs` instead.
+
+  Type: array of [`RouterAsset`](#routerasset)
 </ResponseField>
 
 ### RouterQueueStatusResponse

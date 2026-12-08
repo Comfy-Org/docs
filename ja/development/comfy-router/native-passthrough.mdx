@@ -1,0 +1,46 @@
+---
+title: "ネイティブパススルー (Kling)"
+sidebarTitle: "ネイティブパススルー"
+description: "Kling 4.0 を Kling 独自のリクエスト・レスポンス形状で Comfy Router 経由で呼び出します。/v2/models の代替オプションとして利用できます。"
+translationSourceHash: 9232bd5d
+translationFrom: development/comfy-router/native-passthrough.mdx
+translationBlockHashes:
+  "_intro": 698be3dc
+  "What it serves today": cb0f2baf
+  "Same gates, same price": a17a00f8
+  "Submit and poll": 671afd3d
+  "Limits": 0a1ca836
+---
+Comfy Router の公開 API は `/v2/models/{provider}/{model}` です。すべてのモデルに対して単一のリクエスト形状を提供し、キュー・ステータス・結果の各ルートは Router 独自のものを使用します。ただし、一部の連携はすでにプロバイダー自身の API に合わせて実装されており、そのリクエストとレスポンスの形状をそのまま維持したい場合があります。そのようなケースのために、Router は `/v2/native/` 配下で **オプション** のネイティブパススルーを提供しています。プロバイダー自身のリクエストボディを送信すると、プロバイダー自身のタスクレスポンスが返ります。
+
+パススルーは代替手段であり、置き換えではありません。新規に始める場合は [`/v2/models`](/ja/development/comfy-router/quickstart) を使用してください。この形式は [Kling 4.0 モデルページ](/ja/development/comfy-router/models/kling/kling-4-0/code) で確認できます。
+
+## 現在提供しているもの
+
+| 操作 | ルート |
+| --- | --- |
+| Kling 4.0 テキストから動画へ | `POST /v2/native/kling/text-to-video/kling-4.0` |
+| Kling 4.0 画像から動画へ | `POST /v2/native/kling/image-to-video/kling-4.0` |
+| Kling 4.0 オムニ動画 | `POST /v2/native/kling/omni-video/kling-4.0` |
+| タスクをポーリング | `GET /v2/native/kling/tasks?task_ids=<id>` |
+
+リクエストボディは Kling 独自の Kling 4.0 リクエスト形式で、送信すると Kling のタスク作成レスポンスが返ります。完全な仕様は [Router API リファレンス](/ja/development/comfy-router/reference) にあります。
+
+## 同じゲート、同じ料金
+
+ネイティブ呼び出しは裏口ではありません。他の Router 呼び出しと同じ認証情報（`X-API-Key: comfyui-...` または `Authorization: Bearer ...`）を受け付け、同じコンテンツチェック、呼び出し元の制限、同時実行スロットを実行し、同じワークスペースのクレジット残高から消費します。同等の `/v2/models/kling/kling-4.0` 呼び出しと同じ Kling 4.0 Router の定価で課金されます。詳しくは [Router の料金](/ja/development/comfy-router/pricing) を参照してください。
+
+パススルーが呼び出しを Kling に到達させる前に発生させるエラー（呼び出し元の制限、サポートされていないボディ、有効化されていないワークスペース）は、Router の通常のエラーエンベロープで返され、バケットは `X-Comfy-Error-Type` に示されます。一部のチェックはパススルー自体より前に実行されます。認証情報の不足または無効、プロバイダーの可用性、ワークスペースのプロバイダーガバナンスです。これらは汎用のエラーボディ（`message` フィールド、または `error` オブジェクト）で応答し、`X-Comfy-Error-Type` は付きません。そのため、このヘッダーが存在しない場合は HTTP ステータスで分岐してください。呼び出しが Kling に到達すると、Kling の応答はエラーも含めて Kling 自身の形状で返されます。`429` や `5xx` などの Kling エラーは Kling のエラーボディ（`code`、`message`、`request_id`）を保持し、`X-Comfy-Error-Type` は付きません。アカウントが送信していないタスクのポーリングには、汎用のエラーボディとともに `404` が返されます。
+
+## 送信とポーリング
+
+1. Kling 4.0 のボディを `application/json` として3つの送信ルートのいずれかに `POST` します。他のコンテンツタイプは `415` で拒否されます。
+2. レスポンスからタスク ID `data.id` を読み取ります。
+3. タスクが完了するまで `GET /v2/native/kling/tasks?task_ids=<id>` をポーリングします。ここで送信されたタスクは、送信したアカウントによってのみ、ここでポーリングできます。
+4. ポーリングがタスクの完了を返したとき、`X-Comfy-Credits-Used` レスポンスヘッダーはそのタスクに請求されたクレジットを報告します。タスクがまだ実行中の間はヘッダーは存在しません。ヘッダーが存在しないことは「報告されていない」という意味であり、「無料」という意味ではありません。
+
+## 制限事項
+
+- **Kling のみ。** 提供される操作は、Kling 4.0 のテキストから動画への変換、画像から動画への変換、および omni-video への変換のみです。`/v2/native/` 配下のその他のプロバイダーまたは操作には `404` が返されます。
+- **ポーリングのみ。** `callback_url` と `external_task_id` は Kling に転送されないため、完了コールバックは送信されません。タスク ID でポーリングしてください。ポーリングルートでは `external_task_ids` は拒否されます。
+- **ワークスペースごとに有効。** パススルーはまだすべてのワークスペースで有効になっていません。有効になっていない場合、すべての `/v2/native/` ルートは `404` を返します。有効化が必要な場合は Comfy にお問い合わせください。
