@@ -2,17 +2,18 @@
 title: "Comfy Router 错误与重试"
 sidebarTitle: "错误与重试"
 description: "了解 Comfy Router 的错误响应与验证详情，使用相同的 Idempotency-Key 重试，并在超时之后恢复。"
-translationSourceHash: 4aa30beb
+translationSourceHash: c139ced2
 translationFrom: development/comfy-router/errors.mdx
 translationBlockHashes:
   "_intro": c6490339
   "Read errors defensively": 65a4930f
   "Validation errors": 24eacd50
   "Retry safely": e9469646
-  "Retry outcomes": 4ce558e5
+  "Retry outcomes": fee9ba06
   "Timeouts and collection": cb83f8f6
   "Next": 2ae95bd4
 ---
+
 一次失败的 Router 调用会携带其 HTTP 状态码、`X-Comfy-Error-Type` 中的错误分类，以及 `X-Comfy-Request-Id` 中的请求 ID。在决定是否重试之前，请保留这三项，并保留你发送的 `Idempotency-Key`。
 
 ## 防御性地读取错误
@@ -132,14 +133,17 @@ Router 会将带 key 的响应或集合状态保留 24 小时；重试不会开�
 | `504` | `deadline_exceeded`，并带有 `Retry-After` | Router 保留了一个句柄，指向已接受的提供商工作。 | 等待所述的时间间隔，然后重新发送相同的请求和 key 以收取结果。该工作可能仍在运行。 |
 | `429` | `rate_limited` | 请求额度已耗尽。 | 等待 `Retry-After`，然后使用同一个 key 重试。 |
 | `429` | `concurrency_limit_exceeded` | 并发调用或已承诺支出的限额拒绝了该请求。 | 降低并发量，并使用同一个 key 重试。检查支出相关的响应头。 |
-| `409` | `invalid_input` | 该请求与该 key 的原始请求不同，或其记录无法重放。 | 检查冲突。如果原始请求发生了变化，请将其恢复。只有在你确实要发起一次新的、可能产生费用的调用时，才启用新的 key。 |
+| `409` | `invalid_input` | 该请求与该 key 的原始请求不同，或其记录无法重放。 | 检查冲突。如果原始请求发生了变化，请将其恢复。只有在你确实要发起一次新的、可能产生费用的调用时，才创建新的 key。 |
+| `400` | `invalid_input`，在发送 `persist_outputs` 之后 | 同步路由收到了 `persist_outputs=true`，或者该值不是 `true` 或 `false`。没有执行任何操作。 | 仅在[排队提交](/zh/development/comfy-router/queue#save-outputs-to-your-workspace)时发送 `persist_outputs=true`，否则就去掉它。 |
+| `403` | `not_enabled`，在发送 `persist_outputs=true` 之后 | 此环境未开启保存输出，或者该模型或凭证完全无法使用队列。不会排队，也不会计费。 | 读取 `detail`。如果保存功能已关闭，请去掉该标志后重新提交。如果某个没有工作区的传统 key 被拒绝，请使用在您的 Comfy 工作区中创建的 key 以继续保存，或者将请求发送到 `POST /v2/models/{provider}/{model}` 并且不带 `persist_outputs`。这种同步回退方式不适用于[仅限排队的模型](/zh/development/comfy-router/limitations#队列提交)，同步路由会拒绝该模型；对于此类模型，工作区 key 是唯一的途径。如果自带密钥请求被拒绝，您自己的提供商密钥保存在 Comfy 中，而不是保存在您发送的 API 密钥中，且没有任何请求参数能在单次调用中将其关闭。在按工作区启用自带密钥的情况下（例如 [ElevenLabs](/zh/development/comfy-router/limitations#comfy-费用与用量)），您的提供商密钥仅适用于其 Comfy key 属于此类工作区的调用，因此来自未启用该功能的工作区的 key 不会使用您的提供商密钥。请将请求发送到同步路由并且不带 `persist_outputs`（对于仅限排队的模型不可行），或者移除已保存的[提供商密钥](https://platform.comfy.org/profile/provider-keys)，以便该提供商的调用改为排队、保存并计入您的 Comfy 积分。如果模型是[仅同步的](/zh/development/comfy-router/limitations#队列提交)，则其输出无法保存：请将其发送到同步路由并且不带 `persist_outputs`。 |
+| `403` | `persist_outputs_forbidden` | 该工作区启用了零数据保留，因此永远无法保存输出。不会排队，也不会计费。 | 不要带该标志重试。请去掉 `persist_outputs` 后重新提交，或就工作区的保留设置联系工作区管理员。 |
 | 不带收集提示的 `504`、其他 `5xx`，或无响应 | 视情况而定 | 仅凭状态无法判断工作是被接受、保留还是释放。 | 保留相同的 key 和请求。使用有边界的重试策略；不保证能够恢复。 |
 
 冲突会比较方法、模型路径、查询参数和请求体。在响应过大、响应写入失败，或存在无法安全重放的资源之后，key 可能会变得无法重放。等待并不会恢复已被消费的结果。新的 key 会发起一次新的调用；它不会取回旧的输出。
 
 在提供商分发之前发生的拒绝会释放该 key。已分发的调用可能会保留提供商句柄，或变得无法重放。不要仅凭状态码推断 key 的状态或计费情况。
 
-不要仅仅因为调用超时或连接中断就创建一个全新的 key。如果 Router 已经接受了该生成任务，新的 key 可能会创建第二次逻辑运行，从而产生第二次可计费的执行结果。请重复使用同一个 key，直到你确认原始调用无法恢复。
+不要仅仅因为调用超时或连接中断就创建一个全新的 key。如果 Router 已经接受了该生成任务，新的 key 可能会创建第二次逻辑运行，从而产生第二次可计费的结果。请重复使用同一个 key，直到你确认原始调用无法恢复。
 
 ## 超时与收集
 

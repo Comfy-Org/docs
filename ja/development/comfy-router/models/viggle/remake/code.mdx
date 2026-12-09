@@ -1,0 +1,245 @@
+---
+title: "Comfy Router で Remake を使用する"
+description: "Comfy Router 経由で viggle/remake を呼び出します。エンドポイント、リクエストの形状、Router が返すレスポンスについて説明します。"
+sidebarTitle: "Remake"
+translationSourceHash: 019f07a9
+translationFrom: development/comfy-router/models/viggle/remake/code.mdx
+translationBlockHashes:
+  "_intro": fc8d23ad
+  "Quick start": 5b6a2187
+  "Schema": 0c5d0efc
+  "Examples": dcab24d8
+---
+{/* 生成済みファイル。`pnpm code-pages:gen` により router-schemas/viggle/remake.json から生成済み。 */}
+
+import RouterCodeFooter from "/snippets/ja/comfy-router/model-code-footer.mdx";
+
+Viggle から Comfy Router が提供する `viggle/remake` の API リファレンス。
+
+**入力:** 画像、ビデオ、テキスト · **出力:** ビデオ
+
+<Warning>
+このモデルはキュー専用です。リクエストを `POST https://api.comfy.org/v2/models/viggle/remake/requests` に送信し、以下のスニペットのように結果をポーリングしてください。同期ルート（`POST /v2/models/viggle/remake`）は `403` / `not_enabled` を返します。[キュー配信](/ja/development/comfy-router/queue)では、ステータス、キャンセル、結果の収集について説明します。
+</Warning>
+
+## クイックスタート
+
+[Comfy ワークスペース](https://platform.comfy.org/profile/api-keys?onboarding=router)でキーを作成し、`COMFY_API_KEY` としてエクスポートします。Python と TypeScript のスニペットは Comfy SDK（`pip install comfy-sdk` と `npm install @comfyorg/sdk`）を使用しています。cURL のスニペットは、同じ呼び出しを生の HTTP で行うものです。
+
+**モデル ID:** `viggle/remake`
+
+**エンドポイント:** `POST https://api.comfy.org/v2/models/viggle/remake/requests`
+
+Router は実行が受け付けられるとすぐに `request_id` とともに `201` を返し、結果は準備ができ次第、このプロセスまたは別のプロセスから取得されます。
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# 環境変数から COMFY_API_KEY を読み取ります。
+# 各 submit() 呼び出しは独自の Idempotency-Key を生成し、自動リトライで再利用します。
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "viggle/remake",
+            {
+                "character_image_urls": ["https://example.invalid/viggle/character.png"],
+                "driving_video_url": "https://example.invalid/viggle/dance.mp4",
+                "enhance_mode": "planner",
+            },
+        )
+        print("request_id:", handle.request_id)  # モデル ID とともに、別のプロセスが必要とするすべての情報
+
+        # リクエストが完了するまでポーリングし、サーバーが指定する Retry-After だけ待機します。
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # プロバイダー自身のペイロードで、models.run() が返す値と同じものです。
+        # 失敗またはキャンセル済みのリクエストは、ここで型付きの Router エラーを発生させます。
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 環境変数から COMFY_API_KEY を読み取ります。
+// 各 submit() 呼び出しは独自の Idempotency-Key を生成し、自動リトライで再利用します。
+const handle = await comfy.models.submit("viggle/remake", {
+  character_image_urls: ["https://example.invalid/viggle/character.png"],
+  driving_video_url: "https://example.invalid/viggle/dance.mp4",
+  enhance_mode: "planner",
+});
+console.log("requestId:", handle.requestId); // モデル ID とともに、別のプロセスが必要とするすべての情報
+
+// リクエストが完了するまでポーリングし、サーバーが指定する Retry-After だけ待機します。
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// models.run() が返すのと同じ結果です。失敗またはキャンセル済みのリクエストはここで reject されます。
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. 送信。Router は request_id、status_url、response_url、cancel_url とともに 201 を返します。
+curl https://api.comfy.org/v2/models/viggle/remake/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"character_image_urls\": [\"https://example.invalid/viggle/character.png\"], \"driving_video_url\": \"https://example.invalid/viggle/dance.mp4\", \"enhance_mode\": \"planner\"}"
+
+# 2. status が COMPLETED になるまでポーリングし、各レスポンスが指定する Retry-After 秒だけ待機します。
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/viggle/remake/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 取得。実行中はステータスボディとともに 202、完了時はモデルのネイティブ出力とともに 200 を返します。
+curl https://api.comfy.org/v2/models/viggle/remake/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+
+## スキーマ
+
+### 入力
+
+<ParamField body="character_image_url" type="string">
+  1枚のキャラクター画像の公開 https URL。`character_image_url` と `character_image_urls` のどちらか一方を送信してください。両方は指定できません。
+</ParamField>
+
+<ParamField body="character_image_urls" type="string[]">
+  最大10枚のキャラクター画像の公開 https URL を順番に指定します（Character1、Character2 など）。`character_image_url` と `character_image_urls` のどちらか一方を送信してください。両方は指定できません。
+</ParamField>
+
+<ParamField body="driving_video_url" type="string" required>
+  ドライビングビデオの公開 https URL。最大100 MiB。`normal` と `planner` では5～16秒、`agent` では5～60秒です。
+</ParamField>
+
+<ParamField body="enhance_mode" type="string" default="&quot;planner&quot;">
+  準備レベル。ドライビングビデオの開始1秒あたりの価格を設定します。`normal` は Viggle クレジット1、`planner` は5、`agent` は10です。
+
+  指定可能な値: `normal`、`planner`、`agent`
+</ParamField>
+
+<ParamField body="prompt" type="string">
+  `normal` と `planner` では `<Character1>`、`<Character2>` のターゲットタグを順番に並べたもの、`agent` では自由形式の編集指示。
+</ParamField>
+
+<ParamField body="watermark" type="boolean">
+  Viggle のウォーターマークを焼き込みます。価格は変わりません。
+</ParamField>
+
+Router が `GET /v2/models/viggle/remake/openapi.json` で提供するスキーマから生成されたもので、リクエストがプロバイダーに到達する前に呼び出しを検証する際に使用されるドキュメントと同じものです。
+
+### 出力
+
+<ResponseField name="alpha_url" type="string">
+  透過レンダリングのアルファマットビデオ。準備完了後に設定されます。
+</ResponseField>
+
+<ResponseField name="completed_at" type="string">
+   
+</ResponseField>
+
+<ResponseField name="created_at" type="string">
+   
+</ResponseField>
+
+<ResponseField name="credits_used" type="number">
+  ジョブに課金される Viggle クレジット。準備完了時に設定されます。
+
+  形式: `double`
+</ResponseField>
+
+<ResponseField name="duration_seconds" type="number">
+  課金の基準となる長さ（秒）。ジョブの準備完了時に設定されます。
+
+  形式: `double`
+</ResponseField>
+
+<ResponseField name="error" type="object">
+  Viggle のエラーオブジェクト。ジョブが失敗したときに設定されます。
+</ResponseField>
+
+<ResponseField name="error.code" type="string">
+   
+</ResponseField>
+
+<ResponseField name="error.message" type="string">
+   
+</ResponseField>
+
+<ResponseField name="error.request_id" type="string">
+   
+</ResponseField>
+
+<ResponseField name="error.retryable" type="boolean">
+   
+</ResponseField>
+
+<ResponseField name="estimated_wait_seconds" type="integer">
+  キュー中または実行中の Remake の残り推定秒数。終了後は null になります。
+</ResponseField>
+
+<ResponseField name="id" type="string">
+  レンダー ID（`render_` プレフィックス）または Remake ID（`anim_` プレフィックス）。videos ルートでポーリングしてください。
+</ResponseField>
+
+<ResponseField name="progress" type="integer">
+  判明している場合の 0～100 の進捗。
+</ResponseField>
+
+<ResponseField name="queue_position" type="integer">
+  キュー中の Remake より前にあるジョブの数。実行開始後は null になります。
+</ResponseField>
+
+<ResponseField name="stage" type="string">
+  レンダー実行中の大まかな進捗ステージ。
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  ステータス: キュー中、処理中、準備完了、失敗、キャンセル済み。
+</ResponseField>
+
+<ResponseField name="video_url" type="string">
+  完成したビデオ。準備完了後に設定されます。URL の有効期間は1時間です。
+</ResponseField>
+
+## 例
+
+### 入力
+
+```json
+{
+  "character_image_urls": [
+    "https://example.invalid/viggle/character.png"
+  ],
+  "driving_video_url": "https://example.invalid/viggle/dance.mp4",
+  "enhance_mode": "planner"
+}
+```
+
+### 出力
+
+```json
+{
+  "alpha_url": null,
+  "credits_used": 5.04,
+  "duration_seconds": 5.04,
+  "error": null,
+  "id": "render_job_38d67fcfb717e8d4",
+  "progress": 100,
+  "status": "ready",
+  "video_url": "https://example.invalid/viggle/output.mp4"
+}
+```
+
+
+<RouterCodeFooter />

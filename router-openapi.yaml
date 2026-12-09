@@ -67,6 +67,41 @@ paths:
           $ref: '#/components/responses/RouterRateLimited'
         '503':
           $ref: '#/components/responses/RouterRequestError'
+  /v2/models/requests:
+    get:
+      summary: List your queued requests that asked to save their outputs.
+      description: 'One page of the caller''s own queued requests that were submitted with `persist_outputs: true`, newest first, in the workspace the caller is acting in. Each entry carries the request''s identity, its queue state, the three URLs that address it, and where the save of its outputs stands, including the ids of the assets it saved. A request whose save is still `pending` or `saving`, or whose save `failed`, is listed too. Requests submitted without `persist_outputs: true` are never listed, and no entry carries a request''s input or its generated output. The history outlives the stored result: a request''s generated output is held for 24 hours after it completes, after which the result read answers `410 result_expired`, but the request stays listed with its `asset_save_status`, `asset_outputs` and `assets`, so this list is how a caller finds a saved request''s `request_id` and asset ids again. While saving outputs is not enabled - the same condition under which the queued submit refuses `persist_outputs=true` - this route answers `403` with `error_type: not_enabled`.'
+      operationId: listRouterModelRequests
+      tags:
+      - Comfy Router
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RouterRequestListCursor'
+      - $ref: '#/components/parameters/RouterRequestListLimit'
+      responses:
+        '200':
+          description: OK - one page of the caller's save-enabled queued requests, newest first. `requests` is empty, not absent, when there are none.
+          headers:
+            X-Comfy-Request-Id:
+              $ref: '#/components/headers/RouterRequestIdHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RouterQueueRequestList'
+        '400':
+          $ref: '#/components/responses/RouterRequestError'
+        '401':
+          $ref: '#/components/responses/RouterRequestError'
+        '403':
+          $ref: '#/components/responses/RouterRequestError'
+        '429':
+          $ref: '#/components/responses/RouterRateLimited'
+        '503':
+          $ref: '#/components/responses/RouterRequestError'
+        default:
+          $ref: '#/components/responses/RouterRequestError'
   /v2/models/{provider}/{model}:
     get:
       summary: Read one partner model's catalog entry by canonical model ID.
@@ -650,7 +685,7 @@ paths:
   /v2/native/kling/tasks:
     get:
       summary: Poll Kling tasks submitted on the native pass-through.
-      description: Polls tasks submitted on `/v2/native/kling/...` and answers in Kling's own query response shape. Pass the task ids the submits returned (`data.id`) in `task_ids`; a task can only be polled by the account that submitted it, and only here. `external_task_ids` is refused, because `external_task_id` is never forwarded on submit. When the poll returns a task finished, `X-Comfy-Credits-Used` carries the credits Comfy charges for it at the Kling 4.0 Router list price. It is absent whenever no cost is reported (an unfinished task, for one), and absent means "not reported", not "free". This pass-through is enabled per workspace; where it is not enabled the route answers `404`.
+      description: 'Polls tasks submitted on `/v2/native/kling/...` and answers in Kling''s own query response shape. Pass the task ids the submits returned (`data.id`) in `task_ids`; a task can only be polled by the account that submitted it, and only here. `external_task_ids` is refused, because `external_task_id` is never forwarded on submit. When the poll returns a task finished, `X-Comfy-Credits-Used` carries the credits Comfy charges for it at the Kling 4.0 Router list price. It is absent whenever no cost is reported (an unfinished task, for one), and absent means "not reported", not "free". Kling''s own `billing` details (Kling''s cost, not Comfy''s price) are never returned. Where it is enabled for the workspace, the same poll also carries Comfy''s charge in the body, as the one entry of the finished task''s `billing` array (`data[0].billing`): `{"charge_type": "comfy_credits", "credits": <number>}`, where `credits` equals that response''s `X-Comfy-Credits-Used` in Comfy credits, with no currency or dollar figure. The header remains the source of truth: the entry appears only on a poll that carries the header for a single polled task, and a poll without the header has no `billing` array. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.'
       operationId: getRouterNativeKlingTasks
       x-comfy-hand-wired: true
       tags:
@@ -1168,7 +1203,7 @@ components:
       - type
     RouterChargesOnPolicyRejection:
       type: string
-      description: 'Whether a call this model refuses on content-policy grounds is nevertheless charged to the caller. Providers differ, the difference is invisible at call time, and a user who sees an error and a charge for the same call has no way to have known - so it is stated per model, before the call, rather than left to per-provider folklore. When it is `yes`, a `content_policy_violation` error on the synchronous route can carry `X-Comfy-Credits-Used`: it does when the provider refused the model''s generated output and Comfy recorded usage for that refused generation, and carries that amount. An input-side refusal, a same-key replay (`Idempotent-Replayed: true`), and a charge too small to show in the header''s two decimals do not carry it; a refusal without the header is not reported, not proof it was free.'
+      description: 'Whether a call this model refuses on content-policy grounds is nevertheless charged to the caller. Providers differ, the difference is invisible at call time, and a user who sees an error and a charge for the same call has no way to have known - so it is stated per model, before the call, rather than left to per-provider folklore. When it is `yes`, a `content_policy_violation` error on the synchronous route can carry `X-Comfy-Credits-Used`: it does when the provider refused the model''s generated output and Comfy recorded usage for that refused generation, and carries that amount. A same-key replay of that refusal (`Idempotent-Replayed: true`) restates the same amount and is not charged again. An input-side refusal and a charge too small to show in the header''s two decimals do not carry it; a refusal without the header is not reported, not proof it was free.'
       example: unknown
     RouterCostEstimate:
       type: object
@@ -1565,6 +1600,73 @@ components:
       maxLength: 36
       description: Identifier of one queued Router request - the handle a caller polls, cancels and collects a result by.
       example: 6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21
+    RouterQueueRequestList:
+      type: object
+      description: One page of the caller's save-enabled queued requests, newest first. `next_cursor` is present exactly when another page exists, and is the only stop condition for a walk.
+      properties:
+        requests:
+          type: array
+          description: The requests on this page, newest first. Empty when there are none.
+          items:
+            $ref: '#/components/schemas/RouterQueueRequestSummary'
+        next_cursor:
+          $ref: '#/components/schemas/RouterPageCursor'
+      required:
+      - requests
+    RouterQueueRequestSummary:
+      type: object
+      description: 'One entry of the request history: a queued request''s identity and state, the three URLs that address it, and where the save of its outputs stands.'
+      allOf:
+      - $ref: '#/components/schemas/RouterQueueUrls'
+      - $ref: '#/components/schemas/RouterQueueRequestSummaryFields'
+    RouterQueueRequestSummaryFields:
+      type: object
+      description: The half of `RouterQueueRequestSummary` that is not the URL block. It carries no `queue_position` - read the request's status URL for that - and never the request's input or its generated output.
+      properties:
+        request_id:
+          $ref: '#/components/schemas/RouterQueueRequestId'
+        model_id:
+          $ref: '#/components/schemas/RouterModelId'
+        provider:
+          $ref: '#/components/schemas/RouterProviderSegment'
+        model:
+          $ref: '#/components/schemas/RouterModelSegment'
+        status:
+          $ref: '#/components/schemas/RouterQueueStatus'
+        error_type:
+          allOf:
+          - $ref: '#/components/schemas/RouterErrorType'
+          description: Present only on a `COMPLETED` request that did not succeed, with the same meaning as on the status read.
+        enqueued_at:
+          type: string
+          format: date-time
+          description: When the request was admitted to the queue. The list is ordered by it, newest first.
+        completed_at:
+          type: string
+          format: date-time
+          description: When the request reached `COMPLETED`. Absent while it has not.
+        asset_save_status:
+          allOf:
+          - $ref: '#/components/schemas/RouterAssetSaveStatus'
+          description: 'Where the save of this request''s outputs stands. Always present here, since only requests submitted with `persist_outputs: true` are listed, and it stays readable after the stored result has aged out.'
+        asset_outputs:
+          type: array
+          description: 'One entry per generated output, with the same meaning as on the status read: absent, or empty, while `asset_save_status` is `pending`.'
+          items:
+            $ref: '#/components/schemas/RouterAssetOutput'
+        assets:
+          type: array
+          description: The ids of the assets this request saved, with the same meaning as on the status read.
+          items:
+            $ref: '#/components/schemas/RouterAsset'
+      required:
+      - request_id
+      - model_id
+      - provider
+      - model
+      - status
+      - enqueued_at
+      - asset_save_status
     RouterQueueStatus:
       type: string
       description: The state of a queued Router request. It has exactly three values, and unlike `RouterErrorType` this one is a closed `enum`, because the two schemas are closed in opposite directions on purpose. `RouterErrorType` classifies failures and its set is expected to grow, so a generated client that hard-rejected an unrecognised bucket would fail hardest exactly when something had already gone wrong. This one is a lifecycle, and a lifecycle with a fourth state added later is a breaking change to every polling loop written against it whether it is declared as an enum or not - so it is declared as one, and the constraint is stated where a client can see it.
@@ -1590,7 +1692,7 @@ components:
         asset_save_status:
           allOf:
           - $ref: '#/components/schemas/RouterAssetSaveStatus'
-          description: 'Present only on a request admitted with `persist_outputs: true`; absent, not null, on every other request, which asked for no save and has nothing to report here. It and `asset_outputs`/`assets` stay readable for a request whose stored result has since aged out - including one the collect route now answers `410 result_expired` - so this status read is where a save''s outcome remains visible after the generated output itself is gone from Comfy. A save that is `failed` or `partial` never changes this request''s own `status` or `error_type`, the charge, or the stored result.'
+          description: 'Present only on a request admitted with `persist_outputs: true`; absent, not null, on every other request, which asked for no save and has nothing to report here. It and `asset_outputs`/`assets` stay readable for a request whose stored result has since aged out - including one the collect route now answers `410 result_expired` - so a save''s outcome remains visible here after the generated output itself is gone from Comfy. A caller that no longer holds the `request_id` rediscovers it from the history list, `GET /v2/models/requests`, which lists every request submitted with `persist_outputs: true` with these same three fields. A save that is `failed` or `partial` never changes this request''s own `status` or `error_type`, the charge, or the stored result.'
         asset_outputs:
           type: array
           description: Present only alongside `asset_save_status`, and only once the save has looked at the output document - absent, or empty, while `asset_save_status` is `pending`. One entry per generated output, naming whether that output was saved and, when it was not, a Router-authored reason. Carries the same outputs as `assets` plus that reason.
@@ -2020,6 +2122,23 @@ components:
       description: 'The queued request to address - the `request_id` the submission returned in its body. It is not the submission''s `X-Comfy-Request-Id`: that header carries the id of one HTTP call and addresses nothing, as the `RouterQueueRequestId` schema spells out.'
       schema:
         $ref: '#/components/schemas/RouterQueueRequestId'
+    RouterRequestListCursor:
+      name: cursor
+      in: query
+      required: false
+      description: 'Opaque pagination cursor. Pass a previous page''s `next_cursor` to fetch the next page; omit it for the first page. A cursor that is empty, malformed or over-long is answered with a `400` carrying `error_type: invalid_input`, never a silent restart from the first page.'
+      schema:
+        $ref: '#/components/schemas/RouterPageCursor'
+    RouterRequestListLimit:
+      name: limit
+      in: query
+      required: false
+      description: 'Number of requests to return in one page, from 1 to 100; 20 when omitted. A value outside that range is answered with a `400` carrying `error_type: invalid_input`.'
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
     StrictMode:
       name: strict_mode
       in: query
@@ -2114,7 +2233,7 @@ components:
         type: string
         example: '"6b8c1f2e0a9d4c3b5e7f8a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f"'
     RouterCreditsUsedHeader:
-      description: 'What this run cost, in Comfy credits, priced from the same rate card the charge itself is billed against - so a caller needs no price table of its own, and on a run that reached the provider through more than one billed call it is their sum rather than the last one. It reports a price, not a settled ledger entry. On a model Comfy bills while your request is still open, the value is published only once the usage event was accepted by billing; on a model that submits and then polls, it is the price the asynchronous worker will bill, recorded before that charge settles - so a run whose billing later fails can still have carried this header. Treat it as what you will be charged, not as proof you were, and reconcile against the usage and billing API rather than against this header alone. Absent whenever no cost was reported: a request billed against your own provider key, a partner whose response does not carry every dimension its price is computed from, a usage event that matched no billable metric, or a charge that did not reach billing - so a missing header means "not reported" and must not be read as "free", and a report that sums absent headers as zero will not reconcile. A run that was rated and genuinely cost nothing reads `0`, which is a reported cost rather than a missing one, so branch on whether the header is present rather than on whether its value is non-zero. Coverage is partial today and widening, so do not assume the header is present for every model. On a response that also carries `Idempotent-Replayed: true` this restates what the original run cost, and that run is charged once however many times you retry the key - so do not add the header up across retries of one `Idempotency-Key`. Absent on an error response, with one exception: a synchronous `content_policy_violation` from a model whose `charges_on_policy_rejection` is `yes`, for which Comfy recorded usage because the provider refused the model''s generated output, carries the amount Comfy recorded (a same-key replay of that refusal does not). As everywhere else, an absent header on a refusal means "not reported", not "free"; the settled figure is in your usage records.'
+      description: 'What this run cost, in Comfy credits, priced from the same rate card the charge itself is billed against - so a caller needs no price table of its own, and on a run that reached the provider through more than one billed call it is their sum rather than the last one. It reports a price, not a settled ledger entry. On a model Comfy bills while your request is still open, the value is published only once the usage event was accepted by billing; on a model that submits and then polls, it is the price the asynchronous worker will bill, recorded before that charge settles - so a run whose billing later fails can still have carried this header. Treat it as what you will be charged, not as proof you were, and reconcile against the usage and billing API rather than against this header alone. Absent whenever no cost was reported: a request billed against your own provider key, a partner whose response does not carry every dimension its price is computed from, a usage event that matched no billable metric, or a charge that did not reach billing - so a missing header means "not reported" and must not be read as "free", and a report that sums absent headers as zero will not reconcile. A run that was rated and genuinely cost nothing reads `0`, which is a reported cost rather than a missing one, so branch on whether the header is present rather than on whether its value is non-zero. Coverage is partial today and widening, so do not assume the header is present for every model. On a response that also carries `Idempotent-Replayed: true` this restates the figure the original run reported, as recorded (never re-priced, so a later price change does not move it), and that run is charged once however many times you retry the key - so do not add the header up across retries of one `Idempotency-Key`. A replay of a completed run whose original carried no header carries none. The one exception is a retry that picks up a synchronous call cut off before it finished: the original response carried no figure, and the retry (also marked `Idempotent-Replayed: true`, also not charged again) carries the generation''s charge once it is known, priced when the generation finished. Absent on an error response, with one exception: a synchronous `content_policy_violation` from a model whose `charges_on_policy_rejection` is `yes`, for which Comfy recorded usage because the provider refused the model''s generated output, carries the amount Comfy recorded (a same-key replay of that refusal restates it, with `Idempotent-Replayed: true`). As everywhere else, an absent header on a refusal means "not reported", not "free"; the settled figure is in your usage records.'
       required: false
       schema:
         type: string
@@ -2156,7 +2275,7 @@ components:
       schema:
         type: string
     RouterIdempotentReplayedHeader:
-      description: Present and `true` when this response was served from an `Idempotency-Key`'s record rather than by running the model again. It carries the original call's status, body and content type, and it is not billed a second time - the charge settled when the original completed. The header is absent on a fresh run rather than sent as `false`, so branch on its presence.
+      description: 'Present and `true` when this response was served from an `Idempotency-Key`''s record rather than by running the model again. It carries the original call''s status, body and content type, and it is not billed a second time - the charge settled when the original completed. A replay that carries `X-Comfy-Credits-Used` restates the original run''s figure as it was recorded - never a new charge and never re-priced - so count that figure once per `Idempotency-Key`. A retry that picks up a synchronous call cut off before it finished (a timeout or a dropped connection after the generation started) is also marked `true`: it waits for that same generation rather than starting a new one, is not charged again, and carries `X-Comfy-Credits-Used` once the charge is known, as priced when the generation finished. The aggregator cost headers (such as `x-litellm-response-cost`) are never sent on a replay. The header is absent on a fresh run rather than sent as `false`, so branch on its presence.'
       required: false
       schema:
         type: boolean
