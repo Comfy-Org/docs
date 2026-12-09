@@ -92,6 +92,70 @@ List available model IDs and billing facts. Use `next_cursor` while `has_more` i
   Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
 </ResponseField>
 
+### `GET /v2/models/requests`
+
+**List your queued requests that asked to save their outputs.**
+
+One page of the caller's own queued requests that were submitted with `persist_outputs: true`, newest first, in the workspace the caller is acting in. Each entry carries the request's identity, its queue state, the three URLs that address it, and where the save of its outputs stands, including the ids of the assets it saved. A request whose save is still `pending` or `saving`, or whose save `failed`, is listed too. Requests submitted without `persist_outputs: true` are never listed, and no entry carries a request's input or its generated output. The history outlives the stored result: a request's generated output is held for 24 hours after it completes, after which the result read answers `410 result_expired`, but the request stays listed with its `asset_save_status`, `asset_outputs` and `assets`, so this list is how a caller finds a saved request's `request_id` and asset ids again. While saving outputs is not enabled - the same condition under which the queued submit refuses `persist_outputs=true` - this route answers `403` with `error_type: not_enabled`.
+
+**Parameters**
+
+<ParamField query="cursor" type="RouterPageCursor">
+  Opaque pagination cursor.
+
+  Type: [`RouterPageCursor`](#routerpagecursor) -- Opaque cursor returned as `next_cursor`, 1–512 characters
+</ParamField>
+
+<ParamField query="limit" type="integer">
+  Number of requests to return in one page, from 1 to 100; 20 when omitted.
+
+  1–100, Default: 20
+</ParamField>
+
+**Responses**
+
+<ResponseField name="200" type="RouterQueueRequestList">
+  OK - one page of the caller's save-enabled queued requests, newest first.
+
+  Body: [`RouterQueueRequestList`](#routerqueuerequestlist) -- Headers: `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="400" type="RouterErrorResponse">
+  Invalid request. Check the error type and request body.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="401" type="RouterErrorResponse">
+  Missing or invalid credentials.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="403" type="RouterErrorResponse">
+  The request is not allowed for this caller or model.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="429" type="RouterErrorResponse">
+  `rate_limited`: the per-caller request allowance is spent. Wait for `Retry-After` before sending the next request.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After`
+</ResponseField>
+
+<ResponseField name="503" type="RouterErrorResponse">
+  Router is temporarily unavailable. Retry with backoff.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="default" type="RouterErrorResponse">
+  A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
 ### `GET /v2/models/{provider}/{model}`
 
 **Read one partner model's catalog entry by canonical model ID.**
@@ -1014,7 +1078,7 @@ Kling's native Kling 4.0 omni-video request.
 
 **Poll Kling tasks submitted on the native pass-through.**
 
-Polls tasks submitted on `/v2/native/kling/...` and answers in Kling's own query response shape. Pass the task ids the submits returned (`data.id`) in `task_ids`; a task can only be polled by the account that submitted it, and only here. `external_task_ids` is refused, because `external_task_id` is never forwarded on submit. When the poll returns a task finished, `X-Comfy-Credits-Used` carries the credits Comfy charges for it at the Kling 4.0 Router list price. It is absent whenever no cost is reported (an unfinished task, for one), and absent means "not reported", not "free". This pass-through is enabled per workspace; where it is not enabled the route answers `404`.
+Polls tasks submitted on `/v2/native/kling/...` and answers in Kling's own query response shape. Pass the task ids the submits returned (`data.id`) in `task_ids`; a task can only be polled by the account that submitted it, and only here. `external_task_ids` is refused, because `external_task_id` is never forwarded on submit. When the poll returns a task finished, `X-Comfy-Credits-Used` carries the credits Comfy charges for it at the Kling 4.0 Router list price. It is absent whenever no cost is reported (an unfinished task, for one), and absent means "not reported", not "free". Kling's own `billing` details (Kling's cost, not Comfy's price) are never returned. Where it is enabled for the workspace, the same poll also carries Comfy's charge in the body, as the one entry of the finished task's `billing` array (`data[0].billing`): `{"charge_type": "comfy_credits", "credits": <number>}`, where `credits` equals that response's `X-Comfy-Credits-Used` in Comfy credits, with no currency or dollar figure. The header remains the source of truth: the entry appears only on a poll that carries the header for a single polled task, and a poll without the header has no `billing` array. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.
 
 **Parameters**
 
@@ -2130,6 +2194,104 @@ Identifier of one queued Router request - the handle a caller polls, cancels and
 
 Type: `string` -- `pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, uuid, Up to 36 characters
 
+### RouterQueueRequestList
+
+One page of the caller's save-enabled queued requests, newest first. `next_cursor` is present exactly when another page exists, and is the only stop condition for a walk.
+
+**Fields**
+
+<ResponseField name="requests" type="array of RouterQueueRequestSummary" required>
+  The requests on this page, newest first. Empty when there are none.
+
+  Type: array of [`RouterQueueRequestSummary`](#routerqueuerequestsummary)
+</ResponseField>
+
+<ResponseField name="next_cursor" type="RouterPageCursor">
+  An opaque cursor into a Router list. It is produced by the server and only ever round-tripped: it is not an offset, not a model ID, not ordered, and not stable across catalog rebuilds, so parsing one, incrementing one, or persisting one beyond the walk it came from are all outside the contract. Cursor rather than offset because the catalog is a moving list - an offset walk silently skips or repeats entries when entries are added or removed mid-walk, and a caller cannot tell that it happened.
+
+  Type: [`RouterPageCursor`](#routerpagecursor) -- Opaque cursor returned as `next_cursor`, 1–512 characters
+</ResponseField>
+
+### RouterQueueRequestSummary
+
+One entry of the request history: a queued request's identity and state, the three URLs that address it, and where the save of its outputs stands.
+
+Composes [`RouterQueueUrls`](#routerqueueurls), [`RouterQueueRequestSummaryFields`](#routerqueuerequestsummaryfields).
+
+Type: `object`
+
+### RouterQueueRequestSummaryFields
+
+The half of `RouterQueueRequestSummary` that is not the URL block. It carries no `queue_position` - read the request's status URL for that - and never the request's input or its generated output.
+
+**Fields**
+
+<ResponseField name="request_id" type="RouterQueueRequestId" required>
+  Identifier of one queued Router request - the handle a caller polls, cancels and collects a result by.
+
+  Type: [`RouterQueueRequestId`](#routerqueuerequestid) -- `pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, uuid, Up to 36 characters
+</ResponseField>
+
+<ResponseField name="model_id" type="RouterModelId" required>
+  A canonical Comfy Router model ID, `{provider}/{model}` - exactly the value that addresses the model on `POST /v2/models/{provider}/{model}`, so a caller can interpolate it into that path without re-deriving it from anything. Its `pattern` is `RouterProviderSegment` and `RouterModelSegment` joined by a single `/`, and `maxLength` is their sum plus that separator.
+
+  Type: [`RouterModelId`](#routermodelid) -- Model ID, e.g. `anthropic/claude-opus-4-6`, Up to 193 characters
+</ResponseField>
+
+<ResponseField name="provider" type="RouterProviderSegment" required>
+  Lowercase `provider` segment of the canonical `{provider}/{model}` model ID - the partner whose model is being addressed. The invocation route's `provider` path parameter and a catalog entry's `provider` field both reference this one schema, which is what keeps the listed IDs and the accepted IDs from drifting apart.
+
+  Type: [`RouterProviderSegment`](#routerprovidersegment) -- Alphanumeric slug, e.g. `anthropic`, Up to 64 characters
+</ResponseField>
+
+<ResponseField name="model" type="RouterModelSegment" required>
+  Lowercase `model` segment of the canonical `{provider}/{model}` model ID - the model to run within that provider. Shared by the invocation route's `model` path parameter and a catalog entry's `model` field, for the same no-drift reason as `RouterProviderSegment`.
+
+  Type: [`RouterModelSegment`](#routermodelsegment) -- Alphanumeric slug, e.g. `claude-opus-4-6`, Up to 128 characters
+</ResponseField>
+
+<ResponseField name="status" type="RouterQueueStatus" required>
+  The state of a queued Router request. It has exactly three values, and unlike `RouterErrorType` this one is a closed `enum`, because the two schemas are closed in opposite directions on purpose. `RouterErrorType` classifies failures and its set is expected to grow, so a generated client that hard-rejected an unrecognised bucket would fail hardest exactly when something had already gone wrong. This one is a lifecycle, and a lifecycle with a fourth state added later is a breaking change to every polling loop written against it whether it is declared as an enum or not - so it is declared as one, and the constraint is stated where a client can see it.
+
+  Type: [`RouterQueueStatus`](#routerqueuestatus)
+</ResponseField>
+
+<ResponseField name="error_type" type="RouterErrorType">
+  Present only on a `COMPLETED` request that did not succeed, with the same meaning as on the status read.
+
+  Type: [`RouterErrorType`](#routererrortype)
+</ResponseField>
+
+<ResponseField name="enqueued_at" type="string" required>
+  When the request was admitted to the queue. The list is ordered by it, newest first.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completed_at" type="string">
+  When the request reached `COMPLETED`. Absent while it has not.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="asset_save_status" type="RouterAssetSaveStatus" required>
+  Where the save of this request's outputs stands. Always present here, since only requests submitted with `persist_outputs: true` are listed, and it stays readable after the stored result has aged out.
+
+  Type: [`RouterAssetSaveStatus`](#routerassetsavestatus)
+</ResponseField>
+
+<ResponseField name="asset_outputs" type="array of RouterAssetOutput">
+  One entry per generated output, with the same meaning as on the status read: absent, or empty, while `asset_save_status` is `pending`.
+
+  Type: array of [`RouterAssetOutput`](#routerassetoutput)
+</ResponseField>
+
+<ResponseField name="assets" type="array of RouterAsset">
+  The ids of the assets this request saved, with the same meaning as on the status read.
+
+  Type: array of [`RouterAsset`](#routerasset)
+</ResponseField>
+
 ### RouterQueueStatus
 
 The state of a queued Router request. It has exactly three values, and unlike `RouterErrorType` this one is a closed `enum`, because the two schemas are closed in opposite directions on purpose. `RouterErrorType` classifies failures and its set is expected to grow, so a generated client that hard-rejected an unrecognised bucket would fail hardest exactly when something had already gone wrong. This one is a lifecycle, and a lifecycle with a fourth state added later is a breaking change to every polling loop written against it whether it is declared as an enum or not - so it is declared as one, and the constraint is stated where a client can see it.
@@ -2167,7 +2329,7 @@ The half of `RouterQueueStatusResponse` that is not the URL block: one queued re
 </ResponseField>
 
 <ResponseField name="asset_save_status" type="RouterAssetSaveStatus">
-  Present only on a request admitted with `persist_outputs: true`; absent, not null, on every other request, which asked for no save and has nothing to report here. It and `asset_outputs`/`assets` stay readable for a request whose stored result has since aged out - including one the collect route now answers `410 result_expired` - so this status read is where a save's outcome remains visible after the generated output itself is gone from Comfy. A save that is `failed` or `partial` never changes this request's own `status` or `error_type`, the charge, or the stored result.
+  Present only on a request admitted with `persist_outputs: true`; absent, not null, on every other request, which asked for no save and has nothing to report here. It and `asset_outputs`/`assets` stay readable for a request whose stored result has since aged out - including one the collect route now answers `410 result_expired` - so a save's outcome remains visible here after the generated output itself is gone from Comfy. A caller that no longer holds the `request_id` rediscovers it from the history list, `GET /v2/models/requests`, which lists every request submitted with `persist_outputs: true` with these same three fields. A save that is `failed` or `partial` never changes this request's own `status` or `error_type`, the charge, or the stored result.
 
   Type: [`RouterAssetSaveStatus`](#routerassetsavestatus)
 </ResponseField>
