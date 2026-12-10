@@ -1,0 +1,84 @@
+---
+title: "ComfyUI の FastPAN2：シーンとアクションからワールドモデルでビデオを生成"
+description: "MBZUAI の IFM によるワールドモデル PAN 2 を ComfyUI で実行します。開始フレームとアクションの説明を与えると、シーンがどのように展開するかをビデオとしてレンダリングします。"
+sidebarTitle: "FastPAN2"
+translationSourceHash: c64d0912
+translationFrom: tutorials/video/pan2/fastpan2.mdx
+translationBlockHashes:
+  "_intro": b4de14d6
+  "Model highlights": ca036e59
+  "FastPAN2 world model workflow": 04ddd327
+  "FastPAN2 model downloads": 589def61
+  "Get started": 6defd1d9
+---
+
+import UpdateReminder from "/snippets/ja/tutorials/update-reminder.mdx";
+
+PAN 2 は単なるビデオジェネレーターではなく、ワールドモデルです。アクションに応じてシーンがどのように変化するかをシミュレーションします。開始フレームを与えて次に何が起こるかを記述すると、そのシーンをビデオとして先へと進めます。MBZUAI の Institute of Foundation Models によるモデルです。
+
+## モデルのハイライト
+
+- **スタイルではなくアクション**: プロンプトは時間の経過とともに何が起こるか（何が動くか、カメラがどこへ移動するか、何が視界に入るか）を記述し、モデルがその結果をレンダリングします
+- **長時間の単一シミュレーション**: 1回の実行で最大20秒、24フレーム毎秒
+- **推論はキャプションライターが担当**: 大規模言語モデルがまず次の世界状態を、イベント、アクターに紐づくアクション、カメラの動きを伴う時間付きの説明として書き出します。その後ビデオモデルが、その説明が描き切らずに残した詳細をレンダリングします
+- **画像からでもテキストからでも開始可能**: フレームから実行することも、画像をバイパスしてテキストのみで実行することもできます
+- **ビデオ以外でも有用**: 同じループにより、エージェントは行動を起こす前に計画の結果を想像できます
+- **ローカルで実行**: キャプションライターは自身のGPU上で実行することも、パートナーLLMノードに置き換えることもできます
+
+**ライセンス**: Apache 2.0のため、商用利用が可能です。
+
+**重みの入手元**: [IFM/PAN2](https://huggingface.co/IFM/PAN2)が公式リポジトリです。ComfyUIは[Comfy-Org/PAN2](https://huggingface.co/Comfy-Org/PAN2)から再パッケージされたファイルを読み込みます。その背後にある方法は[arXiv 2611.38268](https://arxiv.org/abs/2611.38268)で説明されています。
+
+テンプレートは`fastpan2_int8_convrot.safetensors`を実行し、キャプションの書き換えをQwen3.8-27Bでローカルに行います。その潜在は1248x800であるため、テンプレートは24フレーム毎秒の横向きでレンダリングしますが、上流のリファレンス出力は縦向きです。
+
+<UpdateReminder/>
+
+## FastPAN2 ワールドモデルワークフロー
+
+開始フレームを与えてアクションを記述すると、そのシーンがどのように続くかをレンダリングします。`Ctrl+B` で `Load Image` ノードをバイパスすると、同じテンプレートがテキストからビデオを生成する形に変わります。
+
+<video controls className="w-full aspect-video" src="https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/output/video_fastpan2.mp4"></video>
+
+<CardGroup cols={1}>
+  <Card title="ワークフローをダウンロード" icon="download" href="https://github.com/Comfy-Org/workflow_templates/blob/main/templates/video_fastpan2.json">
+    JSONをダウンロードするか、テンプレートライブラリで「FastPAN2: World Model」を検索してください
+  </Card>
+  <Card title="入力画像: architectural_rendering_modern.png" icon="image" href="https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/input/architectural_rendering_modern.png">
+    開始フレームです。独自の画像を使ってもかまいません。テンプレートライブラリからテンプレートを開くと自動的に読み込まれます。ダウンロードしたJSONをインポートする場合は、ファイルをダウンロードして画像を読み込むノードで選択してください。
+  </Card>
+</CardGroup>
+
+**長さ**: 1つの再生時間の値でクリップの長さが決まり、デフォルトは5秒です。フレーム数は24 fpsで `4 * ceil(seconds * 24 / 4) + 1` として計算されるため、この1つの数値を変えるだけで長くも短くもできます。上流のPAN 2は最大20秒までサポートしています。
+
+**画像ではなくアクションを記述してください。** リライターが求めるのは、時間の経過を追えるシーンです。何が動くのか、カメラがどちらの方向へ進むのか、何が視界に入ってくるのか、そして何が動かずに留まる必要があるのか。1つの被写体と2～3個のアクションのほうが、詰め込みすぎたリクエストよりも意図が伝わります。
+
+**サンプリング**: `euler` と `simple` でCFG 1の8ステップ。スパースアテンションが有効で、`vsa` によってトークンの10パーセントを保持します。これにより、この解像度での実行がメモリに収まります。
+
+**生成されたキャプションが空で返ってきた場合**、ビデオはノイズとしてレンダリングされます。まず別のシードを試し、次にリライターの `max_length` を8192から12288に上げ、それでもだめならリクエストを1つの被写体、2～3個のアクション、10秒以下に短縮してください。ここでの弱点はローカルのQwen3.8-27Bです。パートナーLLMノード（ChatGPT、Claude、Gemini、OpenRouter）に置き換えることができ、同じリクエストとポリシーが使えます。
+
+## FastPAN2 モデルのダウンロード
+
+<CardGroup cols={2}>
+  <Card title="Diffusion: fastpan2_int8_convrot.safetensors" icon="download" href="https://huggingface.co/Comfy-Org/PAN2/blob/main/diffusion_models/fastpan2_int8_convrot.safetensors">
+    Int8 diffusion backbone。<code>ComfyUI/models/diffusion_models/</code> に配置します。
+  </Card>
+  <Card title="Text encoder: qwen3.5_9b_int8_convrot.safetensors" icon="download" href="https://huggingface.co/Comfy-Org/PAN2/blob/main/text_encoders/qwen3.5_9b_int8_convrot.safetensors">
+    固定された Qwen3.5-9B text encoder、9.1 GB。<code>ComfyUI/models/text_encoders/</code> に配置します。
+  </Card>
+  <Card title="Caption LLM: qwen3.8_27b_w4a8.safetensors" icon="download" href="https://huggingface.co/Comfy-Org/Qwen3.8-27B/blob/main/text_encoders/qwen3.8_27b_w4a8.safetensors">
+    プロンプト rewriter をローカルで実行します、16.1 GB。<code>ComfyUI/models/text_encoders/</code> に配置します。
+  </Card>
+  <Card title="VAE: wan2.2_vae.safetensors" icon="download" href="https://huggingface.co/Comfy-Org/PAN2/blob/main/vae/wan2.2_vae.safetensors">
+    Wan 2.2 VAE、1.3 GB。<code>ComfyUI/models/vae/</code> に配置します。
+  </Card>
+</CardGroup>
+
+[Comfy-Org/PAN2](https://huggingface.co/Comfy-Org/PAN2) リポジトリには、標準の bf16 および int8 backbone、`pan2_bf16.safetensors` と `pan2_int8_convrot.safetensors` も含まれています。上記のサンプラー設定は fast checkpoint 向けに調整されています。standard な checkpoint を読み込む場合は、ステップ数を増やすことを想定してください。
+
+## はじめる
+
+1. ComfyUIをバージョン0.48.0以降にアップデートするか、最新の[Comfy Desktop](https://www.comfy.org/download)を使用します
+2. テンプレートライブラリで`FastPAN2`を検索します
+3. ワークフローを読み込み、4つのモデルファイルとサンプル画像をダウンロードします
+4. マルチラインのテキストノードにアクションを記述してから実行します
+5. テキストからビデオを生成する場合は、`Load Image`を選択して`Ctrl+B`を押し、バイパスします
