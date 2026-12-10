@@ -1,0 +1,156 @@
+---
+title: "Comfy Cloud Projects: ジョブとアセットの保存先を選択"
+description: "Python および TypeScript SDK または Comfy CLI からジョブとアセット用の Comfy Cloud プロジェクトを選択し、コードからプロジェクトとそのメンバーを管理します。"
+sidebarTitle: "プロジェクト"
+icon: "folder"
+translationSourceHash: b273cf86
+translationFrom: development/api-development/projects.mdx
+translationBlockHashes:
+  "_intro": 54868974
+  "Choose a project in the SDKs": fed7edfb
+  "Choose a project in the Comfy CLI": 69f0b1bf
+  "Manage projects and members": e01a4d7b
+  "Errors": bbcf1a55
+---
+<Note>
+  **プレビュー。** Projects を利用するには、ワークスペースで Projects が有効になっているチームまたはエンタープライズプランが必要です。このページの呼び出しは一般提供前に変更される可能性があります。
+</Note>
+
+Comfy Cloud のワークスペースには複数のプロジェクトを保持できます。プロジェクトは、送信するジョブとアップロードするアセットのスコープを定めます。プロジェクトを選択しない場合、すべての呼び出しはプロジェクトが存在する前とまったく同じように、ワークスペースのデフォルトプロジェクトで実行されます。プロジェクトを設定しないコードに変更は必要ありません。
+
+プロジェクト ID は `p-<uuid>` の形式です。プロジェクト ID は 1～128 文字の表示可能な ASCII 文字です。
+
+## SDK でプロジェクトを選択する
+
+クライアントのデフォルトプロジェクトを設定するか、呼び出しごとにプロジェクトを渡します。呼び出しごとの値がクライアントのデフォルトより優先されます。
+
+<CodeGroup>
+```python Python
+from comfy_sdk import Comfy
+
+client = Comfy(api_key="comfyui-...", project_id="p-...")  # このクライアントのデフォルト
+
+wf = client.workflows.from_file("workflow_api.json")
+photo = client.assets.from_file("photo.png")  # ジョブのプロジェクトにアップロードされる
+wf.set_input("10", "image", photo)
+
+job = client.run(wf, project_id="p-render")  # このジョブのみ
+```
+
+```typescript TypeScript
+import { Comfy } from "@comfyorg/sdk";
+
+const client = new Comfy({ apiKey: "comfyui-...", projectId: "p-..." }); // このクライアントのデフォルト
+
+const wf = await client.workflows.fromFile("workflow_api.json");
+const photo = client.assets.fromFile("photo.png"); // ジョブのプロジェクトにアップロードされる
+wf.setInput("10", "image", photo);
+
+const job = await client.run(wf, { projectId: "p-render" }); // このジョブのみ
+```
+</CodeGroup>
+
+`submit()` は `run()` と同じ呼び出しごとのオプションを受け取ります。Python では、`AsyncComfy` も同じ `project_id` 引数を受け取ります。
+
+プロジェクトの選択方法は次のとおりです。
+
+- 呼び出しごとの値が空の場合は未設定として扱われるため、クライアントのデフォルトが適用されます。どちらも指定しない場合は、ワークスペースのデフォルトプロジェクトが使用されます。
+- SDK がプロジェクトを `X-Comfy-Project-ID` ヘッダーとして送信するのは、ジョブの送信時と、アセットのアップロードおよび検索時のみです。ダウンロードを含め、それ以外のリクエストでは送信されません。ジョブの読み取り、キャンセル、ダウンロードにプロジェクトは不要です。ジョブは作成されたプロジェクト内で見つかります。
+- プロジェクト ID が 1〜128 文字の表示可能な ASCII 文字でない場合は、リクエストが送信される前に失敗します。Python では `ValueError` が発生し、TypeScript では `TypeError` がスローされます。
+
+### アセットとプロジェクト
+
+ジョブは自身のプロジェクト内のアセットのみを読み取ります。SDK はワークフロー内の各アセットを、それを使用する `submit()` または `run()` のプロジェクトにアップロードします。呼び出しごとのプロジェクト、なければクライアントのデフォルト、それもなければワークスペースのデフォルトプロジェクトです。
+
+- **ハンドルは 1 つのプロジェクトに属します。** アセットハンドルは、アップロード先、または最初にアップロードを試みたプロジェクトに属します。同じファイルを 2 つのプロジェクトで使用するには、プロジェクトごとにハンドルを作成してください。
+- **ハンドル自身のプロジェクトはジョブのプロジェクトと一致する必要があります。** ハンドルの作成時に `project_id`（Python）または `projectId`（TypeScript）を渡せますが、それはジョブが実行されるプロジェクトと等しくなければなりません。ジョブのプロジェクトとは、呼び出しごとのプロジェクト、なければクライアントのデフォルトです。プロジェクトを指定していないジョブは、独自のプロジェクトを持つハンドルを拒否するため、ジョブまたはクライアントでもプロジェクトを指定してください。
+- **不一致があると、何も送信される前に失敗します。** SDK はアップロードする前にワークフロー内のすべてのハンドルをチェックするため、1 つでも不一致があれば何もアップロードされず、ジョブも送信されません。Python ではメッセージ `asset_project_mismatch` を持つ `ValueError` が発生します。TypeScript ではコード `asset_project_mismatch` を持つ `ComfyError` がスローされます。
+
+## Comfy CLI でプロジェクトを選択する
+
+CLI は、各 Comfy Cloud コマンドのプロジェクトを次の順序で解決します:
+
+1. `--cloud-project <id>` オプション
+2. `COMFY_CLOUD_PROJECT_ID` 環境変数
+3. `comfy cloud project use <id>` で保存されたデフォルト
+4. いずれもない場合は、ワークスペースのデフォルトプロジェクト
+
+```bash
+# 特定のプロジェクトで 1 回だけ実行
+comfy run --workflow my_workflow.json --where cloud --cloud-project p-... --wait
+
+# すべての Comfy Cloud コマンドのデフォルトを保存し、その後削除する
+comfy cloud project use p-...
+comfy cloud project clear
+
+# 有効なプロジェクトとその取得元を表示する
+comfy cloud whoami
+```
+
+`--cloud-project` は `comfy run`、`comfy download`、`comfy jobs`、`comfy workflow`、`comfy assets library` で使用できます。プロジェクトは Comfy Cloud にのみ送信され、ローカルの ComfyUI には送信されません。CLI は、1〜128 文字の表示可能な ASCII 文字でないプロジェクト ID、または `%` を含むプロジェクト ID を拒否します。また、環境変数または保存されたデフォルトの値が原因の場合は、エラーにその値の取得元が示されます。
+
+## プロジェクトとメンバーの管理
+
+SDK と CLI から、プロジェクトの一覧表示と作成、およびプロジェクトを利用できるユーザーの管理を行うことができます。
+
+<CodeGroup>
+```python Python
+listing = client.projects.list()  # .projects, .quota
+project = client.projects.create("Spring campaign", description="Hero shots")
+project = client.projects.get(project.id)
+
+members = client.projects.list_members(project.id)  # .members
+client.projects.set_member(project.id, "user-id", "editor")  # 追加、または役割を変更
+client.projects.remove_member(project.id, "user-id")
+```
+
+```typescript TypeScript
+const { projects, quota } = await client.projects.list();
+const project = await client.projects.create({ name: "Spring campaign", description: "Hero shots" });
+await client.projects.get(project.id);
+
+const { members } = await client.projects.listMembers(project.id);
+await client.projects.setMember(project.id, "user-id", "editor"); // 追加、または役割を変更
+await client.projects.removeMember(project.id, "user-id");
+```
+
+```bash CLI
+comfy cloud project list                      # プロジェクトとプロジェクトクォータ
+comfy cloud project create "Spring campaign" --description "Hero shots"
+comfy cloud project members p-...
+comfy cloud project set-role p-... user-id --role editor   # 追加、または役割を変更
+comfy cloud project remove-member p-... user-id
+```
+</CodeGroup>
+
+`AsyncComfy` にも同じプロジェクトメソッドがあり、await して使用します。これらの呼び出しでは、通常の Comfy Cloud ベース URL と通常の認証情報を使用し、プロジェクトヘッダーは送信しません。特定のプロジェクトを対象とする呼び出しでは、リクエストパスでそのプロジェクトを指定します。
+
+役割は 3 つあります:
+
+| 役割 | 値 |
+|---|---|
+| ビューア | `viewer` |
+| 編集者 | `editor` |
+| プロジェクト管理者 | `project_admin` |
+
+役割はプレーンな文字列として渡します。追加するユーザーは、あらかじめワークスペースのメンバーである必要があります。すでにプロジェクトに参加しているユーザーを追加すると、そのユーザーの役割が変更されます。
+
+## エラー
+
+拒否は通常のエラーボディ `{"error": {"code", "message", "details"}}` を使用します。SDK はそれを既存のエラータイプにマッピングし、`code` を保持するため、メッセージではなく `code` で分岐してください。CLI は拒否されたプロジェクトを、`cloud_project_refused`(`--cloud-project`、環境変数、または保存されたデフォルトの場合)または `cloud_project_management_refused`(`comfy cloud project` コマンドの場合)として報告し、サーバーの code は `details.reason` に含まれます。
+
+| コード | 意味 |
+|---|---|
+| `projects_not_available` | このワークスペースで Projects が有効になっていません。これはワークスペースの設定であり、あなたのキーの権限が不足しているわけではありません。 |
+| `permission_denied` | あなたの役割ではこのアクションを許可されていません。サーバーが送信する場合、`details.permission` に権限名が示されます。 |
+| `project_frozen` | プロジェクトは凍結されており、変更を受け付けません。 |
+| `not_found` | プロジェクトが存在しないか、参照できません。 |
+| `not_workspace_member` | 追加しようとしたユーザーがワークスペースに参加していません。`details.user_ids` にその一覧が示されます。 |
+| `project_name_taken` | 別のプロジェクトがすでにこの名前を使用しています。 |
+| `project_limit_reached` | ワークスペースがアクティブなプロジェクトの上限に達しています。 |
+| `project_id_invalid` | プロジェクト ID の形式が正しくありません。 |
+| `asset_project_mismatch` | サーバーの応答ではなく、クライアント側のチェックです。アセットハンドルのプロジェクトがジョブのプロジェクトと一致しません。[アセットとプロジェクト](#アセットとプロジェクト)を参照してください。 |
+
+SDK では、`projects_not_available`、`permission_denied`、`project_frozen` は `Forbidden` エラーであり、`not_found` は `NotFound` です。その他のサーバーコードは、その `code` を持つ `ComfyError` として返されます。
+
+SDK のインストールとベース URL の選択については [Comfy SDKs](/development/api-development/sdks) を、CLI については [Comfy CLI](/ja/comfy-cli/getting-started) を参照してください。
