@@ -1,0 +1,156 @@
+---
+title: "Comfy Cloud-Projekte: Auswählen, wo Aufträge und Assets gespeichert werden"
+description: "Wählen Sie per Python-/TypeScript-SDK oder Comfy CLI ein Comfy Cloud-Projekt für Aufträge und Assets und verwalten Sie Projekte und deren Mitglieder im Code."
+sidebarTitle: "Projekte"
+icon: "folder"
+translationSourceHash: b273cf86
+translationFrom: development/api-development/projects.mdx
+translationBlockHashes:
+  "_intro": 54868974
+  "Choose a project in the SDKs": fed7edfb
+  "Choose a project in the Comfy CLI": 69f0b1bf
+  "Manage projects and members": e01a4d7b
+  "Errors": bbcf1a55
+---
+<Note>
+  **Vorschau.** Projects erfordert einen Team- oder Enterprise-Plan, bei dem Projects für den Workspace aktiviert ist. Die Aufrufe auf dieser Seite können sich vor der allgemeinen Verfügbarkeit ändern.
+</Note>
+
+Ein Comfy Cloud Workspace kann mehrere Projekte enthalten. Ein Projekt grenzt die Aufträge, die Sie absenden, und die Assets, die Sie hochladen, ab. Wenn Sie kein Projekt auswählen, wird jeder Aufruf im Standardprojekt des Workspace ausgeführt, genau wie vor der Einführung von Projekten. Code, der kein Projekt festlegt, muss nicht angepasst werden.
+
+Projekt-IDs sehen wie `p-<uuid>` aus. Eine Projekt-ID besteht aus 1 bis 128 sichtbaren ASCII-Zeichen.
+
+## Projekt in den SDKs auswählen
+
+Legen Sie ein Standardprojekt für den Client fest oder übergeben Sie eines pro Aufruf. Der Wert pro Aufruf hat Vorrang vor dem Client-Standard.
+
+<CodeGroup>
+```python Python
+from comfy_sdk import Comfy
+
+client = Comfy(api_key="comfyui-...", project_id="p-...")  # Standard für diesen Client
+
+wf = client.workflows.from_file("workflow_api.json")
+photo = client.assets.from_file("photo.png")  # wird in das Projekt der Aufgabe hochgeladen
+wf.set_input("10", "image", photo)
+
+job = client.run(wf, project_id="p-render")  # nur für diese Aufgabe
+```
+
+```typescript TypeScript
+import { Comfy } from "@comfyorg/sdk";
+
+const client = new Comfy({ apiKey: "comfyui-...", projectId: "p-..." }); // Standard für diesen Client
+
+const wf = await client.workflows.fromFile("workflow_api.json");
+const photo = client.assets.fromFile("photo.png"); // wird in das Projekt der Aufgabe hochgeladen
+wf.setInput("10", "image", photo);
+
+const job = await client.run(wf, { projectId: "p-render" }); // nur für diese Aufgabe
+```
+</CodeGroup>
+
+`submit()` akzeptiert dieselbe Option pro Aufruf wie `run()`. In Python akzeptiert `AsyncComfy` dieselben `project_id`-Argumente.
+
+So wird das Projekt ausgewählt:
+
+- Ein leerer Wert pro Aufruf gilt als nicht gesetzt, daher greift der Client-Standard. Ist keiner von beiden gesetzt, wird das Standardprojekt des Workspace verwendet.
+- Die SDKs senden das Projekt nur beim Absenden einer Aufgabe sowie beim Hochladen und Nachschlagen von Assets als Header `X-Comfy-Project-ID`. Bei allen anderen Anfragen wird er nicht gesendet, einschließlich Downloads. Das Lesen, Abbrechen oder Herunterladen einer Aufgabe erfordert kein Projekt: Die Aufgabe wird in dem Projekt gefunden, in dem sie erstellt wurde.
+- Eine Projekt-ID, die nicht aus 1 bis 128 sichtbaren ASCII-Zeichen besteht, schlägt fehl, bevor eine Anfrage gesendet wird. Python löst `ValueError` aus und TypeScript wirft `TypeError`.
+
+### Assets und Projekte
+
+Eine Aufgabe liest nur die Assets in ihrem eigenen Projekt. Das SDK lädt jedes Asset in einem Workflow in das Projekt des `submit()`- oder `run()`-Aufrufs hoch, der es verwendet: das Projekt pro Aufruf, sonst der Client-Standard, sonst das Standardprojekt des Workspace.
+
+- **Ein Handle gehört zu einem Projekt.** Ein Asset-Handle gehört zu dem Projekt, in das es hochgeladen wurde oder in das es zuerst hochzuladen versucht wurde. Um dieselbe Datei in zwei Projekten zu verwenden, erstellen Sie ein Handle pro Projekt.
+- **Das eigene Projekt eines Handles muss mit dem der Aufgabe übereinstimmen.** Sie können beim Erstellen eines Handles `project_id` (Python) oder `projectId` (TypeScript) übergeben, aber es muss dem Projekt entsprechen, in dem die Aufgabe ausgeführt wird. Das Projekt der Aufgabe ist ihr Projekt pro Aufruf, sonst der Client-Standard. Eine Aufgabe, die kein Projekt angibt, lehnt ein Handle ab, das ein eigenes Projekt hat; geben Sie das Projekt daher auch bei der Aufgabe oder beim Client an.
+- **Eine Nichtübereinstimmung schlägt fehl, bevor etwas gesendet wird.** Das SDK prüft jedes Handle im Workflow, bevor es eines davon hochlädt; daher wird bei einer einzigen Nichtübereinstimmung nichts hochgeladen und die Aufgabe nicht abgesendet. Python löst `ValueError` mit der Meldung `asset_project_mismatch` aus. TypeScript wirft einen `ComfyError` mit dem Code `asset_project_mismatch`.
+
+## Projekt in der Comfy CLI auswählen
+
+Die CLI ermittelt das Projekt für jeden Befehl in Comfy Cloud in dieser Reihenfolge:
+
+1. Die Option `--cloud-project <id>`
+2. Die Umgebungsvariable `COMFY_CLOUD_PROJECT_ID`
+3. Der mit `comfy cloud project use <id>` gespeicherte Standardwert
+4. Andernfalls das Standardprojekt des Workspace
+
+```bash
+# Ein Lauf in einem bestimmten Projekt
+comfy run --workflow my_workflow.json --where cloud --cloud-project p-... --wait
+
+# Einen Standard für jeden Befehl in Comfy Cloud speichern und anschließend verwerfen
+comfy cloud project use p-...
+comfy cloud project clear
+
+# Das wirksame Projekt und seine Herkunft anzeigen
+comfy cloud whoami
+```
+
+`--cloud-project` ist für `comfy run`, `comfy download`, `comfy jobs`, `comfy workflow` und `comfy assets library` verfügbar. Das Projekt wird nur an Comfy Cloud gesendet, niemals an ein lokales ComfyUI. Die CLI weist eine Projekt-ID zurück, die nicht aus 1 bis 128 sichtbaren ASCII-Zeichen besteht oder `%` enthält; bei der Umgebungsvariable oder dem gespeicherten Standardwert nennt der Fehler die Herkunft des Werts.
+
+## Projekte und Mitglieder verwalten
+
+Sie können Projekte auflisten und erstellen und über die SDKs und die CLI verwalten, wer sie verwenden darf.
+
+<CodeGroup>
+```python Python
+listing = client.projects.list()  # .projects, .quota
+project = client.projects.create("Spring campaign", description="Hero shots")
+project = client.projects.get(project.id)
+
+members = client.projects.list_members(project.id)  # .members
+client.projects.set_member(project.id, "user-id", "editor")  # hinzufügen oder Rolle ändern
+client.projects.remove_member(project.id, "user-id")
+```
+
+```typescript TypeScript
+const { projects, quota } = await client.projects.list();
+const project = await client.projects.create({ name: "Spring campaign", description: "Hero shots" });
+await client.projects.get(project.id);
+
+const { members } = await client.projects.listMembers(project.id);
+await client.projects.setMember(project.id, "user-id", "editor"); // hinzufügen oder Rolle ändern
+await client.projects.removeMember(project.id, "user-id");
+```
+
+```bash CLI
+comfy cloud project list                      # Projekte und Projektkontingent
+comfy cloud project create "Spring campaign" --description "Hero shots"
+comfy cloud project members p-...
+comfy cloud project set-role p-... user-id --role editor   # hinzufügen oder Rolle ändern
+comfy cloud project remove-member p-... user-id
+```
+</CodeGroup>
+
+`AsyncComfy` bietet dieselben Projektmethoden, nur dass Sie sie mit await aufrufen. Diese Aufrufe verwenden die normale Comfy Cloud Base-URL und Ihre üblichen Anmeldedaten und senden keinen Projekt-Header: Aufrufe, die sich auf ein einzelnes Projekt beziehen, nennen es im Anforderungspfad.
+
+Es gibt drei Rollen:
+
+| Rolle | Wert |
+|---|---|
+| Viewer | `viewer` |
+| Editor | `editor` |
+| Projektadministrator | `project_admin` |
+
+Rollen werden als einfache Strings übergeben. Der Benutzer, den Sie hinzufügen, muss bereits Mitglied des Workspace sein. Wenn Sie einen Benutzer hinzufügen, der bereits im Projekt ist, ändern Sie damit seine Rolle.
+
+## Fehler
+
+Ablehnungen verwenden den üblichen Fehler-Body, `{"error": {"code", "message", "details"}}`. Die SDKs ordnen sie ihren vorhandenen Fehlertypen zu und behalten den `code` bei. Daher sollten Sie anhand von `code` verzweigen, nicht anhand der Meldung. Die CLI meldet ein abgelehntes Projekt als `cloud_project_refused` (für `--cloud-project`, die Umgebungsvariable oder den gespeicherten Standardwert) oder als `cloud_project_management_refused` (für Befehle von `comfy cloud project`), wobei der Code des Servers in `details.reason` steht.
+
+| Code | Bedeutung |
+|---|---|
+| `projects_not_available` | Projects ist für diesen Workspace nicht aktiviert. Dies ist eine Einstellung des Workspace, keine fehlende Berechtigung Ihres Schlüssels. |
+| `permission_denied` | Ihre Rolle erlaubt diese Aktion nicht. `details.permission` benennt die Berechtigung, wenn der Server sie sendet. |
+| `project_frozen` | Das Projekt ist eingefroren und lässt keine Änderungen zu. |
+| `not_found` | Das Projekt existiert nicht, oder Sie können es nicht sehen. |
+| `not_workspace_member` | Ein Benutzer, den Sie hinzufügen wollten, ist nicht im Workspace. `details.user_ids` listet diese auf. |
+| `project_name_taken` | Ein anderes Projekt verwendet diesen Namen bereits. |
+| `project_limit_reached` | Der Workspace hat sein Limit für aktive Projekte erreicht. |
+| `project_id_invalid` | Die Projekt-ID ist fehlerhaft. |
+| `asset_project_mismatch` | Eine clientseitige Prüfung, keine Serverantwort. Das Projekt eines Asset-Handles ist nicht das Projekt der Aufgabe. Siehe [Assets und Projekte](#assets-und-projekte). |
+
+In den SDKs sind `projects_not_available`, `permission_denied` und `project_frozen` Fehler vom Typ `Forbidden`, und `not_found` ist `NotFound`. Die übrigen Server-Codes kommen als `ComfyError` mit diesem `code` an.
+
+Wie Sie die SDKs installieren und eine Basis-URL auswählen, erfahren Sie unter [Comfy SDKs](/de/development/api-development/sdks). Informationen zur CLI finden Sie unter [Comfy CLI](/de/comfy-cli/getting-started).
