@@ -2,7 +2,7 @@
 title: "Capacidades y límites de Comfy Router"
 sidebarTitle: "Capacidades y límites"
 description: "Elige Router o un proxy socio, planifica llamadas largas y entiende la recuperación, los límites de tasa y el almacenamiento de recursos."
-translationSourceHash: 33cff6cd
+translationSourceHash: 37bdd0b9
 translationFrom: development/comfy-router/limitations.mdx
 translationBlockHashes:
   "_intro": 6b871cf3
@@ -13,12 +13,13 @@ translationBlockHashes:
   "Request bodies are capped": 675b77c8
   "Requests are rate limited per caller": e9ecdda2
   "No progress while a call runs": 75d42d8d
-  "Comfy charges and usage": f258b3ab
-  "Models without a pre-flight estimate": 690af316
+  "Comfy charges and usage": b2f3b8c1
+  "Models without a pre-flight estimate": 315686e3
   "Router does not cover every partner operation": 97498758
   "Model outputs and stored assets": 06c737c1
   "Next": be85b789
 ---
+
 
 
 
@@ -110,50 +111,63 @@ Muestra un indicador de progreso indeterminado. Si necesitas progreso o streamin
 
 ## Cargos y uso de Comfy
 
-La respuesta puede contener campos de uso o de costo del proveedor. No representan un cargo universal de Comfy. `X-Comfy-Credits-Used` es opcional: que falte el encabezado significa que el costo no se informó, no que la ejecución haya sido gratis. Una respuesta reproducida (`Idempotent-Replayed: true`) nunca se cobra de nuevo, pero puede repetir la cifra de la ejecución original, así que no sumes el encabezado entre reintentos de una misma `Idempotency-Key`. Usa la plataforma de Comfy para saldos, uso y facturas.
+La respuesta puede contener campos de uso o de costo del proveedor. No representan un cargo universal de Comfy. `X-Comfy-Credits-Used` es opcional: que falte el encabezado significa que el costo no se informó, no que la ejecución haya sido gratis. Una respuesta reproducida (`Idempotent-Replayed: true`) nunca se cobra de nuevo; cuando la original incluía `X-Comfy-Credits-Used`, la reproducción repite esa misma cifra (tal como se registró, sin recalcular el precio), así que no sumes el encabezado entre reintentos de una misma `Idempotency-Key`. Un reintento que retoma una llamada síncrona interrumpida antes de finalizar (tras un tiempo de espera agotado o una conexión perdida) también se marca `Idempotent-Replayed: true` y no se cobra de nuevo; espera la misma generación y lleva su cargo una vez conocido, con el precio calculado cuando esa generación finalizó, aunque la original interrumpida no llevaba ninguno. Usa la plataforma de Comfy para saldos, uso y facturas.
 
-El catálogo proporciona datos de facturación, incluido `billing.charges_on_policy_rejection`, pero no precios. Maneja `yes`, `no` y `unknown` de forma explícita. Cuando es `yes`, un error síncrono `content_policy_violation` puede incluir `X-Comfy-Credits-Used`: lo incluye cuando el proveedor rechazó la salida generada por el modelo y Comfy registró uso para esa generación rechazada, y en ese caso contiene esa cantidad. Un rechazo del lado de la entrada, una repetición con la misma clave y un cargo demasiado pequeño para mostrarse en los dos decimales del encabezado no lo incluyen; un rechazo sin el encabezado no se informa, no es gratis. Consulta [facturación](/es/development/comfy-router/billing#datos-de-facturación-de-los-modelos).
+El catálogo proporciona datos de facturación, incluido `billing.charges_on_policy_rejection`, pero no precios. Maneja `yes`, `no` y `unknown` de forma explícita. Cuando su valor es `yes`, un error síncrono `content_policy_violation` puede incluir `X-Comfy-Credits-Used`: lo hace cuando el proveedor rechazó la salida generada del modelo y Comfy registró uso para esa generación rechazada, y en ese caso lleva esa cantidad. Una reproducción con la misma clave de un rechazo cobrado repite la misma cantidad con `Idempotent-Replayed: true`. Un rechazo del lado de la entrada no lo incluye; un rechazo sin el encabezado no se informa, no es gratis. Consulta [facturación](/es/development/comfy-router/billing#datos-de-facturación-de-los-modelos).
 
-Para consultar un precio antes de una ejecución, llama a `POST /v2/models/{provider}/{model}/estimate` o lee el objeto `estimate` en el `201` de un envío en cola. Si las estimaciones están desactivadas para un despliegue, la ruta responde `403` con `error_type: not_enabled` y el envío omite `estimate`. Cada una se calcula con el precio de lista estándar de Comfy (a un modelo al que se le factura el costo que reporta su proveedor se le calcula el precio a partir de la lista de precios publicada por ese proveedor: `exact` en el caso de un conjunto pequeño de modelos que optaron por ello cuando esa lista determina por completo la cifra, y `estimated` en los demás casos, incluidas algunas cotizaciones que la lista determinaría por completo) y no refleja tarifas contractuales ni específicas del cliente: a un espacio de trabajo con precios negociados se le cotiza el precio de lista y se le cobra su tarifa contractual. La cifra es una estimación, no el cargo final, y el cargo liquidado en los registros de uso y facturación de tu espacio de trabajo es definitivo. Tampoco es un bloqueo de precio. Comfy no factura una ejecución realizada con tu propia clave de proveedor, incluso cuando `/estimate` devuelve una cifra para ella, y una estimación `unknown` no incluye ninguna cifra; eso no significa que sea gratis. `X-Comfy-Credits-Used` sigue siendo una cifra redondeada calculada a posteriori para una ejecución, no un recibo. Consulta [Estimaciones de costo antes de la ejecución](/es/development/comfy-router/reference#estimaciones-de-costos-previas-a-la-ejecución) para saber cómo interpretar `exact`, `estimated` y `unknown`. Los modelos cuyo precio no se puede calcular antes de una ejecución se enumeran en [modelos sin estimación previa](#modelos-sin-estimación-previa).
+Para consultar un precio antes de una ejecución, llama a `POST /v2/models/{provider}/{model}/estimate` o lee el objeto `estimate` en el `201` de un envío en cola. Si las estimaciones están desactivadas para un despliegue, la ruta responde `403` con `error_type: not_enabled` y el envío omite `estimate`. Cada una se calcula con el precio de lista estándar de Comfy (para un modelo al que se le factura el costo que reporta su proveedor, el precio se calcula a partir de la lista de precios publicada por ese proveedor: `exact` en el caso de un conjunto pequeño de modelos que optaron por ello cuando esa lista determina por completo la cifra, y `estimated` en los demás casos, incluidas algunas cotizaciones que la lista determinaría por completo) y no refleja tarifas contractuales ni específicas del cliente: a un espacio de trabajo con precios negociados se le cotiza el precio de lista, pero se le cobra su tarifa contractual. La cifra es una estimación, no el cargo final, y el cargo liquidado en los registros de uso y facturación de tu espacio de trabajo es definitivo. Tampoco es un bloqueo de precio. Comfy no factura una ejecución realizada con tu propia clave de proveedor, aunque `/estimate` devuelva una cifra para ella, y una estimación `unknown` no incluye ninguna cifra; eso no significa que sea gratis. `X-Comfy-Credits-Used` sigue siendo una cifra redondeada calculada a posteriori para una ejecución, no un recibo. Consulta [Estimaciones de costos previas a la ejecución](/es/development/comfy-router/reference#estimaciones-de-costos-previas-a-la-ejecución) para saber cómo interpretar `exact`, `estimated` y `unknown`. Los modelos cuyo precio no se puede calcular antes de una ejecución se enumeran en [modelos sin estimación previa](#modelos-sin-estimación-previa).
 
-ElevenLabs admite traer tu propia clave en los espacios de trabajo donde esa opción está habilitada. Cada llamada a `elevenlabs/*` desde uno de esos espacios de trabajo se ejecuta entonces con tu propia clave API de ElevenLabs y la factura ElevenLabs, no Comfy. Cualquier `voice_id` que pases debe pertenecer a tu propia cuenta de ElevenLabs (o a su biblioteca de voces), no a la de Comfy. En un espacio de trabajo así, la lista de voces (`GET /proxy/elevenlabs/v2/voices`) devuelve las voces de tu propia cuenta, tanto clonadas como generadas, profesionales y predefinidas, y respeta el filtro `category` que pases, mientras que sin tu propia clave solo enumera voces predefinidas. Una voz que clones con `/proxy/elevenlabs/v1/voices/add` se guarda en tu propia cuenta de ElevenLabs. Una clave que ElevenLabs rechaza responde `401` / `byok_credential_rejected`.
+ElevenLabs admite traer tu propia clave en los espacios de trabajo donde esa opción está habilitada. Cada llamada a `elevenlabs/*` desde uno de esos espacios de trabajo se ejecuta entonces con tu propia clave API de ElevenLabs y la factura ElevenLabs, no Comfy. Cualquier `voice_id` que pases debe pertenecer a tu propia cuenta de ElevenLabs (o a su biblioteca de voces), no a la de Comfy. En un espacio de trabajo así, la lista de voces (`GET /proxy/elevenlabs/v2/voices`) devuelve las voces de tu propia cuenta (clonadas, generadas, profesionales y predefinidas) y respeta el filtro `category` que pases, mientras que sin tu propia clave solo enumera voces predefinidas. Una voz que clones con `/proxy/elevenlabs/v1/voices/add` se guarda en tu propia cuenta de ElevenLabs. Una clave que ElevenLabs rechaza responde `401` / `byok_credential_rejected`.
 
 ## Modelos sin estimación previa
 
-Router todavía no puede calcular de forma fiable el precio de una llamada a los modelos siguientes antes de ejecutarla, así que es posible que `/estimate` y el campo `estimate` de un envío en cola respondan `source: unknown` para ellos, aunque algunos pueden devolver una cifra para un cuerpo concreto. `unknown` significa que no se dio ninguna cifra, no que la ejecución sea gratis. Las reglas de [Cargos y uso de Comfy](#cargos-y-uso-de-comfy) siguen aplicándose: una ejecución con tu propia clave de proveedor no la factura Comfy, y `X-Comfy-Credits-Used` es opcional, así que si falta el encabezado significa que no se informó del costo. Un modelo que no aparezca en esta lista puede responder igualmente `unknown` para un cuerpo concreto, así que revisa `source` en cada estimación.
+Router todavía no puede calcular de forma confiable el precio de una llamada a los modelos siguientes antes de que se ejecute, así que espera que `/estimate` y el campo `estimate` de un envío en cola respondan `source: unknown` para ellos, aunque algunos pueden devolver una cifra para un cuerpo determinado. `unknown` significa que no se dio ninguna cifra, no que la ejecución sea gratis. Las reglas de [Comfy charges and usage](#cargos-y-uso-de-comfy) siguen aplicando: una ejecución con tu propia clave de proveedor no se factura a través de Comfy, y `X-Comfy-Credits-Used` es opcional, por lo que una cabecera faltante significa que el costo no se reportó. Un modelo que no aparece en esta lista también puede responder `unknown` para un cuerpo determinado, así que revisa `source` en cada estimación.
 
-Esta lista se reduce a medida que crece la cobertura de estimaciones. Se genera a partir del propio código de precios de Router, y los modelos que no están disponibles públicamente nunca aparecen en ella.
+Esta lista se reduce a medida que crece la cobertura de estimaciones. Se genera a partir del propio código de precios de Router, y los modelos que no están disponibles públicamente nunca se listan.
 
 {/* BEGIN GENERATED: models without a pre-flight estimate. Do not hand-edit; regenerate with -update-quote-coverage-docs. */}
 
 - **bfl**: `bfl/erase-v1`, `bfl/video-edit-v1`, `bfl/video-upscale-v1`, `bfl/vto-v1`
+
 - **byteplus**: `byteplus/seed-audio-1-5-261128`
+
 - **byteplusomnihuman**: `byteplusomnihuman/omnihuman-2.0`
-- **fal**: `fal/crystal-upscaler`, `fal/crystal-video-upscaler`, `fal/fal-seedance-2.0`, `fal/fal-seedance-2.5`, `fal/patina`
-- **freepik**: `freepik/ai-image-relight`, `freepik/ai-image-style-transfer`
-- **gemini-interactions**: `gemini-interactions/lyria-3.5`
+
+- **fal**: `fal/crystal-video-upscaler` (con precio según la duración o el tamaño de tu medio de entrada medido durante la ejecución), `fal/fal-seedance-2.0`, `fal/fal-seedance-2.5`, `fal/patina`
+
 - **heygen**: `heygen/starfish`
+
 - **ideogram**: `ideogram/ideogram-v3`, `ideogram/ideogram-v4`
+
 - **kling**: `kling/kling-4.0-flash`, `kling/kling-image-4.0`, `kling/kling-long-image-4.0`, `kling/videos-avatar-image2video`, `kling/videos-lip-sync`
-- **ltx**: `ltx/ltx-video-alpha-gen`, `ltx/ltx-video-compositing`, `ltx/ltx-video-shot-edit`, `ltx/ltx-video-to-video-hdr`, `ltx/ltx-video-to-video-reframe`, `ltx/ltx-video-upscale`
-- **meshy**: `meshy/meshy-n1`
-- **minimax**: `minimax/minimax-h3-image`, `minimax/minimax-h3-image-highspeed`
+
+- **ltx**: `ltx/ltx-video-alpha-gen`, `ltx/ltx-video-compositing` (con precio según la duración o el tamaño de tu medio de entrada medido durante la ejecución), `ltx/ltx-video-shot-edit` (con precio según la duración o el tamaño de tu medio de entrada medido durante la ejecución), `ltx/ltx-video-to-video-hdr` (con precio según la duración o el tamaño de tu medio de entrada medido durante la ejecución), `ltx/ltx-video-to-video-reframe`, `ltx/ltx-video-upscale`
+
+- **minimax**: `minimax/minimax-h3-image` (con precio según el uso que el proveedor reporta después de la ejecución), `minimax/minimax-h3-image-highspeed` (con precio según el uso que el proveedor reporta después de la ejecución)
+
 - **openai**: `openai/gpt-image-1.5`
+
 - **openrouter**: `openrouter/images`
-- **pika**: `pika/pika-nano-banana-2`, `pika/pika-nano-banana-pro`
-- **pixverse**: `pixverse/v3.5`, `pixverse/v6`, `pixverse/v6-max`
-- **pruna**: `pruna/p-video-2-pro-avatar`, `pruna/p-video-2-pro-reference`, `pruna/p-video-upscale`
-- **quiver**: `quiver/arrow-2`, `quiver/arrow-2-telos`
-- **runware**: `runware/runware-gpt-image-2`, `runware/runware-gpt-image-2.5-flare`, `runware/runware-gpt-image-2.5-sunburst`, `runware/runware-nano-banana-2`, `runware/runware-nano-banana-pro`, `runware/runware-seedance-2.0`, `runware/runware-seedance-2.5`
-- **synclabs**: `synclabs/sync-3`
-- **tripo**: `tripo/p1-20260311-image-to-model`, `tripo/p1-20260311-multiview-to-model`, `tripo/p1-20260311-text-to-model`, `tripo/p2-20260801-image-to-model`, `tripo/p2-20260801-multiview-to-model`, `tripo/p2-20260801-text-to-model`, `tripo/v3.0-20250812-image-to-model`, `tripo/v3.0-20250812-multiview-to-model`, `tripo/v3.0-20250812-text-to-model`, `tripo/v3.1-20260211-image-to-model`, `tripo/v3.1-20260211-multiview-to-model`, `tripo/v3.1-20260211-text-to-model`
-- **veed**: `veed/video-background-removal`, `veed/video-background-removal-fast`, `veed/video-background-removal-green-screen`
-- **viggle**: `viggle/jst-2-scene`, `viggle/jst-2-scene-view`, `viggle/motion-capture`, `viggle/remake`, `viggle/text-to-motion`, `viggle/video-remix`
-- **wavespeed**: `wavespeed/wavespeed-gpt-image-2`, `wavespeed/wavespeed-gpt-image-2.5-flare`, `wavespeed/wavespeed-gpt-image-2.5-sunburst`
 
-{/* END GENERATED: models without a pre-flight estimate */}
+- **pika**: `pika/pika-nano-banana-2` (con precio según el uso que el proveedor reporta después de la ejecución), `pika/pika-nano-banana-pro` (con precio según el uso que el proveedor reporta después de la ejecución)
 
-Las ediciones con `openai/gpt-image-2`, `openai/gpt-image-2.5-flare`, `openai/gpt-image-2.5-sunburst`, `openai/gpt-image-2.6-flare` y `openai/gpt-image-2.6-sunburst` tampoco tienen estimación previa. Una llamada de edición a uno de estos modelos, o una llamada de generación que incluya una imagen de entrada, responde `source: unknown`. Una llamada de generación solo de texto a estos modelos sí se estima, y por eso no aparecen en la lista anterior.
+- **pixverse**: `pixverse/v3.5` (con precio según el uso que el proveedor reporta después de la ejecución), `pixverse/v6` (con precio según el uso que el proveedor reporta después de la ejecución), `pixverse/v6-max` (con precio según el uso que el proveedor reporta después de la ejecución)
+
+- **pruna**: `pruna/p-video-2-pro-avatar` (con precio según la duración o el tamaño de tu medio de entrada medido durante la ejecución), `pruna/p-video-2-pro-reference`, `pruna/p-video-upscale`
+
+- **quiver**: `quiver/arrow-2` (con precio según el uso que el proveedor reporta después de la ejecución), `quiver/arrow-2-telos` (con precio según el uso que el proveedor reporta después de la ejecución)
+
+- **runware**: `runware/runware-gpt-image-2` (con precio según el uso que el proveedor reporta después de la ejecución), `runware/runware-gpt-image-2.5-flare` (con precio según el uso que el proveedor reporta después de la ejecución), `runware/runware-gpt-image-2.5-sunburst` (con precio según el uso que el proveedor reporta después de la ejecución), `runware/runware-nano-banana-2` (con precio según el uso que el proveedor reporta después de la ejecución), `runware/runware-nano-banana-pro` (con precio según el uso que el proveedor reporta después de la ejecución), `runware/runware-seedance-2.0` (con precio según el uso que el proveedor reporta después de la ejecución), `runware/runware-seedance-2.5` (con precio según el uso que el proveedor reporta después de la ejecución)
+
+- **synclabs**: `synclabs/sync-3` (con precio según la duración o el tamaño de tu medio de entrada medido durante la ejecución)
+
+- **tripo**: `tripo/p1-20260311-image-to-model` (con precio según el uso que el proveedor reporta después de la ejecución), `tripo/p1-20260311-multiview-to-model` (con precio según el uso que el proveedor reporta después de la ejecución), `tripo/p1-20260311-text-to-model` (con precio según el uso que el proveedor reporta después de la ejecución), `tripo/p2-20260801-image-to-model` (con precio según el uso que el proveedor reporta después de la ejecución), `tripo/p2-20260801-multiview-to-model` (con precio según el uso que el proveedor reporta después de la ejecución), `tripo/p2-20260801-text-to-model` (con precio según el uso que el proveedor reporta después de la ejecución), `tripo/v3.0-20250812-image-to-model` (con precio según el uso que el proveedor reporta después de la ejecución), `tripo/v3.0-20250812-multiview-to-model` (con precio según el uso que el proveedor reporta después de la ejecución), `tripo/v3.0-20250812-text-to-model` (con precio según el uso que el proveedor reporta después de la ejecución), `tripo/v3.1-20260211-image-to-model` (con precio según el uso que el proveedor reporta después de la ejecución), `tripo/v3.1-20260211-multiview-to-model` (con precio según el uso que el proveedor reporta después de la ejecución), `tripo/v3.1-20260211-text-to-model` (con precio según el uso que el proveedor reporta después de la ejecución)
+
+- **veed**: `veed/video-background-removal` (con precio según la duración o el tamaño de tu medio de entrada medido durante la ejecución), `veed/video-background-removal-fast` (con precio según la duración o el tamaño de tu medio de entrada medido durante la ejecución), `veed/video-background-removal-green-screen` (con precio según la duración o el tamaño de tu medio de entrada medido durante la ejecución)
+
+- **viggle**: `viggle/jst-2-scene` (con precio según el uso que el proveedor reporta después de la ejecución), `viggle/jst-2-scene-view` (con precio según el uso que el proveedor reporta después de la ejecución), `viggle/motion-capture` (con precio según la duración o el tamaño de tu medio de entrada medido durante la ejecución), `viggle/remake` (con precio según la duración o el tamaño de tu medio de entrada medido durante la ejecución), `viggle/text-to-motion` (con precio según el uso que el proveedor reporta después de la ejecución), `viggle/video-remix` (con precio según la duración o el tamaño de tu medio de entrada medido durante la ejecución)
+
+{/* END GENERATED: models without a pre-flight estimate */}Las ediciones en `openai/gpt-image-2`, `openai/gpt-image-2.5-flare`, `openai/gpt-image-2.5-sunburst`, `openai/gpt-image-2.6-flare` y `openai/gpt-image-2.6-sunburst` tampoco tienen estimación previa. Una llamada de edición a uno de estos modelos, o una llamada de generación que lleve una imagen de entrada, devuelve `source: unknown`. Una llamada de generación solo de texto a estos modelos sí cuenta con estimación, y por eso no aparecen en la lista anterior.
 
 ## Router no cubre todas las operaciones de los socios
 
