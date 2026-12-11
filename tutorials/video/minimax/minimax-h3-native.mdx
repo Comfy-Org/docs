@@ -326,7 +326,7 @@ Canvas size trades voice quality for render time. A 32×32 pass is nearly free, 
 
 ### Faster sampling with Model Sparse Attention (#16072)
 
-[`Model Sparse Attention`](https://github.com/Comfy-Org/ComfyUI/pull/16072) runs block-sparse attention in place of full attention. Connect it on the model line, between the turbo LoRA switch (`ComfySwitchNode`) and `BasicGuider`, model in and model out. It needs ComfyUI **0.35.0+**, CUDA, and a GPU with a compiled `sol-attn` kernel. Otherwise every call falls back to dense attention and `verbose` logs the reason. Short sequences are usually faster dense, so the gain grows with canvas and clip length.
+[`Model Sparse Attention`](https://github.com/Comfy-Org/ComfyUI/pull/16072) runs block-sparse attention in place of full attention. Connect it on the model line, between the turbo LoRA switch (`ComfySwitchNode`) and `BasicGuider`, model in and model out. It needs ComfyUI **0.35.0+**, CUDA, and a GPU with a compiled `sol-attn` kernel. Otherwise every call falls back to dense attention and `verbose` logs the reason. Short sequences are usually faster dense, so the gain grows with canvas and clip length. Every call the sparse path declines runs on the dense backend selected by [Model Attention Backend](/tutorials/video/minimax/minimax-h3#quality-degradation-with-int8-attention) when that node is on the model line, so the two speedups stack. That backend needs a `bf16` checkpoint; it cannot run the `int8_convrot` builds above.
 
 | `method` | Weights it needs |
 | --- | --- |
@@ -337,7 +337,9 @@ Canvas size trades voice quality for render time. A 32×32 pass is nearly free, 
 
 `start_percent` and `end_percent` bound where sparsification applies. Outside the window attention runs dense, and the node ships with `start_percent` **0.0** (**0.2** before 0.48.0) and `end_percent` **1.0**, so the whole schedule runs sparse by default. End at **0.9** so the closing steps denoise at full attention, and raise the start (~**0.4**) when the opening frames need it: the middle of the schedule takes sparsification better than either end.
 
-`tau` (default **1.3**) is the speed and quality slider for `sol-attn`. Higher is sparser: **1.0** keeps about 16% of key blocks exact, **1.5** about 7%, **2.0** about 2.7%. There is no best value, only a point on that trade. `sla` and `vsa` swap `tau` for `keep_percent` (default **10**), the share of key blocks each query block keeps exactly. `spark-attn` uses `keep_percent` too, default **20**. Lower is faster and further from dense, and its first steps are slower than the rest.
+`tau` (default **1.3**) is the speed and quality slider for `sol-attn`. Higher is sparser: **1.0** keeps about 16% of key blocks exact, **1.5** about 7%, **2.0** about 2.7%. There is no best value, only a point on that trade. `sla` and `vsa` swap `tau` for `keep_percent` (default **10**): the share of key blocks each query block keeps exactly on `sla`, and the share of video tiles each query tile keeps on `vsa`. `spark-attn` uses `keep_percent` too, default **20**. Lower is faster and further from dense, and its first steps are slower than the rest.
+
+`extra_tokens` (Advanced) is the number of top-scoring tokens each query block attends beyond its selected blocks. The default **256** is also the maximum, the input steps by **64**, and **0** disables it. Lower values are faster and move closer to the sparse pattern. `sol-attn` and `sla` read it; `spark-attn` and `vsa` ignore it.
 
 `min_tokens` (**12288**) leaves shorter sequences dense without saying so. At the 16:9 template canvas of **864×480**, a 5 s clip packs about **15k** tokens and runs sparse, while a 3 s clip stays near **9k** and gains nothing until you lower `min_tokens`. The count is per forward pass, so with context windows connected it is per window, and a low-resolution pass can fall under the gate. Set `verbose` to log whether each shape ran sparse and the reason it stayed dense.
 

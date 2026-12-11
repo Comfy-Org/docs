@@ -2,14 +2,14 @@
 title: "MiniMax H3 in ComfyUI: Text zu Video, Bild zu Video und Referenz zu Video"
 description: "MiniMax-H3-Workflows nativ in ComfyUI: Guide-Verankerung und Latent-Rauschmasken für feinere Kontrolle über die Videogenerierung."
 sidebarTitle: "Native Workflows"
-translationSourceHash: d533e354
+translationSourceHash: 80a15c1d
 translationFrom: tutorials/video/minimax/minimax-h3-native.mdx
 translationBlockHashes:
   "_intro": dde651e5
   "MiniMax H3 Text to Video (T2V)": 43af8188
   "MiniMax H3 Image to Video (I2V)": 2a06e3fa
   "MiniMax H3 Reference to Video (R2V)": 3faa7b7c
-  "Advanced workflows with the native nodes": da347f9a
+  "Advanced workflows with the native nodes": b61298e8
 ---
 
 Diese Seite behandelt die drei MiniMax H3-Basisvorlagen sowie fortgeschrittene Techniken mit nativen Nodes. Zu Funktionen und Lizenzierung siehe die [MiniMax H3-Übersicht](/de/tutorials/video/minimax/minimax-h3).
@@ -334,7 +334,7 @@ Die Canvas-Größe tauscht Stimmqualität gegen Renderzeit. Ein Durchlauf mit **
 
 ### Schnelleres Sampling mit Modell-Sparse-Attention (#16072)
 
-[`Model Sparse Attention`](https://github.com/Comfy-Org/ComfyUI/pull/16072) führt block-sparse Attention anstelle von voller Attention aus. Verbinden Sie den Node auf der Modelllinie, zwischen dem Turbo-LoRA-Umschalter (`ComfySwitchNode`) und `BasicGuider`, Model in und Model out. Er benötigt ComfyUI **0.35.0+**, CUDA und eine GPU mit einem kompilierten `sol-attn`-Kernel. Andernfalls fällt jeder Aufruf auf dichte Attention zurück, und `verbose` protokolliert den Grund. Kurze Sequenzen laufen dicht meist schneller, daher wächst der Gewinn mit Canvas- und Clip-Länge.
+[`Model Sparse Attention`](https://github.com/Comfy-Org/ComfyUI/pull/16072) führt block-sparse Attention anstelle von voller Attention aus. Verbinden Sie den Node auf der Modelllinie, zwischen dem Turbo-LoRA-Umschalter (`ComfySwitchNode`) und `BasicGuider`, Model in und Model out. Er benötigt ComfyUI **0.35.0+**, CUDA und eine GPU mit einem kompilierten `sol-attn`-Kernel. Andernfalls fällt jeder Aufruf auf dichte Attention zurück, und `verbose` protokolliert den Grund. Kurze Sequenzen laufen dicht meist schneller, daher wächst der Gewinn mit Canvas- und Clip-Länge. Jeder Aufruf, den der Sparse-Pfad nicht übernimmt, läuft auf dem dichten Backend aus [Model Attention Backend](/de/tutorials/video/minimax/minimax-h3#qualitätsverlust-bei-int8-attention), wenn dieser Node ebenfalls auf der Modelllinie liegt, sodass sich beide Nodes stapeln. Das Backend braucht einen `bf16`-Checkpoint; mit den `int8_convrot`-Builds oben läuft es nicht.
 
 | `method` | Benötigte Gewichte |
 | --- | --- |
@@ -345,7 +345,9 @@ Die Canvas-Größe tauscht Stimmqualität gegen Renderzeit. Ein Durchlauf mit **
 
 `start_percent` und `end_percent` begrenzen den Bereich, in dem die Sparsifizierung greift. Außerhalb des Fensters läuft die Attention dicht, und der Node kommt mit `start_percent` **0.0** (**0.2** vor 0.48.0) und `end_percent` **1.0**, also läuft der ganze Zeitplan sparse. Beenden Sie bei **0.9**, damit die abschließenden Schritte mit voller Attention denoised werden, und heben Sie den Start auf etwa **0.4**, wenn die ersten Frames ihn brauchen: Die Mitte des Zeitplans verträgt die Sparsifizierung besser als beide Enden.
 
-`tau` (Standard **1.3**) ist der Regler für Geschwindigkeit und Qualität bei `sol-attn`. Höher bedeutet sparsamer: **1.0** hält etwa 16 % der Key-Blöcke exakt, **1.5** etwa 7 %, **2.0** etwa 2.7 %. Es gibt keinen besten Wert, nur einen Punkt auf dieser Abwägung. `sla` und `vsa` tauschen `tau` gegen `keep_percent` (Standard **10**), den Anteil der Key-Blöcke, den jeder Query-Block exakt behält. `spark-attn` nutzt ebenfalls `keep_percent`, Standard **20**. Niedrigere Werte sind schneller und weiter von dicht entfernt, die ersten Schritte laufen langsamer als der Rest.
+`tau` (Standard **1.3**) ist der Regler für Geschwindigkeit und Qualität bei `sol-attn`. Höher bedeutet sparsamer: **1.0** hält etwa 16 % der Key-Blöcke exakt, **1.5** etwa 7 %, **2.0** etwa 2.7 %. Es gibt keinen besten Wert, nur einen Punkt auf dieser Abwägung. `sla` und `vsa` tauschen `tau` gegen `keep_percent` (Standard **10**): bei `sla` den Anteil der Key-Blöcke, den jeder Query-Block exakt behält, bei `vsa` den Anteil der Videokacheln, den jede Query-Kachel behält. `spark-attn` nutzt ebenfalls `keep_percent`, Standard **20**. Niedrigere Werte sind schneller und weiter von dicht entfernt, die ersten Schritte laufen langsamer als der Rest.
+
+`extra_tokens` (erweitert) ist die Zahl der Top-Token, die jeder Query-Block zusätzlich zu seinen gewählten Blöcken exakt beachtet: Standard **256** und zugleich Maximum, in Schritten von **64**, und **0** deaktiviert. Niedrigere Werte sind schneller und rücken näher an das Sparse-Muster. `sol-attn` und `sla` nutzen den Wert, `spark-attn` und `vsa` ignorieren ihn.
 
 `min_tokens` (**12288**) lässt kürzere Sequenzen stillschweigend dicht. Auf dem 16:9-Canvas der Vorlage mit **864×480** umfasst ein 5-s-Clip etwa **15k** Token und läuft sparse, während ein 3-s-Clip bei etwa **9k** bleibt und nichts gewinnt, bis Sie `min_tokens` senken. Die Zahl gilt pro Forward-Pass, mit verbundenen Kontextfenstern also pro Fenster, und ein Durchlauf mit niedriger Auflösung kann unter die Schwelle fallen. Setzen Sie `verbose`, um zu protokollieren, ob jede Form sparse lief und warum sie dicht blieb.
 
