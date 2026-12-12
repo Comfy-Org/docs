@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "fs";
+import { mkdtempSync, writeFileSync, mkdirSync, cpSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import { execFileSync } from "child_process";
 import { findDrift, loadDriftTable, stripCode } from "./check-glossary-drift.mjs";
+import { loadI18nConfig } from "./i18n-config.mjs";
+
+const B = "`";
 
 const zhTable = new Map([
   ["标头", { preferred: "请求头 / 响应头", paths: null }],
@@ -58,6 +62,89 @@ describe("stripCode", () => {
     expect(stripped).not.toContain("Endpoints");
     expect(stripped).toContain("标头 und Endpoint"); // description stays scannable
     expect(stripped).toContain("Body 标头");
+  });
+});
+
+describe("stripCode review fixes", () => {
+  test("inline code is protected before multiline JSX matching", () => {
+    const text = [B + "<a" + B, "标头 >"].join("\n");
+    const stripped = stripCode(text).split("\n");
+    expect(stripped[1]).toContain("标头");
+    expect(findDrift(text, zhTable)).toHaveLength(1);
+  });
+
+  test("multiline JSX tags outside inline code are still masked", () => {
+    const text = ["<ResponseField", '  name="openrouter_metadata.endpoints"', ">", "  Endpoint hier."].join("\n");
+    const stripped = stripCode(text);
+    expect(stripped).not.toContain("endpoints");
+    expect(stripped).toContain("Endpoint hier");
+  });
+
+  test("a shorter opener does not close inside a longer backtick run", () => {
+    // The single-backtick opener never closes on the double run, so 标头 is prose.
+    const text = "aa" + B + "标头" + B + B;
+    expect(stripCode(text)).toContain("标头");
+    expect(findDrift(text, zhTable)).toHaveLength(1);
+    // The single-backtick opener is literal; `` 标头 `` is the code span.
+    expect(stripCode(B + "a" + B + B + " 标头 " + B + B)).not.toContain("标头");
+    // Equal-length runs close: the span runs through the inner double run.
+    const span = B + "a" + B + B + "b" + B + " 标头 " + B + "c" + B;
+    const stripped = stripCode(span);
+    expect(stripped).not.toContain("b");
+    expect(stripped).toContain("标头");
+    expect(stripCode(B + B + "x" + B + B + B + " 标头 " + B + B)).not.toContain("标头");
+  });
+
+  test("an unmatched backtick run stays literal", () => {
+    expect(stripCode(B + "x" + B + B + " 标头")).toContain("标头");
+  });
+
+  test("fenced code inside a blockquote is masked", () => {
+    const text = ["> " + B.repeat(3), "> Endpoint", "> " + B.repeat(3), "Endpoint"].join("\n");
+    const stripped = stripCode(text).split("\n");
+    expect(stripped[1]).not.toContain("Endpoint");
+    expect(stripped[3]).toContain("Endpoint");
+  });
+
+  test("blockquote fences without a space, nested, and tilde fences are masked", () => {
+    for (const text of [
+      [">" + B.repeat(3), ">Endpoint", ">" + B.repeat(3)].join("\n"),
+      ["> > " + B.repeat(3), "> > Endpoint", "> > " + B.repeat(3)].join("\n"),
+      ["> ~~~", "> Endpoint", "> ~~~"].join("\n"),
+      ["> " + B.repeat(4), "> " + B.repeat(3), "> Endpoint", "> " + B.repeat(4)].join("\n"),
+    ]) {
+      expect(stripCode(text)).not.toContain("Endpoint");
+    }
+  });
+
+  test("a fence opened in a blockquote ends when the quote ends", () => {
+    const text = ["> " + B.repeat(3), "> Endpoint", "Endpoint"].join("\n");
+    const stripped = stripCode(text).split("\n");
+    expect(stripped[1]).not.toContain("Endpoint");
+    expect(stripped[2]).toContain("Endpoint");
+  });
+
+  test("normal fences still mask their content and release after the closer", () => {
+    const text = [B.repeat(3), "Endpoint", B.repeat(3), "Endpoint"].join("\n");
+    const stripped = stripCode(text).split("\n");
+    expect(stripped[1]).not.toContain("Endpoint");
+    expect(stripped[3]).toContain("Endpoint");
+  });
+
+  test("a link destination with balanced parentheses is masked completely", () => {
+    const table = new Map([["endpoint", { preferred: "Endpunkt", paths: null }]]);
+    const text = "[a](https://x.dev/a_(b)Endpoint)";
+    expect(stripCode(text)).not.toContain("Endpoint");
+    expect(findDrift(text, table, "de/x.mdx")).toHaveLength(0);
+    expect(stripCode("![a](img_(1)Endpoint.png)")).not.toContain("Endpoint");
+    expect(stripCode('[a](<https://x.dev/a(b)Endpoint>) tail')).not.toContain("Endpoint");
+  });
+
+  test("link text stays scannable and text after the link is kept", () => {
+    const table = new Map([["endpoint", { preferred: "Endpunkt", paths: null }]]);
+    expect(findDrift("[Endpoint](https://x.dev/a_(b))", table, "de/x.mdx")).toHaveLength(1);
+    expect(stripCode("[a](https://x.dev/a_(b)) Endpoint")).toContain("Endpoint");
+    expect(stripCode('[a](https://x.dev "t") Endpoint')).toContain("Endpoint");
   });
 });
 
@@ -129,5 +216,62 @@ describe("loadDriftTable", () => {
     const dir = mkdtempSync(join(tmpdir(), "drift-"));
     writeFileSync(join(dir, "zh.json"), "{ variants: ");
     expect(() => loadDriftTable("zh", dir)).toThrow(/invalid JSON/);
+  });
+});
+
+describe("collectFiles range", () => {
+  test("--base with --head compares from the merge base, like --base alone", () => {
+    const languages = loadI18nConfig().languages;
+    // The script resolves the repo root from its own location, so run it from a
+    // throwaway repository laid out the same way.
+    const root = mkdtempSync(join(tmpdir(), "drift-git-"));
+    try {
+      const scriptDir = join(root, ".github", "scripts", "i18n");
+      mkdirSync(scriptDir, { recursive: true });
+      for (const f of ["check-glossary-drift.mjs", "i18n-config.mjs", "translation-config.json"]) {
+        cpSync(join(import.meta.dir, f), join(scriptDir, f));
+      }
+      mkdirSync(join(root, "zh"));
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], {
+          cwd: root,
+          encoding: "utf-8",
+        }).trim();
+      git("init", "-q", "-b", "main");
+      writeFileSync(join(root, "zh", "base.mdx"), "base\n");
+      git("add", ".");
+      git("commit", "-q", "-m", "base");
+      git("checkout", "-q", "-b", "feature");
+      writeFileSync(join(root, "zh", "pr-only.mdx"), "pr\n");
+      git("add", ".");
+      git("commit", "-q", "-m", "pr");
+      const feature = git("rev-parse", "HEAD");
+      git("checkout", "-q", "main");
+      // Modified, not added, on main: an added file would show as deleted in
+      // base..head and be dropped by --diff-filter=AMR anyway.
+      writeFileSync(join(root, "zh", "base.mdx"), "changed on main\n");
+      git("add", ".");
+      git("commit", "-q", "-m", "main");
+      const main = git("rev-parse", "HEAD");
+      git("checkout", "-q", "feature");
+
+      const driver = join(root, "driver.mjs");
+      writeFileSync(
+        driver,
+        `import { collectFiles } from ${JSON.stringify(join(scriptDir, "check-glossary-drift.mjs"))};\n` +
+          `const languages = ${JSON.stringify(languages)};\n` +
+          `const [base, head] = process.argv.slice(2);\n` +
+          `console.log(JSON.stringify({ both: collectFiles({ base, head, all: false, languages }), baseOnly: collectFiles({ base, head: null, all: false, languages }), all: collectFiles({ all: true, languages }) }));\n`
+      );
+      const res = JSON.parse(execFileSync("bun", [driver, main, feature], { cwd: root, encoding: "utf-8" }));
+      expect(res.both).toEqual(["zh/pr-only.mdx"]);
+      expect(res.baseOnly).toEqual(["zh/pr-only.mdx"]);
+      expect(res.all).toEqual(["zh/base.mdx", "zh/pr-only.mdx"]);
+      // Sanity: the two-dot range this replaces does pick up the main-side edit.
+      const twoDot = execFileSync("git", ["diff", "--name-only", `${main}..${feature}`], { cwd: root, encoding: "utf-8" });
+      expect(twoDot).toContain("zh/base.mdx");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

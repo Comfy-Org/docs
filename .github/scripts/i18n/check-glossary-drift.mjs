@@ -115,31 +115,168 @@ export function stripCode(text) {
 
   // 2) fenced blocks: a closer needs the same character, at least the opening
   //    length, and no info string — so ``` inside ```` does not close it.
+  //    Fences inside blockquotes (`> ``` `) count too; the quote markers are
+  //    ignored when matching, and a fence opened inside a quote ends when the
+  //    quote does.
   const lines = out.split("\n");
-  let fence = null;
+  let fence = null; // { marker, quote }
+  const parseFenceLine = (line) => {
+    const q = /^((?:[ \t]*>[ \t]?)+)(.*)$/.exec(line);
+    const quote = q ? (q[1].match(/>/g) || []).length : 0;
+    const rest = q ? q[2] : line;
+    const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(rest);
+    return { quote, marker: m ? m[1] : null, info: m ? m[2] : "" };
+  };
   for (let i = 0; i < lines.length; i++) {
-    const m = /^\s*(`{3,}|~{3,})/.exec(lines[i]);
+    const f = parseFenceLine(lines[i]);
     if (fence) {
-      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && lines[i].trim() === m[1]) {
+      if (f.quote < fence.quote) {
+        // Left the blockquote: the fence ended with it; re-read this line outside.
+        fence = null;
+        i--;
+        continue;
+      }
+      if (
+        f.marker &&
+        f.quote === fence.quote &&
+        f.marker[0] === fence.marker[0] &&
+        f.marker.length >= fence.marker.length &&
+        f.info.trim() === ""
+      ) {
         fence = null;
       }
       lines[i] = mask(lines[i]);
       continue;
     }
-    if (m) {
-      fence = m[1];
+    if (f.marker) {
+      fence = { marker: f.marker, quote: f.quote };
       lines[i] = mask(lines[i]);
     }
   }
   out = lines.join("\n");
 
-  // 3) JSX tags, including ones that wrap onto several lines.
+  // 3) inline code, matched by equal-length backtick runs (``x`` is one span).
+  //    A run only closes a span when it has exactly the opener's length, so a
+  //    shorter opener never closes inside a longer run. An unmatched run is
+  //    literal text. Done before JSX matching so a `<` inside inline code
+  //    cannot start a tag that swallows prose on a later line.
+  out = out
+    .split("\n")
+    .map((line) => {
+      const chars = line.split("");
+      let i = 0;
+      while (i < line.length) {
+        if (line[i] !== "`") {
+          i++;
+          continue;
+        }
+        let openEnd = i;
+        while (openEnd < line.length && line[openEnd] === "`") openEnd++;
+        const n = openEnd - i;
+        let k = openEnd;
+        let closeEnd = -1;
+        while (k < line.length) {
+          if (line[k] !== "`") {
+            k++;
+            continue;
+          }
+          let e = k;
+          while (e < line.length && line[e] === "`") e++;
+          if (e - k === n) {
+            closeEnd = e;
+            break;
+          }
+          k = e;
+        }
+        if (closeEnd === -1) {
+          i = openEnd;
+          continue;
+        }
+        for (let p = i; p < closeEnd; p++) chars[p] = " ";
+        i = closeEnd;
+      }
+      return chars.join("");
+    })
+    .join("\n");
+
+  // 4) JSX tags, including ones that wrap onto several lines.
   out = out.replace(/<[A-Za-z][^<>]*>/g, mask);
-  // 4) markdown link targets.
-  out = out.replace(/\]\([^)\n]*\)/g, mask);
-  // 5) inline code, matched by equal-length backtick runs (``x`` is one span).
-  out = out.replace(/(`+)[^\n]*?\1/g, mask);
+  // 5) markdown link targets, including destinations with balanced parentheses
+  //    and an optional title. Link text stays scannable.
+  out = maskLinkDestinations(out);
   return out;
+}
+
+/**
+ * Mask `](destination "title")` spans, honouring balanced (and backslash-escaped)
+ * parentheses inside the destination. A span never crosses a line.
+ */
+function maskLinkDestinations(text) {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "]" && text[i + 1] === "(") {
+      const end = linkDestinationEnd(text, i + 2);
+      if (end !== -1) {
+        out += mask(text.slice(i, end + 1));
+        i = end + 1;
+        continue;
+      }
+    }
+    out += text[i];
+    i++;
+  }
+  return out;
+}
+
+/** @returns {number} index of the `)` that closes the destination, or -1 */
+function linkDestinationEnd(text, start) {
+  const n = text.length;
+  const isSpace = (c) => c === " " || c === "\t";
+  let i = start;
+  while (i < n && isSpace(text[i])) i++;
+  if (text[i] === "<") {
+    i++;
+    while (i < n && text[i] !== ">" && text[i] !== "\n" && text[i] !== "<") {
+      if (text[i] === "\\") i++;
+      i++;
+    }
+    if (text[i] !== ">") return -1;
+    i++;
+  } else {
+    let depth = 0;
+    while (i < n) {
+      const c = text[i];
+      if (c === "\n") return -1;
+      if (c === "\\" && i + 1 < n && text[i + 1] !== "\n") {
+        i += 2;
+        continue;
+      }
+      if (isSpace(c)) break;
+      if (c === "(") depth++;
+      else if (c === ")") {
+        if (depth === 0) return i;
+        depth--;
+      }
+      i++;
+    }
+    if (depth !== 0) return -1;
+  }
+  while (i < n && isSpace(text[i])) i++;
+  if (i < n && text[i] === ")") return i;
+  // optional title
+  const open = text[i];
+  const close = open === '"' ? '"' : open === "'" ? "'" : open === "(" ? ")" : null;
+  if (!close) return -1;
+  i++;
+  while (i < n && text[i] !== close && text[i] !== "\n") {
+    if (text[i] === "\\") i++;
+    i++;
+  }
+  if (text[i] !== close) return -1;
+  i++;
+  while (i < n && isSpace(text[i])) i++;
+  return text[i] === ")" ? i : -1;
 }
 
 /**
@@ -201,7 +338,9 @@ export function collectFiles({ base, head, all, languages }) {
   }
   if (!base) return [];
   // -z: git quotes non-ASCII paths otherwise, and a quoted path fails the filters.
-  const range = head ? `${base}..${head}` : `${base}...HEAD`;
+  // Three-dot: compare against the merge base, so files changed only on the
+  // base side after the branch point are not reported as this PR's changes.
+  const range = head ? `${base}...${head}` : `${base}...HEAD`;
   const diff = execSync(`git diff --name-only -z --diff-filter=AMR ${range}`, {
     cwd: REPO_ROOT,
     encoding: "utf-8",
