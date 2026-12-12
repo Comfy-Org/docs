@@ -140,6 +140,14 @@ describe("stripCode review fixes", () => {
     expect(stripCode('[a](<https://x.dev/a(b)Endpoint>) tail')).not.toContain("Endpoint");
   });
 
+  test("CRLF fences are masked, including inside blockquotes", () => {
+    const table = new Map([["endpoint", { preferred: "Endpunkt", paths: null }]]);
+    const crlf = ["```", "Endpoint", "```", "Endpoint"].join("\r\n");
+    expect(findDrift(crlf, table).map((h) => h.line)).toEqual([4]);
+    const quoted = ["> ```", "> Endpoint", "> ```", "Endpoint"].join("\r\n");
+    expect(findDrift(quoted, table).map((h) => h.line)).toEqual([4]);
+  });
+
   test("link text stays scannable and text after the link is kept", () => {
     const table = new Map([["endpoint", { preferred: "Endpunkt", paths: null }]]);
     expect(findDrift("[Endpoint](https://x.dev/a_(b))", table, "de/x.mdx")).toHaveLength(1);

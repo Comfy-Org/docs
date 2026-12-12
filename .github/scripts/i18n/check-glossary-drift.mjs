@@ -121,9 +121,11 @@ export function stripCode(text) {
   const lines = out.split("\n");
   let fence = null; // { marker, quote }
   const parseFenceLine = (line) => {
-    const q = /^((?:[ \t]*>[ \t]?)+)(.*)$/.exec(line);
+    // Drop a trailing CR so CRLF files still match the end-anchored fence pattern.
+    const bare = line.endsWith("\r") ? line.slice(0, -1) : line;
+    const q = /^((?:[ \t]*>[ \t]?)+)(.*)$/.exec(bare);
     const quote = q ? (q[1].match(/>/g) || []).length : 0;
-    const rest = q ? q[2] : line;
+    const rest = q ? q[2] : bare;
     const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(rest);
     return { quote, marker: m ? m[1] : null, info: m ? m[2] : "" };
   };
