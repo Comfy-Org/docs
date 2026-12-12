@@ -35,7 +35,7 @@
  */
 
 import { readFileSync, readdirSync, existsSync, writeFileSync } from "fs";
-import { execSync } from "child_process";
+import { execSync, execFileSync } from "child_process";
 import { join, dirname, relative, sep } from "path";
 import { fileURLToPath } from "url";
 import { loadI18nConfig, REPO_ROOT } from "./i18n-config.mjs";
@@ -157,56 +157,78 @@ export function stripCode(text) {
   }
   out = lines.join("\n");
 
-  // 3) inline code, matched by equal-length backtick runs (``x`` is one span).
-  //    A run only closes a span when it has exactly the opener's length, so a
-  //    shorter opener never closes inside a longer run. An unmatched run is
-  //    literal text. Done before JSX matching so a `<` inside inline code
-  //    cannot start a tag that swallows prose on a later line.
-  out = out
-    .split("\n")
-    .map((line) => {
-      const chars = line.split("");
-      let i = 0;
-      while (i < line.length) {
-        if (line[i] !== "`") {
-          i++;
-          continue;
-        }
-        let openEnd = i;
-        while (openEnd < line.length && line[openEnd] === "`") openEnd++;
-        const n = openEnd - i;
-        let k = openEnd;
-        let closeEnd = -1;
-        while (k < line.length) {
-          if (line[k] !== "`") {
-            k++;
-            continue;
-          }
-          let e = k;
-          while (e < line.length && line[e] === "`") e++;
-          if (e - k === n) {
-            closeEnd = e;
-            break;
-          }
-          k = e;
-        }
-        if (closeEnd === -1) {
-          i = openEnd;
-          continue;
-        }
-        for (let p = i; p < closeEnd; p++) chars[p] = " ";
-        i = closeEnd;
-      }
-      return chars.join("");
-    })
-    .join("\n");
+  // 3) inline code and JSX tags, in source order.
+  //    A backtick inside a quoted JSX attribute is not a code-span delimiter,
+  //    and a `<` inside inline code must not start a tag that swallows later prose.
+  out = maskInlineCodeAndJsx(out);
 
-  // 4) JSX tags, including ones that wrap onto several lines.
-  out = out.replace(/<[A-Za-z][^<>]*>/g, mask);
   // 5) markdown link targets, including destinations with balanced parentheses
   //    and an optional title. Link text stays scannable.
   out = maskLinkDestinations(out);
   return out;
+}
+
+
+/**
+ * Mask inline code and JSX tags left to right.
+ * Inline code stays on one line and closes only on a backtick run of the same length.
+ * JSX tags may wrap across lines; backticks inside a tag are part of the tag.
+ */
+function maskInlineCodeAndJsx(text) {
+  const chars = text.split("");
+  const n = text.length;
+  let i = 0;
+  const maskRange = (from, to) => {
+    for (let p = from; p < to; p++) if (chars[p] !== "\n") chars[p] = " ";
+  };
+  while (i < n) {
+    if (text[i] === "<" && /[A-Za-z]/.test(text[i + 1] || "")) {
+      let j = i + 1;
+      let closed = -1;
+      while (j < n) {
+        if (text[j] === "<") break;
+        if (text[j] === ">") {
+          closed = j;
+          break;
+        }
+        j++;
+      }
+      if (closed !== -1) {
+        maskRange(i, closed + 1);
+        i = closed + 1;
+        continue;
+      }
+    }
+    if (text[i] === "`") {
+      let openEnd = i;
+      while (openEnd < n && text[openEnd] === "`") openEnd++;
+      const len = openEnd - i;
+      let k = openEnd;
+      let closeEnd = -1;
+      while (k < n && text[k] !== "\n") {
+        if (text[k] !== "`") {
+          k++;
+          continue;
+        }
+        let e = k;
+        while (e < n && text[e] === "`") e++;
+        if (e - k === len) {
+          closeEnd = e;
+          break;
+        }
+        k = e;
+      }
+      if (closeEnd !== -1) {
+        maskRange(i, closeEnd);
+        i = closeEnd;
+        continue;
+      }
+      i = openEnd;
+      continue;
+    }
+    i++;
+  }
+  return chars.join("");
 }
 
 /**
@@ -405,7 +427,10 @@ function main() {
     if (!lang) continue;
     const table = loadDriftTable(lang.code);
     if (table.size === 0) continue;
-    const hits = findDrift(readFileSync(join(REPO_ROOT, file), "utf-8"), table, file);
+    const text = opts.head
+      ? execFileSync("git", ["show", `${opts.head}:${file}`], { cwd: REPO_ROOT, encoding: "utf-8" })
+      : readFileSync(join(REPO_ROOT, file), "utf-8");
+    const hits = findDrift(text, table, file);
     for (const hit of hits) byLang.get(lang.code).push({ file, ...hit });
   }
 

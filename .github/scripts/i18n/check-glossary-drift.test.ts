@@ -148,6 +148,13 @@ describe("stripCode review fixes", () => {
     expect(findDrift(quoted, table).map((h) => h.line)).toEqual([4]);
   });
 
+  test("a backtick inside a JSX attribute does not hide prose between tags", () => {
+    const table = new Map([["标头", { preferred: "请求头", paths: null }]]);
+    const text = '<span title="`">标头</span> `code`';
+    expect(findDrift(text, table).map((h) => h.variant)).toEqual(["标头"]);
+    expect(stripCode(text)).toContain("标头");
+  });
+
   test("link text stays scannable and text after the link is kept", () => {
     const table = new Map([["endpoint", { preferred: "Endpunkt", paths: null }]]);
     expect(findDrift("[Endpoint](https://x.dev/a_(b))", table, "de/x.mdx")).toHaveLength(1);
