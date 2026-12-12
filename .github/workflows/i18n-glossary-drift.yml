@@ -1,0 +1,63 @@
+name: Glossary drift check
+
+# Advisory only: flags a localized page that renders a concept differently from
+# the standard recorded in `.github/scripts/i18n/glossary/drift/<lang>.json`.
+# The structural gates (structure-parity, anchors, links, nav-alignment) never
+# read wording, so without this a page can say 标头 while its neighbours say
+# 请求头 — or Endpoint while the rest of the German tree says Endpunkt — with
+# every check green. Nothing here blocks a merge; flip `--strict` in the run
+# step once the variant table has proven itself.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - '**/*.mdx'
+      - '.github/scripts/i18n/**'
+      - '.github/workflows/i18n-glossary-drift.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  glossary-drift:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      # Diff against the merge base: a PR branch that has not merged main yet
+      # would otherwise report main-side files as its own changes.
+      - name: Run glossary drift check
+        id: drift
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          BASE="$BASE_SHA"
+          if [ -n "$BASE" ]; then
+            MERGE_BASE=$(git merge-base "$BASE" "${{ github.event.pull_request.head.sha }}" | head -n1)
+            if [ -n "$MERGE_BASE" ]; then BASE="$MERGE_BASE"; fi
+          fi
+          if [ -z "$BASE" ]; then
+            # workflow_dispatch has no PR base: scan the whole localized tree.
+            bun .github/scripts/i18n/check-glossary-drift.mjs --all --markdown >> "$GITHUB_STEP_SUMMARY"
+          else
+            bun .github/scripts/i18n/check-glossary-drift.mjs --base="$BASE" --markdown >> "$GITHUB_STEP_SUMMARY"
+            bun .github/scripts/i18n/check-glossary-drift.mjs --base="$BASE"
+          fi
+
+      - name: Note the advisory nature
+        if: always()
+        run: |
+          echo "Glossary drift is advisory: this job reports non-standard terminology in changed localized files and never fails the PR." >> "$GITHUB_STEP_SUMMARY"
