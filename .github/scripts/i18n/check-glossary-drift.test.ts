@@ -148,6 +148,19 @@ describe("stripCode review fixes", () => {
     expect(findDrift(quoted, table).map((h) => h.line)).toEqual([4]);
   });
 
+  test("a trailing backslash does not skip a JSX attribute closing quote", () => {
+    const table = new Map([["标头", { preferred: "请求头", paths: null }]]);
+    const text = '<span title="C:\\" data-x="`">标头</span> `code`';
+    expect(findDrift(text, table).map((h) => h.variant)).toEqual(["标头"]);
+  });
+
+  test("an apostrophe inside a JSX expression does not open a quote", () => {
+    const table = new Map([["标头", { preferred: "请求头", paths: null }]]);
+    const text = "<Comp x={`it's`}> 标头 'later' >";
+    expect(stripCode(text)).toContain("标头");
+    expect(findDrift(text, table).map((h) => h.variant)).toEqual(["标头"]);
+  });
+
   test("a quoted > inside a JSX attribute does not end the tag early", () => {
     const table = new Map([["标头", { preferred: "请求头", paths: null }]]);
     const text = '<span title="`>`">标头</span> `code`';

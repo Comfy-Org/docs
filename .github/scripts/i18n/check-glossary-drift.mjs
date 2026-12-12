@@ -190,15 +190,14 @@ function maskInlineCodeAndJsx(text) {
       while (j < n) {
         const c = text[j];
         if (quote) {
-          if (c === "\\" && j + 1 < n) {
-            j += 2;
-            continue;
-          }
+          // JSX attribute strings do not use backslash escapes.
           if (c === quote) quote = null;
           j++;
           continue;
         }
-        if (c === '"' || c === "'") {
+        // Quotes only delimit attributes outside `{...}` expressions.
+        // An apostrophe inside an expression must not open a quote.
+        if (brace === 0 && (c === '"' || c === "'")) {
           quote = c;
           j++;
           continue;
