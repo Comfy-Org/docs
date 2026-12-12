@@ -2,7 +2,7 @@
 title: "Guía de generación de video con MiniMax H3 en ComfyUI"
 description: "Usa MiniMax H3 de pesos abiertos en ComfyUI: flujos de texto a video, imagen a video y referencia a video con audio estéreo nativo y Sage Attention."
 sidebarTitle: "Descripción general"
-translationSourceHash: 67ba7337
+translationSourceHash: b38908ab
 translationFrom: tutorials/video/minimax/minimax-h3.mdx
 translationBlockHashes:
   "_intro": 94f54ee8
@@ -14,8 +14,8 @@ translationBlockHashes:
   "Clip length": 2d495d82
   "Step count": d2a8a6f8
   "Sampler and scheduler": 0e6c2466
-  "Speeding up generation with Sage Attention": 24cc9a70
-  "Speeding up generation with sparse attention": 801c9acf
+  "Speeding up generation with Sage Attention": c453dc8a
+  "Speeding up generation with sparse attention": 2abdd1b5
   "Commercial licensing": 201e2de5
 ---
 import UpdateReminder from "/snippets/es/tutorials/update-reminder.mdx";
@@ -197,16 +197,22 @@ La deformación al final del clip o el texto distorsionado en pantalla con Sage 
 
 Añade **Backend de atención del modelo** (`comfy kitchen attention`) en la ruta del modelo hacia `BasicGuider` (después de LoRA/turbo), o usa `--use-ck-attention` (0.32.0+). Requiere los kernels INT8 de `comfy-kitchen` en tu hardware.
 
+La atención de Comfy Kitchen también es INT8: cuantiza las entradas de atención en tiempo de ejecución. La rotación de canales es lo que elimina esos artefactos; la cuantización sigue costando detalle fino, así que es una opción de velocidad, no una vía sin pérdida. Si un render sale más suave de lo esperado, compáralo con `pytorch attention` usando la misma semilla antes de cambiar pasos, resolución o fuerza del LoRA.
+
 ## Acelerar la generación con atención dispersa
 
-**Atención dispersa por bloques del modelo** (0.35.0+, experimental) reduce el costo de atención en clips largos. Para H3 base, usa `method` **`sol-attn`** (`sla`/`vsa` necesitan pesos correspondientes). Requiere CUDA + `sol_attn` de `comfy-kitchen`; de lo contrario, las capas permanecen densas.
+**Atención dispersa por bloques del modelo** (0.35.0+, experimental) reduce el costo de atención en clips largos. En H3 base usa `method` **`sol-attn`**, o **`spark-attn`** (0.48.0+), que no necesita entrenamiento ni pesos específicos; `sla` y `vsa` solo funcionan con pesos entrenados para ellos. Requiere CUDA + `sol_attn` de `comfy-kitchen`; de lo contrario, las capas permanecen densas.
 
-- Valores predeterminados: `start_percent` **0.2**, `end_percent` **1.0**. Un inicio más tardío (~**0.4**) y un final más temprano (~**0.9**) protegen los fotogramas de apertura y cierre.
-- Mantén **`sink_conditioning`** en **`exact_kv_and_rows`** en H3 (protege las filas empaquetadas de texto, audio y referencia).
-- **`tau`**: un valor más alto = más disperso y rápido (`1.0` ~16% de bloques exactos, `1.3` predeterminado, `2.0` ~2.7%).
-- Las secuencias cortas por debajo de `min_tokens` (predeterminado **12288**) obtienen poca mejora.
+- `start_percent` **0.0** por defecto (**0.2** antes de 0.48.0) y `end_percent` **1.0**. Un inicio más tardío (~**0.4**) y un final más temprano (~**0.9**) protegen los fotogramas de apertura y cierre.
+- Mantén **`sink_conditioning`** en **`exact_kv_and_rows`** en H3 (protege las filas empaquetadas de texto, audio y referencia). `spark-attn` calcula todas las filas de condicionamiento a atención completa.
+- **`tau`** de `sol-attn`: más alto = más disperso y rápido (`1.0` ~16% de bloques exactos, `1.3` predeterminado, `2.0` ~2.7%).
+- **`keep_percent`** de `spark-attn`: porcentaje de bloques clave que cada bloque de consulta mantiene exactos, **20** por defecto. Más bajo es más rápido y se aleja más de denso: baja a **10** cuando necesites velocidad y súbelo si el render sale blando. Sus primeros pasos son más lentos que el resto, así que mide el clip completo.
+- **`extra_tokens`** (avanzado): tokens con mayor puntuación que cada bloque de consulta atiende además de sus bloques elegidos, **256** por defecto y también el máximo (de 0 a 256 en pasos de 64; **0** lo desactiva). Bajarlo ahorra tiempo y acerca la atención al patrón disperso. `sol-attn` y `sla` lo usan; `spark-attn` y `vsa` lo ignoran.
+- Las secuencias más cortas que `min_tokens` (**12288** por defecto) quedan densas y no ganan nada.
 
 FastH3 usa **`vsa`** con `keep_percent` **10**; consulta la [página de FastH3](/es/tutorials/video/minimax/minimax-h3-fastvideo).
+
+La parte densa dentro de la misma ejecución la pone **Model Attention Backend** cuando ese nodo también está en la línea del modelo; si no está, esas llamadas van con atención densa de PyTorch. Los dos nodos se apilan: la atención dispersa cubre las llamadas que cumplen los requisitos y el backend cubre el resto, como `dense_blocks`, secuencias por debajo de `min_tokens` y la parte del muestreo fuera de `start_percent` y `end_percent`. El backend necesita un checkpoint `bf16`, porque Comfy Kitchen attention no funciona con los `int8_convrot` que traen las plantillas. Un render de 5 s a 1 MP con una imagen de referencia en una RTX 3090 tardó 185 s con atención por defecto, 113 s con `comfy kitchen attention` y unos 80 s con `sol-attn` añadido.
 
 ### Comprobar si la atención dispersa está activa
 
