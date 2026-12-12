@@ -368,4 +368,4 @@ function main() {
   if (opts.strict && total > 0) process.exit(1);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
