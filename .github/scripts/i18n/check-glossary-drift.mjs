@@ -7,17 +7,19 @@
  * (`glossary/overrides/<lang>.json` is injected into the prompt). Nothing
  * inspects the pages that are already on disk, and the structural gates
  * (structure-parity, anchors, links, nav-alignment) do not read wording at all —
- * so a page can read "标头" where its neighbours read "请求头", or "Endpoint"
- * where the rest of the German tree says "Endpunkt", with every check green.
+ * so a page can read "标头" where its neighbours read "请求头", with every check green.
  *
  * Third glossary layer, hand-maintained, tooling-only:
  *
- *   glossary/drift/<lang>.json   { "variants": { "<non-standard form>": "<preferred form(s)>" } }
+ *   glossary/drift/<lang>.json
+ *     { "variants": { "<non-standard form>": "<preferred form(s)>" } }
+ *   a variant may instead be scoped to a subtree:
+ *     { "variants": { "конечная точка": { "preferred": "эндпоинт", "paths": ["development/comfy-router/"] } } }
  *
- * Kept in its own file on purpose: `glossary/frontend/*.json` is a machine
- * mirror (rebuilt by sync-glossary.mjs) and `glossary/overrides/*.json` holds
- * the prompt terms — a `variants` table living beside those would be rewritten
- * or conflict with content PRs that touch the same file.
+ * Kept in its own file on purpose: `glossary/frontend/*.json` is a machine mirror
+ * (rebuilt by sync-glossary.mjs) and `glossary/overrides/*.json` holds the prompt
+ * terms — a `variants` table beside those would be rewritten or conflict with
+ * content PRs that touch the same file.
  *
  * Advisory by default: exit 0 even when hits are found. `--strict` makes it
  * blocking, for the day the table has proven itself. One `::warning` per hit
@@ -25,16 +27,16 @@
  * for $GITHUB_STEP_SUMMARY.
  *
  * Usage:
- *   node check-glossary-drift.mjs                        # localized files changed vs origin/main
- *   node check-glossary-drift.mjs --base=<sha>           # ... vs an explicit base
- *   node check-glossary-drift.mjs --all                  # every localized file (slow, for audits)
- *   node check-glossary-drift.mjs --lang=zh,de           # one or more locales
- *   node check-glossary-drift.mjs --strict --markdown    # fail on hits, emit a summary table
+ *   node check-glossary-drift.mjs                          # localized files changed vs the merge base
+ *   node check-glossary-drift.mjs --base=<sha> --head=<sha> # explicit range (CI: base already merged with head)
+ *   node check-glossary-drift.mjs --all                    # every localized file (slow, for audits)
+ *   node check-glossary-drift.mjs --lang=zh,de             # one or more locales
+ *   node check-glossary-drift.mjs --strict --markdown      # fail on hits, emit a summary table
  */
 
 import { readFileSync, readdirSync, existsSync, writeFileSync } from "fs";
 import { execSync } from "child_process";
-import { join, dirname } from "path";
+import { join, dirname, relative, sep } from "path";
 import { fileURLToPath } from "url";
 import { loadI18nConfig, REPO_ROOT } from "./i18n-config.mjs";
 
@@ -43,11 +45,14 @@ export const DRIFT_DIR = join(SCRIPT_DIR, "glossary", "drift");
 
 const MAX_ANNOTATIONS = 30;
 
+/** Replace every non-newline character with a space, so line numbers survive masking. */
+const mask = (s) => s.replace(/[^\n]/g, " ");
+
 /**
  * Load one locale's variant table. Missing/unreadable file = no opinion.
  * @param {string} langCode
  * @param {string} [dir]
- * @returns {Map<string, string>} non-standard form (lowercased) → preferred form(s)
+ * @returns {Map<string, {preferred: string, paths: string[]|null}>}
  */
 export function loadDriftTable(langCode, dir = DRIFT_DIR) {
   const path = join(dir, `${langCode}.json`);
@@ -59,53 +64,103 @@ export function loadDriftTable(langCode, dir = DRIFT_DIR) {
     throw new Error(`${path}: invalid JSON (${err.message})`);
   }
   const out = new Map();
-  for (const [variant, preferred] of Object.entries(raw.variants ?? {})) {
-    if (typeof variant === "string" && variant.trim() && typeof preferred === "string") {
-      out.set(variant.toLowerCase(), preferred);
+  for (const [variant, value] of Object.entries(raw.variants ?? {})) {
+    if (typeof variant !== "string" || !variant.trim()) continue;
+    if (typeof value === "string") {
+      out.set(variant.toLowerCase(), { preferred: value, paths: null });
+    } else if (value && typeof value.preferred === "string") {
+      const paths = Array.isArray(value.paths) ? value.paths.map(String) : null;
+      out.set(variant.toLowerCase(), { preferred: value.preferred, paths });
     }
   }
   return out;
 }
 
 /**
- * Mask the non-prose spans of a document — fenced code blocks, inline code,
- * JSX tags (`<ResponseField name="openrouter_metadata.endpoints">` is an API
- * field name and must stay English) and markdown link targets — while keeping
- * the line count so reported line numbers still point at the real file.
+ * Mask the non-prose spans of a document — YAML hash metadata, fenced code
+ * blocks (fence-character and length aware), JSX tags (which may wrap across
+ * lines and carry API field names), markdown link targets and inline code
+ * (equal-length backtick runs) — while keeping the line count.
  * @param {string} text
  * @returns {string}
  */
 export function stripCode(text) {
-  let inFence = false;
-  return text
-    .split("\n")
-    .map((line) => {
-      if (line.trimStart().startsWith("```")) {
-        inFence = !inFence;
-        return "";
+  // 1) frontmatter: keep title/description prose, mask the hash bookkeeping whose
+  //    keys are English heading labels ("Endpoints") and would read as drift.
+  let out = text.replace(/^---\n([\s\S]*?)\n---(?=\n|$)/, (block, body) => {
+    const lines = body.split("\n");
+    const kept = [];
+    let inBlockHashes = false;
+    for (const line of lines) {
+      if (/^translationBlockHashes:\s*$/.test(line)) {
+        inBlockHashes = true;
+        kept.push(mask(line));
+        continue;
       }
-      if (inFence) return "";
-      const masked = line
-        .replace(/<[^>\n]*>/g, (tag) => " ".repeat(tag.length))
-        .replace(/\]\([^)\n]*\)/g, (link) => `](${" ".repeat(Math.max(0, link.length - 3))})`);
-      return masked.split("`").map((seg, i) => (i % 2 === 0 ? seg : "")).join("");
-    })
-    .join("\n");
+      if (inBlockHashes) {
+        if (/^\s{2}\S/.test(line)) {
+          kept.push(mask(line));
+          continue;
+        }
+        inBlockHashes = false;
+      }
+      if (/^(translationSourceHash|translationFrom|reviewSourceHash):/.test(line)) {
+        kept.push(mask(line));
+        continue;
+      }
+      kept.push(line);
+    }
+    return `${mask("---")}\n${kept.join("\n")}\n${mask("---")}`;
+  });
+
+  // 2) fenced blocks: a closer needs the same character, at least the opening
+  //    length, and no info string — so ``` inside ```` does not close it.
+  const lines = out.split("\n");
+  let fence = null;
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^\s*(`{3,}|~{3,})/.exec(lines[i]);
+    if (fence) {
+      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && lines[i].trim() === m[1]) {
+        fence = null;
+      }
+      lines[i] = mask(lines[i]);
+      continue;
+    }
+    if (m) {
+      fence = m[1];
+      lines[i] = mask(lines[i]);
+    }
+  }
+  out = lines.join("\n");
+
+  // 3) JSX tags, including ones that wrap onto several lines.
+  out = out.replace(/<[A-Za-z][^<>]*>/g, mask);
+  // 4) markdown link targets.
+  out = out.replace(/\]\([^)\n]*\)/g, mask);
+  // 5) inline code, matched by equal-length backtick runs (``x`` is one span).
+  out = out.replace(/(`+)[^\n]*?\1/g, mask);
+  return out;
 }
 
 /**
  * Find every variant occurrence in one file.
  * @param {string} text file contents
- * @param {Map<string,string>} table from loadDriftTable
+ * @param {Map<string,{preferred: string, paths: string[]|null}>} table from loadDriftTable
+ * @param {string} [filePath] repo-relative path, used to honour a variant's `paths` scope
  * @returns {{line: number, variant: string, preferred: string, context: string}[]}
  */
-export function findDrift(text, table) {
+export function findDrift(text, table, filePath = "") {
   if (table.size === 0) return [];
   const hits = [];
   const lines = stripCode(text).split("\n");
+  // A variant's `paths` are written repo-relative without the locale prefix
+  // ("development/comfy-router/"); the caller passes the localized path
+  // ("ru/development/comfy-router/..."), so accept both forms.
+  const pathNoLocale = filePath.replace(/^[^/]+\//, "");
   for (let i = 0; i < lines.length; i++) {
     const lower = lines[i].toLowerCase();
-    for (const [variant, preferred] of table) {
+    for (const [variant, { preferred, paths }] of table) {
+      if (paths && !paths.some((p) => filePath.startsWith(p) || pathNoLocale.startsWith(p))) continue;
       let from = 0;
       while (true) {
         const at = lower.indexOf(variant, from);
@@ -123,8 +178,11 @@ export function findDrift(text, table) {
   return hits;
 }
 
-/** @returns {string[]} localized md(x) files changed against `base`, or the whole tree with `all` */
-export function collectFiles({ base, all, languages }) {
+/** @returns {string[]} repo-relative localized md(x) paths */
+export function collectFiles({ base, head, all, languages }) {
+  const roots = [...new Set(languages.flatMap((l) => [l.dir, l.snippets_dir].filter(Boolean)))];
+  const isLocalized = (p) => roots.some((dir) => p.startsWith(`${dir}/`));
+
   if (all) {
     const out = [];
     const walk = (dir) => {
@@ -132,39 +190,57 @@ export function collectFiles({ base, all, languages }) {
         if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
         const p = join(dir, entry.name);
         if (entry.isDirectory()) walk(p);
-        else if (/\.mdx?$/.test(entry.name)) out.push(p.slice(REPO_ROOT.length + 1));
+        else if (/\.mdx?$/.test(entry.name)) out.push(relative(REPO_ROOT, p).split(sep).join("/"));
       }
     };
-    for (const lang of languages) {
-      const dir = join(REPO_ROOT, lang.dir);
+    for (const root of roots) {
+      const dir = join(REPO_ROOT, root);
       if (existsSync(dir)) walk(dir);
     }
     return out.sort();
   }
   if (!base) return [];
-  const diff = execSync(`git diff --name-only --diff-filter=AMR ${base}...HEAD`, {
+  // -z: git quotes non-ASCII paths otherwise, and a quoted path fails the filters.
+  const range = head ? `${base}..${head}` : `${base}...HEAD`;
+  const diff = execSync(`git diff --name-only -z --diff-filter=AMR ${range}`, {
     cwd: REPO_ROOT,
     encoding: "utf-8",
   });
-  const dirs = languages.map((l) => `${l.dir}/`);
   return diff
-    .split("\n")
+    .split("\0")
     .map((l) => l.trim())
-    .filter((l) => /\.mdx?$/.test(l) && dirs.some((d) => l.startsWith(d)))
+    .filter((l) => /\.mdx?$/.test(l) && isLocalized(l))
     .sort();
 }
 
+function localeOf(file, languages) {
+  return languages.find((l) =>
+    [l.dir, l.snippets_dir].filter(Boolean).some((dir) => file.startsWith(`${dir}/`))
+  );
+}
+
 function parseArgs(argv) {
-  const opts = { base: "origin/main", all: false, langs: null, strict: false, markdown: false, json: null };
+  const opts = {
+    base: "origin/main",
+    head: null,
+    all: false,
+    langs: null,
+    strict: false,
+    markdown: false,
+    json: null,
+  };
   for (const arg of argv) {
     if (arg === "--all") opts.all = true;
     else if (arg === "--strict") opts.strict = true;
     else if (arg === "--markdown") opts.markdown = true;
     else if (arg.startsWith("--base=")) opts.base = arg.slice(7);
+    else if (arg.startsWith("--head=")) opts.head = arg.slice(7);
     else if (arg.startsWith("--lang=")) opts.langs = arg.slice(7).split(",").map((s) => s.trim()).filter(Boolean);
     else if (arg.startsWith("--json=")) opts.json = arg.slice(7);
     else if (arg === "--help" || arg === "-h") {
-      console.log("Usage: node check-glossary-drift.mjs [--base=<sha>] [--all] [--lang=zh,de] [--strict] [--markdown] [--json=<path>]");
+      console.log(
+        "Usage: node check-glossary-drift.mjs [--base=<sha>] [--head=<sha>] [--all] [--lang=zh,de] [--strict] [--markdown] [--json=<path>]"
+      );
       process.exit(0);
     } else {
       console.error(`Unknown argument: ${arg}`);
@@ -180,15 +256,15 @@ function main() {
   const languages = opts.langs
     ? config.languages.filter((l) => opts.langs.includes(l.code))
     : config.languages;
-  const files = collectFiles({ base: opts.base, all: opts.all, languages });
+  const files = collectFiles({ base: opts.base, head: opts.head, all: opts.all, languages });
   const byLang = new Map(languages.map((l) => [l.code, []]));
 
   for (const file of files) {
-    const lang = languages.find((l) => file.startsWith(`${l.dir}/`));
+    const lang = localeOf(file, languages);
     if (!lang) continue;
     const table = loadDriftTable(lang.code);
     if (table.size === 0) continue;
-    const hits = findDrift(readFileSync(join(REPO_ROOT, file), "utf-8"), table);
+    const hits = findDrift(readFileSync(join(REPO_ROOT, file), "utf-8"), table, file);
     for (const hit of hits) byLang.get(lang.code).push({ file, ...hit });
   }
 
@@ -196,6 +272,7 @@ function main() {
   const payload = {
     generated: new Date().toISOString(),
     base: opts.all ? null : opts.base,
+    head: opts.head,
     checked: files.length,
     total,
     languages: Object.fromEntries(
@@ -203,14 +280,16 @@ function main() {
         code,
         {
           hits: hits.length,
-          files: [...new Set(hits.map((h) => h.file))].length,
-          variants: [...hits.reduce((acc, h) => {
-            const entry = acc.get(h.variant) ?? { count: 0, files: new Set(), preferred: h.preferred };
-            entry.count += 1;
-            entry.files.add(h.file);
-            acc.set(h.variant, entry);
-            return acc;
-          }, new Map())].map(([variant, entry]) => ({
+          files: new Set(hits.map((h) => h.file)).size,
+          variants: [
+            ...hits.reduce((acc, h) => {
+              const entry = acc.get(h.variant) ?? { count: 0, files: new Set(), preferred: h.preferred };
+              entry.count += 1;
+              entry.files.add(h.file);
+              acc.set(h.variant, entry);
+              return acc;
+            }, new Map()),
+          ].map(([variant, entry]) => ({
             variant,
             count: entry.count,
             files: entry.files.size,
@@ -229,7 +308,10 @@ function main() {
     } else if (total === 0) {
       lines.push(`${files.length} localized file(s) checked — no non-standard terminology found.`);
     } else {
-      lines.push(`${total} non-standard term occurrence(s) in ${files.length} checked file(s). Advisory: this job does not block.`, "");
+      lines.push(
+        `${total} non-standard term occurrence(s) in ${files.length} checked file(s). Advisory: this job does not block.`,
+        ""
+      );
       lines.push("| Locale | Variant | Preferred | Count | Files |");
       lines.push("| --- | --- | --- | --- | --- |");
       for (const [code, info] of Object.entries(payload.languages)) {
@@ -242,7 +324,9 @@ function main() {
       for (const [code, hits] of byLang) {
         if (!hits.length) continue;
         lines.push(`**${code}**`, "");
-        for (const h of hits.slice(0, 10)) lines.push(`- \`${h.file}:${h.line}\` — ${h.variant} → ${h.preferred}`);
+        for (const h of hits.slice(0, 10)) {
+          lines.push(`- \`${h.file}:${h.line}\` — ${h.variant} → ${h.preferred}`);
+        }
         lines.push("");
       }
       lines.push("</details>");
@@ -270,7 +354,9 @@ function main() {
           for (const h of list.slice(0, 3)) console.log(`      ${h.file}:${h.line}`);
           if (annotated < MAX_ANNOTATIONS) {
             const h = list[0];
-            console.log(`::warning file=${h.file},line=${h.line}::Non-standard term "${h.variant}" (${code}) — prefer "${h.preferred}". Advisory glossary drift check.`);
+            console.log(
+              `::warning file=${h.file},line=${h.line}::Non-standard term "${h.variant}" (${code}) — prefer "${h.preferred}". Advisory glossary drift check.`
+            );
             annotated++;
           }
         }
