@@ -185,9 +185,40 @@ function maskInlineCodeAndJsx(text) {
     if (text[i] === "<" && /[A-Za-z]/.test(text[i + 1] || "")) {
       let j = i + 1;
       let closed = -1;
+      let quote = null;
+      let brace = 0;
       while (j < n) {
-        if (text[j] === "<") break;
-        if (text[j] === ">") {
+        const c = text[j];
+        if (quote) {
+          if (c === "\\" && j + 1 < n) {
+            j += 2;
+            continue;
+          }
+          if (c === quote) quote = null;
+          j++;
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          quote = c;
+          j++;
+          continue;
+        }
+        if (c === "{") {
+          brace++;
+          j++;
+          continue;
+        }
+        if (c === "}" && brace > 0) {
+          brace--;
+          j++;
+          continue;
+        }
+        if (brace > 0) {
+          j++;
+          continue;
+        }
+        if (c === "<") break;
+        if (c === ">") {
           closed = j;
           break;
         }
