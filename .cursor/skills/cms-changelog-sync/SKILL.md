@@ -337,7 +337,7 @@ Re-run with `--force`. Staging without `--force` **skips** existing `<Update>` b
 | Explicit `v0.25.1` | That version only |
 | CI (`CMS_SYNC_BEFORE` / `CMS_SYNC_AFTER`) | New/changed `<Update>` blocks in git diff only |
 
-`cms:sync` skips locales already published per registry. A published entry is not overwritten by default; `cms:sync --force` updates it in place (no `cms:publish` needed) — use that for a copy, link or label fix after publish.
+`cms:sync` decides skip vs update from the **live Strapi row** (`resolveDocState` in `sync-to-strapi.ts`), not from `published-versions.json`: a locale with a published row is skipped unless `--force`, which updates that published entry in place (`update-published`, no `cms:publish` needed). The registry only decides which versions an implicit (no-version) run considers.
 
 ## Key files
 
@@ -395,7 +395,7 @@ The rules below collect what goes wrong in a live pass. Follow them alongside th
 
 ### Reading a release range (when tags run ahead of the changelog)
 
-- Take versions from `git tag --sort=-creatordate`, never from `gh release list`.
+- Run the tag and ancestry commands in a **ComfyUI checkout** (the docs checkout has no ComfyUI release tags): take versions from `git tag --sort=-creatordate`, never from `gh release list`.
 - The range runs from the previous documented tag to the newest tag. If that previous tag is a **release-branch** patch tag it is not an ancestor of the next minor — walk back to the newest tag that IS an ancestor (`git merge-base --is-ancestor <tag> <newest>`), or the range re-includes PRs earlier blocks already documented.
 - Cut chores (workflow-template / frontend-package / embedded-docs bumps, lint, tests, dependency updates), "add + revert" pairs (net zero), and PRs already documented in an earlier block. A PR number that greps zero in `changelog/index.mdx` can still be documented through a docs-page link — check the model/node name too.
 - Every remaining PR lands in a bullet or has a stated reason (folded into a sibling bullet, superseded by a later fix in the same release, internal). A fix that only makes a feature of the same release work is folded into that feature's bullet, not a separate line.
@@ -404,8 +404,8 @@ The rules below collect what goes wrong in a live pass. Follow them alongside th
 
 ### Reviewing what `prepare:en` produced
 
-- The simplifier emits only three section labels — **New Open-Source Model Support**, **Partner Node Updates**, and **New Node Updates** — and `simplify.max_sections` is `3` (see `.github/scripts/cms/cms-simplify-prompt.ts` and `cms-config.json`). **Any further docs section is dropped**, most visibly **Comfy Agent** (`**Comfy Agent**` local agent update entries): it never reaches staging automatically, which is why older releases carry no agent bullet in the popup. Check for it every release by diffing the docs block's sections against staging EN and restore the **Comfy Agent** section (same wording, same order as docs: after New Open-Source Model Support, before Partner Node Updates) into `staging/en` by hand before translating. Keep it on the local (`comfyui`) popup only, not Cloud.
-- When a docs follow-up adds a section to a version that is already staged/published (e.g. an agent entry appended later), paste the same bullet(s) into that version's staging block by hand, re-translate its locales, and update the published entry with `cms:sync --force --project comfyui vX.Y.Z` — the prepare pipeline will not regenerate them.
+- The simplifier emits only three section labels — **New Open-Source Model Support**, **Partner Node Updates**, and **New Node Updates** — and `simplify.max_sections` is `3` (see `.github/scripts/cms/cms-simplify-prompt.ts` and `cms-config.json`). **Any further docs section is dropped**, most visibly **Comfy Agent** (`**Comfy Agent**` local agent update entries): it never reaches staging automatically, which is why older releases carry no agent bullet in the popup. Check for it every release by diffing the docs block's sections against staging EN and restore the **Comfy Agent** section (same wording, same order as docs: after New Open-Source Model Support, before Partner Node Updates) into `staging/en` by hand before translating. Keep it on the local (`comfyui`) popup only, not Cloud: `prepare:en` copies local `staging/en` blocks into `staging/cloud/en` for every version it prepares (replacing a Cloud block with the same label), so after restoring the **Comfy Agent** section by hand, strip it out of that version's Cloud staging block as well.
+- When a docs follow-up adds a section to a version that is already staged/published (e.g. an agent entry appended later), paste the same bullet(s) into that version's staging block by hand, re-translate its locales, and update the published entry with `pnpm cms:sync --force --project comfyui vX.Y.Z` — the prepare pipeline will not regenerate them.
 - The simplifier may drop whole **New Nodes** / **Improvements** sections and trim clauses inside a bullet it keeps, even below the bullet cap. Compare section by section against the docs block and restore the capability entries (a new node, a node that gained an input) by hand.
 - **Bug Fixes** / performance / refactor sections are dropped by design. Do not restore them and do not report them as lost.
 - Section order inside a block: **New Open-Source Model Support** → **Partner Node Updates** → **New Nodes** → **Improvements** → **Bug Fixes**.
@@ -425,7 +425,7 @@ The rules below collect what goes wrong in a live pass. Follow them alongside th
 
 - A copy or link fix is an in-place update: edit staging, run `pnpm cms:sync --force --project comfyui vX.Y.Z` (the log reads `Updated … (published)`), then `pnpm cms:verify-live -- --project comfyui vX.Y.Z`. No `cms:publish` follows.
 - A pure label reset (product label back to English, UI string to the frontend locale value) needs no re-translation. A sentence change does: re-translate the block, reset the labels, then sync.
-- `cms:verify-live` reads the public API. A single locale that still returns the previous payload/published_at right after a sync is edge-cache lag: wait a few minutes and re-run the verifier. Do not re-sync or re-publish for it. A `status=published` row in Strapi for all locales is the authoritative proof.
+- `cms:verify-live` reads the public API, and a mismatch alone does not identify the cause. Before calling it edge-cache lag, confirm the sync log reported `Updated` for that locale **and** the Strapi row for that locale has a fresh `publishedAt` with content equal to staging. If the row still holds the old body or the sync failed, the update failed — fix and re-sync. Only when the Strapi row matches staging and the public payload still returns the previous version is it cache lag: wait a few minutes and re-run the verifier; do not re-sync or re-publish for cache. Do not report the entry live until `cms:verify-live` passes for every locale.
 
 ### Keeping Cloud and local popups consistent
 
