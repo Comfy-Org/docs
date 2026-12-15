@@ -1,0 +1,156 @@
+---
+title: "Comfy Cloud 项目：选择作业和资产的存放位置"
+description: "通过 Python 和 TypeScript SDK 或 Comfy CLI 为作业和资产选择 Comfy Cloud 项目，并通过代码管理项目及其成员。"
+sidebarTitle: "项目"
+icon: "folder"
+translationSourceHash: b273cf86
+translationFrom: development/api-development/projects.mdx
+translationBlockHashes:
+  "_intro": 54868974
+  "Choose a project in the SDKs": fed7edfb
+  "Choose a project in the Comfy CLI": 69f0b1bf
+  "Manage projects and members": e01a4d7b
+  "Errors": bbcf1a55
+---
+<Note>
+  **预览。** Projects 需要团队版或企业版套餐，并且工作区已启用 Projects。本页中的调用在正式发布前可能发生变化。
+</Note>
+
+一个 Comfy Cloud 工作区可以容纳多个项目。项目用于限定你提交的任务和上传的资产的范围。未选择项目时，所有调用都在工作区的默认项目中运行，与 Projects 出现之前完全一致。从不设置项目的代码无需任何改动。
+
+项目 ID 的格式为 `p-<uuid>`。项目 ID 由 1 到 128 个可见 ASCII 字符组成。
+
+## 在 SDK 中选择项目
+
+为客户端设置默认项目，或在每次调用时传入项目。每次调用的值优先于客户端默认值。
+
+<CodeGroup>
+```python Python
+from comfy_sdk import Comfy
+
+client = Comfy(api_key="comfyui-...", project_id="p-...")  # 此客户端的默认项目
+
+wf = client.workflows.from_file("workflow_api.json")
+photo = client.assets.from_file("photo.png")  # 上传到任务所属的项目
+wf.set_input("10", "image", photo)
+
+job = client.run(wf, project_id="p-render")  # 仅用于此任务
+```
+
+```typescript TypeScript
+import { Comfy } from "@comfyorg/sdk";
+
+const client = new Comfy({ apiKey: "comfyui-...", projectId: "p-..." }); // 此客户端的默认项目
+
+const wf = await client.workflows.fromFile("workflow_api.json");
+const photo = client.assets.fromFile("photo.png"); // 上传到任务所属的项目
+wf.setInput("10", "image", photo);
+
+const job = await client.run(wf, { projectId: "p-render" }); // 仅用于此任务
+```
+</CodeGroup>
+
+`submit()` 接受与 `run()` 相同的每次调用选项。在 Python 中，`AsyncComfy` 接受相同的 `project_id` 参数。
+
+项目的选择方式：
+
+- 空的每次调用值视为未设置，因此会应用客户端默认值。若两者都未提供，则使用工作区的默认项目。
+- SDK 仅在提交任务以及上传和查询资产时，将项目作为 `X-Comfy-Project-ID` 请求头发送。其他任何请求都不会发送该请求头，包括下载。读取、取消或下载任务都不需要项目：任务会在其创建时所属的项目中找到。
+- 若项目 ID 不是 1 至 128 个可见 ASCII 字符，则会在发送任何请求之前失败。Python 抛出 `ValueError`，TypeScript 抛出 `TypeError`。
+
+### 资产与项目 {#assets-and-projects}
+
+任务只能读取其所属项目中的资产。SDK 会将工作流中的每个资产上传到使用它的 `submit()` 或 `run()` 所属的项目：即每次调用指定的项目，否则为客户端默认项目，再否则为工作区的默认项目。
+
+- **一个句柄只属于一个项目。** 资产句柄属于它被上传到的项目，或首次尝试上传到的项目。要在两个项目中使用同一个文件，请为每个项目分别创建一个句柄。
+- **句柄自身的项目必须与任务的项目一致。** 创建句柄时可以传入 `project_id`（Python）或 `projectId`（TypeScript），但它必须与任务运行所在的项目相同。任务的项目即其每次调用指定的项目，否则为客户端默认项目。未指定任何项目的任务会拒绝带有自身项目的句柄，因此也请在任务或客户端上指定项目。
+- **不匹配会在发送任何内容之前失败。** SDK 会在上传工作流中的任何句柄之前检查所有句柄，因此只要有一处不匹配，就不会上传任何内容，任务也不会被提交。Python 抛出 `ValueError`，消息为 `asset_project_mismatch`。TypeScript 抛出 `ComfyError`，错误码为 `asset_project_mismatch`。
+
+## 在 Comfy CLI 中选择项目
+
+CLI 会按以下顺序为每条 Comfy Cloud 指令解析项目：
+
+1. `--cloud-project <id>` 选项
+2. `COMFY_CLOUD_PROJECT_ID` 环境变量
+3. 使用 `comfy cloud project use <id>` 保存的默认项目
+4. 否则，使用工作区的默认项目
+
+```bash
+# 在特定项目中运行一次
+comfy run --workflow my_workflow.json --where cloud --cloud-project p-... --wait
+
+# 为每条 Comfy Cloud 指令保存默认项目，然后清除它
+comfy cloud project use p-...
+comfy cloud project clear
+
+# 显示当前生效的项目及其来源
+comfy cloud whoami
+```
+
+`--cloud-project` 可用于 `comfy run`、`comfy download`、`comfy jobs`、`comfy workflow` 和 `comfy assets library`。项目只会发送到 Comfy Cloud，绝不会发送到本地 ComfyUI。CLI 会拒绝不是由 1 到 128 个可见 ASCII 字符组成、或包含 `%` 的项目 ID；对于环境变量或已保存的默认项目，错误信息会指明该值的来源。
+
+## 管理项目与成员
+
+你可以通过 SDK 和 CLI 列出项目、创建项目，并管理谁可以使用它们。
+
+<CodeGroup>
+```python Python
+listing = client.projects.list()  # .projects, .quota
+project = client.projects.create("Spring campaign", description="Hero shots")
+project = client.projects.get(project.id)
+
+members = client.projects.list_members(project.id)  # .members
+client.projects.set_member(project.id, "user-id", "editor")  # 添加或更改角色
+client.projects.remove_member(project.id, "user-id")
+```
+
+```typescript TypeScript
+const { projects, quota } = await client.projects.list();
+const project = await client.projects.create({ name: "Spring campaign", description: "Hero shots" });
+await client.projects.get(project.id);
+
+const { members } = await client.projects.listMembers(project.id);
+await client.projects.setMember(project.id, "user-id", "editor"); // 添加或更改角色
+await client.projects.removeMember(project.id, "user-id");
+```
+
+```bash CLI
+comfy cloud project list                      # 项目与项目配额
+comfy cloud project create "Spring campaign" --description "Hero shots"
+comfy cloud project members p-...
+comfy cloud project set-role p-... user-id --role editor   # 添加或更改角色
+comfy cloud project remove-member p-... user-id
+```
+</CodeGroup>
+
+`AsyncComfy` 具有相同的项目方法，但需要 await。这些调用使用常规的 Comfy Cloud 基础 URL 和你通常使用的凭据，并且不发送项目标头：涉及单个项目的调用会在请求路径中指明该项目。
+
+共有三种角色：
+
+| 角色 | 值 |
+|---|---|
+| 查看者 | `viewer` |
+| 编辑者 | `editor` |
+| 项目管理员 | `project_admin` |
+
+角色以普通字符串形式传递。你添加的用户必须已经是该工作区的成员。添加已在项目中的用户会更改其角色。
+
+## 错误
+
+拒绝请求使用常规错误响应体，即 `{"error": {"code", "message", "details"}}`。SDK 会将它们映射到现有的错误类型，并保留 `code`，因此请根据 `code` 分支处理，而不要根据消息内容。CLI 会将被拒绝的项目报告为 `cloud_project_refused`（适用于 `--cloud-project`、环境变量或保存的默认值）或 `cloud_project_management_refused`（适用于 `comfy cloud project` 命令），并在 `details.reason` 中给出服务器返回的错误码。
+
+| 错误码 | 含义 |
+|---|---|
+| `projects_not_available` | 当前工作区未启用 Projects。这是工作区的设置，而不是你的密钥缺少权限。 |
+| `permission_denied` | 你的角色不允许执行此操作。服务器发送时，`details.permission` 会指明权限名称。 |
+| `project_frozen` | 项目已冻结，不接受任何更改。 |
+| `not_found` | 项目不存在，或你无法看到它。 |
+| `not_workspace_member` | 你尝试添加的用户不在工作区中。`details.user_ids` 会列出这些用户。 |
+| `project_name_taken` | 另一个项目已使用此名称。 |
+| `project_limit_reached` | 工作区已达到活跃项目数上限。 |
+| `project_id_invalid` | 项目 ID 格式不正确。 |
+| `asset_project_mismatch` | 客户端检查，而非服务器响应。资产句柄所属的项目不是任务所属的项目。请参阅[资产与项目](#assets-and-projects)。 |
+
+在 SDK 中，`projects_not_available`、`permission_denied` 和 `project_frozen` 属于 `Forbidden` 错误，`not_found` 属于 `NotFound`。其他服务器错误码会以带有相应 `code` 的 `ComfyError` 形式出现。
+
+有关安装 SDK 和选择基础 URL 的信息，请参阅 [Comfy SDKs](/zh/development/api-development/sdks)；有关 CLI 的信息，请参阅 [Comfy CLI](/zh/comfy-cli/getting-started)。

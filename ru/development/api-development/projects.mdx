@@ -1,0 +1,156 @@
+---
+title: "Проекты Comfy Cloud: где хранятся задания и ассеты"
+description: "Выберите проект Comfy Cloud для заданий и ассетов в SDK Python и TypeScript или в Comfy CLI и управляйте проектами и участниками из кода."
+sidebarTitle: "Проекты"
+icon: "folder"
+translationSourceHash: b273cf86
+translationFrom: development/api-development/projects.mdx
+translationBlockHashes:
+  "_intro": 54868974
+  "Choose a project in the SDKs": fed7edfb
+  "Choose a project in the Comfy CLI": 69f0b1bf
+  "Manage projects and members": e01a4d7b
+  "Errors": bbcf1a55
+---
+<Note>
+  **ПРЕДПРОСМОТР.** Функция «Проекты» требует тарифа Команда или Корпоративный; она должна быть включена для рабочего пространства. Вызовы на этой странице могут измениться до общего выпуска.
+</Note>
+
+Рабочее пространство Comfy Cloud может содержать несколько проектов. Проект определяет область действия отправляемых заданий и загружаемых ассетов. Если проект не выбран, каждый вызов выполняется в проекте рабочего пространства по умолчанию, как и до появления проектов. Код, который никогда не задаёт проект, не нужно менять.
+
+Идентификаторы проектов выглядят как `p-<uuid>`. Идентификатор проекта имеет длину от 1 до 128 видимых символов ASCII.
+
+## Выбор проекта в SDK
+
+Задайте проект по умолчанию для клиента или передавайте проект при каждом вызове. Значение, переданное при вызове, имеет приоритет над значением по умолчанию клиента.
+
+<CodeGroup>
+```python Python
+from comfy_sdk import Comfy
+
+client = Comfy(api_key="comfyui-...", project_id="p-...")  # значение по умолчанию для этого клиента
+
+wf = client.workflows.from_file("workflow_api.json")
+photo = client.assets.from_file("photo.png")  # загружается в проект задачи
+wf.set_input("10", "image", photo)
+
+job = client.run(wf, project_id="p-render")  # только для этой задачи
+```
+
+```typescript TypeScript
+import { Comfy } from "@comfyorg/sdk";
+
+const client = new Comfy({ apiKey: "comfyui-...", projectId: "p-..." }); // значение по умолчанию для этого клиента
+
+const wf = await client.workflows.fromFile("workflow_api.json");
+const photo = client.assets.fromFile("photo.png"); // загружается в проект задачи
+wf.setInput("10", "image", photo);
+
+const job = await client.run(wf, { projectId: "p-render" }); // только для этой задачи
+```
+</CodeGroup>
+
+`submit()` принимает ту же опцию при вызове, что и `run()`. В Python `AsyncComfy` принимает те же аргументы `project_id`.
+
+Как выбирается проект:
+
+- Пустое значение при вызове считается незаданным, поэтому применяется значение по умолчанию клиента. Если не задано ни то, ни другое, используется проект по умолчанию рабочего пространства.
+- SDK передают проект в заголовке `X-Comfy-Project-ID` только при отправке задачи, а также при загрузке и поиске ассетов. Он не отправляется ни в каких других запросах, включая загрузки. Для чтения, отмены или загрузки задачи проект не нужен: задача находится в том проекте, в котором была создана.
+- Идентификатор проекта, который не состоит из 1 до 128 видимых символов ASCII, приводит к ошибке до отправки любого запроса. Python возбуждает `ValueError`, а TypeScript выбрасывает `TypeError`.
+
+### Ассеты и проекты
+
+Задача читает только ассеты в своём собственном проекте. SDK загружает каждый ассет рабочего процесса в проект того вызова `submit()` или `run()`, который его использует: проект, переданный при вызове, иначе значение по умолчанию клиента, иначе проект по умолчанию рабочего пространства.
+
+- **Дескриптор принадлежит одному проекту.** Дескриптор ассета принадлежит проекту, в который он был загружен или в который впервые была попытка загрузки. Чтобы использовать один и тот же файл в двух проектах, создайте отдельный дескриптор для каждого проекта.
+- **Собственный проект дескриптора должен совпадать с проектом задачи.** Вы можете передать `project_id` (Python) или `projectId` (TypeScript) при создании дескриптора, но он должен совпадать с проектом, в котором выполняется задача. Проектом задачи считается проект, переданный при вызове, иначе значение по умолчанию клиента. Задача, в которой проект не указан, отклоняет дескриптор с собственным проектом, поэтому укажите проект также для задачи или клиента.
+- **Несовпадение приводит к ошибке до отправки чего-либо.** SDK проверяет каждый дескриптор в рабочем процессе перед загрузкой любого из них, поэтому при одном несовпадении ничего не загружается и задача не отправляется. Python возбуждает `ValueError` с сообщением `asset_project_mismatch`. TypeScript выбрасывает `ComfyError` с кодом `asset_project_mismatch`.
+
+## Выбрать проект в Comfy CLI
+
+CLI определяет проект для каждой команды Comfy Cloud в следующем порядке:
+
+1. Опция `--cloud-project <id>`
+2. Переменная окружения `COMFY_CLOUD_PROJECT_ID`
+3. Значение по умолчанию, сохранённое с помощью `comfy cloud project use <id>`
+4. Иначе используется проект по умолчанию для рабочего пространства
+
+```bash
+# Один запуск в конкретном проекте
+comfy run --workflow my_workflow.json --where cloud --cloud-project p-... --wait
+
+# Сохранить значение по умолчанию для всех команд Comfy Cloud, затем сбросить его
+comfy cloud project use p-...
+comfy cloud project clear
+
+# Показать действующий проект и источник его значения
+comfy cloud whoami
+```
+
+`--cloud-project` доступен в `comfy run`, `comfy download`, `comfy jobs`, `comfy workflow` и `comfy assets library`. Проект передаётся только в Comfy Cloud и никогда в локальный ComfyUI. CLI отклоняет идентификатор проекта, который не состоит из 1 до 128 видимых символов ASCII или содержит `%`, а для переменной окружения или сохранённого значения по умолчанию в ошибке указывается, откуда взято значение.
+
+## Управлять проектами и участниками
+
+Вы можете просматривать список проектов, создавать их и управлять тем, кто может ими пользоваться, из SDK и CLI.
+
+<CodeGroup>
+```python Python
+listing = client.projects.list()  # .projects, .quota
+project = client.projects.create("Spring campaign", description="Hero shots")
+project = client.projects.get(project.id)
+
+members = client.projects.list_members(project.id)  # .members
+client.projects.set_member(project.id, "user-id", "editor")  # добавить или изменить роль
+client.projects.remove_member(project.id, "user-id")
+```
+
+```typescript TypeScript
+const { projects, quota } = await client.projects.list();
+const project = await client.projects.create({ name: "Spring campaign", description: "Hero shots" });
+await client.projects.get(project.id);
+
+const { members } = await client.projects.listMembers(project.id);
+await client.projects.setMember(project.id, "user-id", "editor"); // добавить или изменить роль
+await client.projects.removeMember(project.id, "user-id");
+```
+
+```bash CLI
+comfy cloud project list                      # проекты и квота проектов
+comfy cloud project create "Spring campaign" --description "Hero shots"
+comfy cloud project members p-...
+comfy cloud project set-role p-... user-id --role editor   # добавить или изменить роль
+comfy cloud project remove-member p-... user-id
+```
+</CodeGroup>
+
+В `AsyncComfy` те же методы для работы с проектами вызываются с `await`. Эти вызовы используют обычный базовый URL Comfy Cloud и ваши текущие учётные данные, а заголовок проекта не отправляют: если вызов относится к одному проекту, проект указывается в пути запроса.
+
+Есть три роли:
+
+| Роль | Значение |
+|---|---|
+| Viewer | `viewer` |
+| Editor | `editor` |
+| Project admin | `project_admin` |
+
+Роли передаются как обычные строки. Пользователь, которого вы добавляете, уже должен быть участником рабочего пространства. Если добавить пользователя, который уже есть в проекте, его роль изменится.
+
+## Ошибки
+
+Отказы используют обычное тело ошибки: `{"error": {"code", "message", "details"}}`. SDK сопоставляют их со своими существующими типами ошибок и сохраняют `code`, поэтому ветвитесь по `code`, а не по сообщению. CLI сообщает об отклонённом проекте как `cloud_project_refused` (для `--cloud-project`, переменной окружения или сохранённого значения по умолчанию) или `cloud_project_management_refused` (для команд `comfy cloud project`), а код сервера помещает в `details.reason`.
+
+| Код | Значение |
+|---|---|
+| `projects_not_available` | Проекты не включены для этого рабочего пространства. Это настройка рабочего пространства, а не отсутствующее разрешение у вашего ключа. |
+| `permission_denied` | Ваша роль не позволяет выполнить это действие. `details.permission` называет разрешение, когда сервер его отправляет. |
+| `project_frozen` | Проект заморожен и не принимает изменений. |
+| `not_found` | Проект не существует или вы не можете его видеть. |
+| `not_workspace_member` | Пользователь, которого вы пытались добавить, не входит в рабочее пространство. `details.user_ids` перечисляет их. |
+| `project_name_taken` | Другой проект уже использует это имя. |
+| `project_limit_reached` | Рабочее пространство достигло лимита активных проектов. |
+| `project_id_invalid` | Идентификатор проекта имеет неверный формат. |
+| `asset_project_mismatch` | Проверка на стороне клиента, а не ответ сервера. Проект дескриптора ассета не совпадает с проектом задачи. См. [Ассеты и проекты](#ассеты-и-проекты). |
+
+В SDK `projects_not_available`, `permission_denied` и `project_frozen` являются ошибками `Forbidden`, а `not_found` соответствует `NotFound`. Остальные коды сервера приходят как `ComfyError` с этим `code`.
+
+Об установке SDK и выборе базового URL см. [Comfy SDKs](/ru/development/api-development/sdks), о работе с CLI см. [Comfy CLI](/ru/comfy-cli/getting-started).
