@@ -337,7 +337,7 @@ Re-run with `--force`. Staging without `--force` **skips** existing `<Update>` b
 | Explicit `v0.25.1` | That version only |
 | CI (`CMS_SYNC_BEFORE` / `CMS_SYNC_AFTER`) | New/changed `<Update>` blocks in git diff only |
 
-`cms:sync` skips locales already published per registry. Published EN in CMS is never overwritten.
+`cms:sync` skips locales already published per registry. A published entry is not overwritten by default; `cms:sync --force` updates it in place (no `cms:publish` needed) — use that for a copy, link or label fix after publish.
 
 ## Key files
 
@@ -372,6 +372,9 @@ When user asks to update CMS release notes:
 - [ ] After the API cache refreshes, run `pnpm cms:verify-live -- --project cloud vX.Y.Z`. Do not claim verified until every configured locale matches staging exactly
 - [ ] Remind: Strapi publish is manual; then `--write` on published-versions
 - [ ] Commit `.github/scripts/cms/staging/` together with `published-versions.json` after publish
+- [ ] After any `--force` re-translation, reset bold product labels to the EN string and use the `ComfyUI_frontend` locale string for named UI controls; re-check bullet count and URL parity per locale
+- [ ] Split a bullet that chains several user-visible changes into one bullet per change
+- [ ] Wait for repo CI and bot review checks to finish and address their actionable comments before merging
 - [ ] Do **not** shorten docs changelog for CMS — staging is separate
 - [ ] Do **not** run bulk `CMS_SYNC_ALL` prepare/sync without user consent (many API calls)
 
@@ -385,6 +388,55 @@ When user asks to update CMS release notes:
 | Delete draft 500 | Use `pnpm cms:delete-drafts` (locale-only DELETE, not `status=draft`) |
 | `English base draft missing` on locale sync | Ensure EN draft exists first; sync creates EN before other locales |
 | Background prepare still running | `pkill -f prepare-cms-changelog.ts` |
+
+## Operating rules for a release-note pass
+
+The rules below collect what goes wrong in a live pass. Follow them alongside the step-by-step workflow.
+
+### Reading a release range (when tags run ahead of the changelog)
+
+- Take versions from `git tag --sort=-creatordate`, never from `gh release list`.
+- The range runs from the previous documented tag to the newest tag. If that previous tag is a **release-branch** patch tag it is not an ancestor of the next minor — walk back to the newest tag that IS an ancestor (`git merge-base --is-ancestor <tag> <newest>`), or the range re-includes PRs earlier blocks already documented.
+- Cut chores (workflow-template / frontend-package / embedded-docs bumps, lint, tests, dependency updates), "add + revert" pairs (net zero), and PRs already documented in an earlier block. A PR number that greps zero in `changelog/index.mdx` can still be documented through a docs-page link — check the model/node name too.
+- Every remaining PR lands in a bullet or has a stated reason (folded into a sibling bullet, superseded by a later fix in the same release, internal). A fix that only makes a feature of the same release work is folded into that feature's bullet, not a separate line.
+- Date the `<Update>` block from the GitHub Release `publishedAt` day; when a tag has no Release yet, use the tag commit's UTC day and say so.
+- If the docs PR already merged and a wording/link fix is still needed, open a new PR off `main` (short branch) rather than pushing to the merged branch.
+
+### Reviewing what `prepare:en` produced
+
+- The simplifier may drop whole **New Nodes** / **Improvements** sections and trim clauses inside a bullet it keeps, even below the bullet cap. Compare section by section against the docs block and restore the capability entries (a new node, a node that gained an input) by hand.
+- **Bug Fixes** / performance / refactor sections are dropped by design. Do not restore them and do not report them as lost.
+- Section order inside a block: **New Open-Source Model Support** → **Partner Node Updates** → **New Nodes** → **Improvements** → **Bug Fixes**.
+- When staging already exists for a version, hand-edit `staging/` and regenerate only the locales (`pnpm cms:prepare:locales -- --force …`). Re-running `prepare:en` regenerates Cloud EN from the docs wordings and discards the hand-trimmed Cloud copy.
+- The popup renders one paragraph per bullet. When a bullet chains several user-visible changes, split it into one bullet per change before syncing; do not rely on line breaks inside a bullet.
+
+### Locale QA before any sync
+
+- Bullet count and URL set per locale must equal that project's staging EN, for both projects. Diff them with a script; do not eyeball.
+- **Bold product labels stay in English verbatim in every CMS staging locale** (the `[**Name**]` titles and unlinked labels that name a product or node). Section headings and body copy are localized. `--force` re-translation re-introduces localized product titles — reset them to the EN string after every re-translation and before syncing.
+- When a bullet names a **UI control** ("Ask agent", "Stop", "Send"), use the string the app actually renders for that locale from the `ComfyUI_frontend` repo `src/locales/<locale>/main.json` (e.g. `rightSidePanel.askAgent`, `agent.stop`, `agent.send`). Do not leave the English word nor invent a translation.
+- "terminal node" means the workflow's final output node (`is_output_node`), never a command-line terminal. Watch translations for 终端 / ターミナル / "terminal" CLI readings.
+- Docs-site locale changelogs (`<locale>/changelog/index.mdx`) are a different surface from CMS staging: they localize headings and node names by design and are regenerated with `pnpm translate -- changelog/index.mdx` (which also rewrites `translationBlockHashes`). Verify the v-block hash matches across locales after a retranslation.
+- Check the locale date format in the `<Update description>` against neighbouring blocks of the same locale; machine translation sometimes leaves the English date in one language.
+
+### Updating an entry that is already published
+
+- A copy or link fix is an in-place update: edit staging, run `pnpm cms:sync --force --project comfyui vX.Y.Z` (the log reads `Updated … (published)`), then `pnpm cms:verify-live -- --project comfyui vX.Y.Z`. No `cms:publish` follows.
+- A pure label reset (product label back to English, UI string to the frontend locale value) needs no re-translation. A sentence change does: re-translate the block, reset the labels, then sync.
+- `cms:verify-live` reads the public API. A single locale that still returns the previous payload/published_at right after a sync is edge-cache lag: wait a few minutes and re-run the verifier. Do not re-sync or re-publish for it. A `status=published` row in Strapi for all locales is the authoritative proof.
+
+### Keeping Cloud and local popups consistent
+
+- The Cloud repo's `comfy-complete/version_lock.yaml` (`.pinned.comfyui.ref`) says which ComfyUI Cloud runs; it never says the popup row exists. Before reporting "Cloud is updated", read the published rows per project from Strapi.
+- Cloud blocks list only entries a Cloud user can run; local-only OSS models and Router-migration lines stay on the local block. A Comfy Agent (local app) update belongs on the local popup only.
+- Prefer `https://cloud.comfy.org/?template=<slug>` (or its tracked short link) for Cloud bullets where a template exists; verify the slug ships in the templates version the Cloud environment serves before linking. Anything without a template keeps its PR link.
+- Version labels stay aligned between the `comfyui` and `cloud` projects for releases that ship together; Cloud may use the Cloud pin's own numbering for older history and can legitimately skip versions the pin never ran.
+
+### Merging a release-note PR
+
+- The PR carries the docs `<Update>` block, the 6 docs-locale files, the CMS staging files (both projects where touched) and `published-versions.json`. Confirm the diff lists only those files.
+- Wait for the repository checks and bot review (e.g. CodeRabbit) to finish; address actionable comments (wording accuracy, node names, misleading translations) in the same PR before merging, and re-run the translation/label/verify steps if the fix touched staging.
+- After merge, CI runs prepare + sync for new blocks only — already-published entries are not touched. Re-run `pnpm cms:verify-live` once the post-merge run finishes.
 
 ## Related skills
 
