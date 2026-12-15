@@ -16,7 +16,7 @@
  * `git status --porcelain --untracked-files=all` over: `openapi-v2.yaml`,
  * `router-openapi.yaml`, `development/comfy-router/reference.mdx`,
  * `development/comfy-router/quickstart.mdx`, `development/comfy-router/limitations.mdx`,
- * `development/comfy-router/higgsfield-byok.mdx`,
+ * `development/comfy-router/native-passthrough.mdx`,
  * `development/comfy-router/litellm.mdx`, `development/comfy-router/realtime.mdx`,
  * `development/comfy-router/api.mdx`, `development/comfy-router/billing.mdx`,
  * `development/comfy-router/discover-models.mdx`,
@@ -125,10 +125,10 @@ export const SYNC_OWNED_RULES: SyncOwnedRule[] = [
       "Hand-written upstream and published here verbatim. Edit the upstream limitations.mdx.",
   },
   {
-    id: "higgsfield-byok",
-    test: (p) => p === "development/comfy-router/higgsfield-byok.mdx",
+    id: "native-passthrough",
+    test: (p) => p === "development/comfy-router/native-passthrough.mdx",
     guidance:
-      "Hand-written upstream and published here verbatim. Edit the upstream higgsfield-byok.mdx.",
+      "Hand-written upstream and published here verbatim. Edit the upstream native-passthrough.mdx.",
   },
   {
     id: "litellm",

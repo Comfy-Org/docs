@@ -84,7 +84,7 @@ Some files in this repository are written by the Comfy API v2 specification sync
 | `development/comfy-router/reference.mdx` | The API contract upstream. This page is generated from it. |
 | `development/comfy-router/quickstart.mdx` | The upstream `quickstart.mdx`, which is published here verbatim. |
 | `development/comfy-router/limitations.mdx` | The upstream `limitations.mdx`, which is published here verbatim. |
-| `development/comfy-router/higgsfield-byok.mdx` | The upstream `higgsfield-byok.mdx`, which is published here verbatim. |
+| `development/comfy-router/native-passthrough.mdx` | The upstream `native-passthrough.mdx`, which is published here verbatim. |
 | `development/comfy-router/litellm.mdx` | The upstream `litellm.mdx`, which is published here verbatim. |
 | `development/comfy-router/realtime.mdx` | The upstream `realtime.mdx`, which is published here verbatim. |
 | `development/comfy-router/api.mdx` | The upstream `api.mdx`, which is published here verbatim. |
