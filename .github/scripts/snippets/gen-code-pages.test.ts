@@ -1,20 +1,25 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   isOpaqueBody,
+  isQueuedOnly,
   loadModelSchema,
   modalityCell,
   modalityLine,
   MODEL_NOTICES,
   modelNotices,
+  MODEL_LINK_NOTES,
+  modelLinkNotes,
   modelPageRedirects,
   modelsNav,
   opaqueOutputExample,
   outputContent,
+  catalogSummary,
   outputSchemaFields,
   providerCoverage,
   providerRelationRows,
+  queuedOnlyNotice,
   readModalities,
   readRelations,
   renderDerivedPage,
@@ -843,6 +848,24 @@ describe("renderModelsIndex: modality columns and Find by output", () => {
     expect(bare).not.toContain("AccordionGroup");
   });
 
+  test("the intro states the unique-model total and the per-output counts above the existing intro", () => {
+    const summary =
+      "Comfy Router serves 3 models, all listed on this page. By output: 1 video, 1 image, 1 audio. " +
+      "A model with more than one output, such as video with audio, counts once in the total and once under each of its outputs. " +
+      "1 model publishes no output modality and is not counted by output.";
+    expect(index).toContain(`\n\n${summary}\n\nEvery model below`);
+  });
+
+  test("catalogSummary counts each model ID once, keeps 3D upper case, and drops the overlap note when no model has two outputs", () => {
+    const single = [
+      { model: "a/one", page: "p/a", title: "A", output: ["image"] },
+      { model: "a/one", page: "p/a2", title: "A again", output: ["image"] },
+      { model: "b/two", page: "p/b", title: "B", output: ["3d"] },
+    ];
+    expect(catalogSummary(single)).toBe("Comfy Router serves 2 models, all listed on this page. By output: 1 image, 1 3D.");
+    expect(catalogSummary([{ model: OLD, page: OLD_PAGE, title: "MiniMax Old" }])).toBe("Comfy Router serves 1 model, listed on this page.");
+  });
+
   test("the description names the modality columns", () => {
     expect(index).toContain('description: "Every model available through Comfy Router, grouped by provider, with the input and output modality of each."');
   });
@@ -885,5 +908,109 @@ describe("per-model notices", () => {
   test("a model without an entry renders nothing, and a repeated notice renders once per page", () => {
     expect(modelNotices(["xai/grok-imagine-image-2.0"])).toBe("");
     expect(modelNotices(["xai/grok-imagine-image-quality", "xai/grok-imagine-image-quality"]).match(/<Warning>/g)).toHaveLength(1);
+  });
+});
+
+describe("per-model link notes", () => {
+  const ROOT = join(import.meta.dir, "../../..");
+  const KLING = "kling/kling-4.0";
+  const PASSTHROUGH = "development/comfy-router/native-passthrough.mdx";
+
+  test("a note renders nothing while its linked page is absent", () => {
+    expect(modelLinkNotes([KLING], () => false)).toBe("");
+  });
+
+  test("a note whose linked page exists renders as an informational <Note>", () => {
+    const out = modelLinkNotes([KLING], () => true);
+    expect(out).toContain("<Note>");
+    expect(out).toContain("](/development/comfy-router/native-passthrough)");
+    expect(out).not.toContain("<Warning>");
+  });
+
+  test("a model without an entry renders nothing, and a repeated model renders once", () => {
+    expect(modelLinkNotes(["kling/kling-4.0-flash"], () => true)).toBe("");
+    expect(modelLinkNotes([KLING, KLING], () => true).match(/<Note>/g)).toHaveLength(1);
+  });
+
+  test("every entry links the page it is gated on", () => {
+    for (const notes of Object.values(MODEL_LINK_NOTES)) {
+      for (const note of notes) expect(note.body).toContain(`](/${note.page.replace(/\.mdx$/, "")})`);
+    }
+  });
+
+  test("the Kling 4.0 page carries the note exactly when the pass-through page is in the repo", () => {
+    const page = renderDerivedPage(KLING, loadModelSchema(KLING)!);
+    expect(page.includes("](/development/comfy-router/native-passthrough)")).toBe(existsSync(join(ROOT, PASSTHROUGH)));
+  });
+});
+
+describe("queued-only models", () => {
+  const QUEUED_SUMMARY = "Queued-only: this route answers 403 not_enabled for ltx/ltx-video-upscale; use POST /v2/models/ltx/ltx-video-upscale/requests.";
+  const schema = (queuedOnly: boolean) => ({
+    authored: true,
+    input: { type: "object", properties: { video_uri: { type: "string" } }, required: ["video_uri"] },
+    inputExample: { video_uri: "https://example.com/in.mp4" },
+    components: {},
+    altProviders: [],
+    queuedOnly,
+  });
+
+  test("isQueuedOnly keys on the summary marker, not on a model list", () => {
+    expect(isQueuedOnly(QUEUED_SUMMARY)).toBe(true);
+    expect(isQueuedOnly("Run ltx/ltx-2-5-pro synchronously")).toBe(false);
+    expect(isQueuedOnly("Run x/y. Queued-only elsewhere.")).toBe(false);
+    expect(isQueuedOnly(undefined)).toBe(false);
+  });
+
+  test("a queued-only page warns at the top and leads with the /requests endpoint", () => {
+    const model = "acme/slow-video";
+    const page = renderDerivedPage(model, schema(true));
+    const warning = page.indexOf("<Warning>\nThis model is queued-only.");
+    expect(warning).toBeGreaterThan(-1);
+    expect(warning).toBeLessThan(page.indexOf("## Quick start"));
+    expect(page).toContain(queuedOnlyNotice([model]));
+    expect(page).toContain("`403` / `not_enabled`");
+    expect(page).toContain(`**Endpoint:** \`POST https://api.comfy.org/v2/models/${model}/requests\``);
+    expect(page).not.toContain(`**Endpoint:** \`POST https://api.comfy.org/v2/models/${model}\`\n`);
+    // No synchronous call to copy: the refused tab is gone, the queued snippets remain.
+    expect(page).not.toContain("Wait for the result");
+    expect(page).not.toContain("client.models.run(");
+    expect(page).not.toContain("comfy.models.run(");
+    expect(page).toContain("client.models.submit(");
+    expect(page).toContain("comfy.models.submit(");
+  });
+
+  test("a normal page is unchanged: no warning, synchronous endpoint, both delivery tabs", () => {
+    const model = "acme/fast-image";
+    const page = renderDerivedPage(model, schema(false));
+    expect(page).not.toContain("queued-only");
+    expect(page).not.toContain("<Warning>");
+    expect(page).toContain(`**Endpoint:** \`POST https://api.comfy.org/v2/models/${model}\`\n`);
+    expect(page).toContain('<Tab title="Wait for the result">');
+    expect(page).toContain('<Tab title="Queue and collect later">');
+  });
+
+  test("a queued-only page with no request example points at queued delivery, not the sync quickstart", () => {
+    const page = renderDerivedPage("acme/slow-video", { ...schema(true), inputExample: undefined });
+    expect(page).toContain("## Request setup");
+    expect(page).toContain(queuedOnlyNotice(["acme/slow-video"], false));
+    expect(page).not.toContain("as the snippets below do");
+    expect(page).toContain("then use it with [queued delivery](/development/comfy-router/queue).");
+    expect(page).not.toContain("[Router quickstart]");
+  });
+
+  test("every synced schema marked queued-only gets the warning and the /requests endpoint on its page", () => {
+    const dir = join(ROOT, "router-schemas");
+    const models = readdirSync(dir, { recursive: true })
+      .map(String)
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => f.slice(0, -".json".length));
+    const queued = models.filter((m) => loadModelSchema(m)?.queuedOnly);
+    expect(queued.length).toBeGreaterThan(0);
+    for (const model of queued) {
+      const page = renderDerivedPage(model, loadModelSchema(model)!);
+      expect(page).toContain(queuedOnlyNotice([model]));
+      expect(page).toContain(`**Endpoint:** \`POST https://api.comfy.org/v2/models/${model}/requests\``);
+    }
   });
 });

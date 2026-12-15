@@ -1,0 +1,274 @@
+---
+title: "从 Stability API 迁移到 Comfy Router"
+sidebarTitle: "从 Stability API 迁移"
+description: "将 Stability API 调用迁移到 Comfy：把 base URL 换成 stability.comfy.org，或者通过模型 ID 在 Comfy Router 上原生调用 Stability 模型。"
+translationSourceHash: ed029f2e
+translationFrom: development/comfy-router/stability-migration.mdx
+translationBlockHashes:
+  "_intro": 3932068a
+  "Choose your path": 47c4a8c6
+  "Compatibility service": 2872842c
+  "Endpoint mapping": 3cd57c30
+  "Native Comfy Router": 2538b4d7
+  "Pricing": aa411b56
+  "Next": a94dfc18
+---
+
+Stability API 集成可以通过以下两种方式之一迁移到 Comfy。两者运行相同的 Stability 模型，并按相同的 Comfy 积分计费。区别在于你的代码需要改动多少。
+
+## 选择你的路径
+
+| | 兼容服务 | 原生 Comfy Router |
+| --- | --- | --- |
+| 基础 URL | `https://stability.comfy.org` | `https://api.comfy.org` |
+| 路径 | Stability 自有路径（`/v1/generation/...`、`/v2beta/...`） | `POST /v2/models/stability/<slug>` |
+| 请求体 | Stability 的 multipart 表单或 JSON，保持不变 | JSON，图像以由 Comfy 签名的资产 URL 表示 |
+| 响应 | Stability 的响应形状：原始图像字节、带 base64 的 Stability JSON，或用于 3D 的 GLB 正文 | 包含由 Comfy 签名 URL 的 JSON：图像模型使用 `image`，3D 模型使用 `model`（一个 GLB） |
+| 错误 | Stability 的错误响应封装 | [Router 错误](/zh/development/comfy-router/errors) |
+| 代码改动 | 仅需更改基础 URL 和 API 密钥 | 需处理请求和响应 |
+| 最适合用于 | 现有的 Stability 集成和 ComfyUI Stability 节点 | 新集成 |
+
+**使用兼容服务**：如果你已有可用的 Stability API 代码，并希望不做其他改动就在 Comfy 上运行它。
+
+**新集成请使用原生 Comfy Router**。它与 Router 上其他所有模型使用同一套 API，并支持 Comfy SDK、[队列投递](/zh/development/comfy-router/queue)、幂等重试和统一的错误格式。
+
+两种方式都需要 Comfy API 密钥。请在[你的 Comfy 工作区](https://platform.comfy.org/profile/api-keys?onboarding=router)中创建一个，并将其导出：
+
+```bash
+export COMFY_API_KEY="comfyui-..."
+```
+
+请将 API 密钥保存在你的服务器或本地环境中，不要放在浏览器的 JavaScript 中。
+
+## 兼容服务
+
+`https://stability.comfy.org` 上的兼容服务接受 Stability 自己的路径和请求体，在 Comfy Router 上执行每次调用，并以 Stability 的响应格式和错误格式作答。要迁移，只需改动两处：
+
+1. 基础 URL，从 `https://api.stability.ai` 改为 `https://stability.comfy.org`。
+2. `Authorization: Bearer` 头中的密钥，从你的 Stability 密钥改为 Comfy API 密钥。
+
+其余全部保持不变：路径、表单字段、`Accept` 头，以及你读取响应的方式。
+
+### 变更前后
+
+<CodeGroup>
+```bash cURL (before)
+curl -f -sS https://api.stability.ai/v2beta/stable-image/generate/core \
+  -H "Authorization: Bearer $STABILITY_API_KEY" \
+  -H "Accept: image/*" \
+  -F prompt="a lighthouse on a cliff at sunset, oil painting" \
+  -F output_format=png \
+  -o lighthouse.png
+```
+
+```bash cURL (after)
+curl -f -sS https://stability.comfy.org/v2beta/stable-image/generate/core \
+  -H "Authorization: Bearer $COMFY_API_KEY" \
+  -H "Accept: image/*" \
+  -F prompt="a lighthouse on a cliff at sunset, oil painting" \
+  -F output_format=png \
+  -o lighthouse.png
+```
+</CodeGroup>
+
+<CodeGroup>
+```python Python (before)
+import os
+import requests
+
+BASE_URL = "https://api.stability.ai"
+API_KEY = os.environ["STABILITY_API_KEY"]
+
+response = requests.post(
+    f"{BASE_URL}/v2beta/stable-image/generate/core",
+    headers={"Authorization": f"Bearer {API_KEY}", "Accept": "image/*"},
+    files={"none": ""},
+    data={"prompt": "a lighthouse on a cliff at sunset, oil painting", "output_format": "png"},
+)
+response.raise_for_status()
+with open("lighthouse.png", "wb") as f:
+    f.write(response.content)
+```
+
+```python Python (after)
+import os
+import requests
+
+BASE_URL = "https://stability.comfy.org"
+API_KEY = os.environ["COMFY_API_KEY"]
+
+response = requests.post(
+    f"{BASE_URL}/v2beta/stable-image/generate/core",
+    headers={"Authorization": f"Bearer {API_KEY}", "Accept": "image/*"},
+    files={"none": ""},
+    data={"prompt": "a lighthouse on a cliff at sunset, oil painting", "output_format": "png"},
+)
+response.raise_for_status()
+with open("lighthouse.png", "wb") as f:
+    f.write(response.content)
+```
+</CodeGroup>
+
+图像输入按 Stability 期望的方式以 multipart 文件部件发送。兼容服务会在调用开始前把每个图像上传到 Comfy 存储。
+
+### 认证
+
+将 Comfy API 密钥作为 `Authorization: Bearer <key>` 发送，这与 Stability 使用的头相同。没有 Bearer 令牌，或密钥被 Comfy 拒绝的请求会以 `401` 作答，其中 `name` 为 `unauthorized`。
+
+`GET /v1/engines/list`、`GET /v1/user/account` 和 `GET /v1/user/balance` 会正常作答，以便在启动时调用它们的 Stability SDK 继续工作。它们返回固定的 Stability 格式 JSON：余额始终为 `0`，并非你的 Comfy 积分余额，生成也不以它为条件。积分用尽后，生成请求会以 `402` 作答。可在[你的 Comfy 工作区](https://platform.comfy.org)查看余额与用量。
+
+### 响应格式
+
+响应遵循各 API 版本对应的 Stability 规则：
+
+- **`/v2beta/...`** 在 `Accept` 为 `image/*` 或未设置时返回原始图像字节，在 `Accept` 为 `application/json` 时返回 `{"image": "<base64>", "finish_reason": "...", "seed": N}`。
+- **`/v1/generation/...`** 默认返回 `{"artifacts": [{"base64": "...", "seed": N, "finishReason": "..."}]}`，每张图像一个 artifact；`Accept` 为 `image/png` 时返回原始字节。
+- **`/v2beta/3d/...`** 以二进制 glTF（`.glb`）响应体返回 3D 模型。
+
+该路径无法满足的 `Accept` 值会以 `406` 拒绝。
+
+### 异步端点
+
+有两条路径异步运行，与 Stability 上的行为一致：`/v2beta/stable-image/edit/replace-background-and-relight` 和 `/v2beta/stable-image/upscale/creative`。提交调用返回 `200` 和一个生成 `id`。用同一个密钥轮询 `GET /v2beta/results/{id}`，直到它返回结果：
+
+| 状态 | 含义 |
+| --- | --- |
+| `202` | 仍在运行。稍后再轮询。 |
+| `200` | 已完成。响应体是图像，格式与你 `Accept` 头的要求一致。 |
+| `404` | 该 id 未知或已过期。 |
+| 其他错误 | 生成失败。响应体是 Stability 错误。 |
+
+```bash
+# 1. Submit. The response is {"id": "...", "status": "in-progress"}.
+curl -f -sS https://stability.comfy.org/v2beta/stable-image/upscale/creative \
+  -H "Authorization: Bearer $COMFY_API_KEY" \
+  -F image=@source.png \
+  -F prompt="a detailed photo of a cat" \
+  -F output_format=png
+
+# 2. Poll until the status is 200, then save the image.
+GENERATION_ID="<id from step 1>"
+curl -sS https://stability.comfy.org/v2beta/results/$GENERATION_ID \
+  -H "Authorization: Bearer $COMFY_API_KEY" \
+  -H "Accept: image/*" \
+  -o upscaled.png -w "%{http_code}\n"
+```
+
+### 错误
+
+错误使用 Stability 的信封格式。`/v1/...` 路径返回 `{"id": "...", "name": "...", "message": "..."}`。`/v2beta/...` 路径返回 `{"id": "...", "name": "...", "errors": ["..."]}`。message 中带有 Router 的错误详情。校验失败时，每个无效字段列一条，格式为 `field: message`。
+
+Router 错误按如下方式映射到 Stability 的状态码和名称：
+
+| Router 错误类型 | Stability 状态码 | `name` |
+| --- | --- | --- |
+| `invalid_input` | `400` | `bad_request` |
+| 请求校验失败 | `422` | `invalid_request` |
+| `unauthorized` | `401` | `unauthorized` |
+| `insufficient_credits` | `402` | `payment_required` |
+| `forbidden`，或以 `403` 应答的 `not_enabled` | `403` | `forbidden` |
+| `content_policy_violation` | `403` | `content_moderation` |
+| `model_not_found` | `404` | `not_found` |
+| `rate_limited`、`concurrency_limit_exceeded` | `429` | `rate_limit_exceeded` |
+| `service_unavailable`、`provider_timeout`、`deadline_exceeded`、`queue_timeout`，或以其他状态应答的 `not_enabled` | `503` | `service_unavailable` |
+| 请求体过大 | `413` | `payload_too_large` |
+| 其他所有情况，包括 `provider_error` | `500` | `internal_error` |
+
+当 Router 发送了 `Retry-After` 头时，`429` 或 `503` 会带上它。等待该时长后再重试。
+
+## 端点映射
+
+Comfy 上可用的每个 Stability 端点，及其兼容路径和原生 Router 模型 ID。兼容路径是 `https://stability.comfy.org` 上的 Stability 路径。三个 SD3.5 模型和 SD3.5 Flash 共用 Stability 的 `generate/sd3` 路径，由 `model` 表单字段选择，该字段默认为 `sd3.5-large`。
+
+“Async”表示兼容路径会返回一个 `id`，你在 `/v2beta/results/{id}` 轮询该 `id`。在原生 Router 上，每个模型都在同步路由上响应，也可以[排队](/zh/development/comfy-router/queue)。
+
+| 端点 | 兼容路径 | Router 模型 ID | 兼容模式 |
+| --- | --- | --- | --- |
+| [SDXL 1.0 文生图](/zh/development/comfy-router/models/stability/sdxl-1-0-text-to-image/code) | `/v1/generation/stable-diffusion-xl-1024-v1-0/text-to-image` | `stability/sdxl-1.0-text-to-image` | Sync |
+| [SDXL 1.0 图生图](/zh/development/comfy-router/models/stability/sdxl-1-0-image-to-image/code) | `/v1/generation/stable-diffusion-xl-1024-v1-0/image-to-image` | `stability/sdxl-1.0-image-to-image` | Sync |
+| [SDXL 1.0 遮罩](/zh/development/comfy-router/models/stability/sdxl-1-0-masking/code) | `/v1/generation/stable-diffusion-xl-1024-v1-0/image-to-image/masking` | `stability/sdxl-1.0-masking` | Sync |
+| [Stable Image Core](/zh/development/comfy-router/models/stability/generate-core/code) | `/v2beta/stable-image/generate/core` | `stability/generate-core` | Sync |
+| [Stable Image Ultra](/zh/development/comfy-router/models/stability/generate-ultra/code) | `/v2beta/stable-image/generate/ultra` | `stability/generate-ultra` | Sync |
+| [SD3.5 Large](/zh/development/comfy-router/models/stability/sd3-5-large/code) | `/v2beta/stable-image/generate/sd3`，使用 `model=sd3.5-large` | `stability/sd3.5-large` | Sync |
+| [SD3.5 Large Turbo](/zh/development/comfy-router/models/stability/sd3-5-large-turbo/code) | `/v2beta/stable-image/generate/sd3`，使用 `model=sd3.5-large-turbo` | `stability/sd3.5-large-turbo` | Sync |
+| [SD3.5 Medium](/zh/development/comfy-router/models/stability/sd3-5-medium/code) | `/v2beta/stable-image/generate/sd3`，使用 `model=sd3.5-medium` | `stability/sd3.5-medium` | Sync |
+| [SD3.5 Flash](/zh/development/comfy-router/models/stability/sd3-5-flash/code) | `/v2beta/stable-image/generate/sd3`，使用 `model=sd3.5-flash` | `stability/sd3.5-flash` | Sync |
+| [擦除](/zh/development/comfy-router/models/stability/edit-erase/code) | `/v2beta/stable-image/edit/erase` | `stability/edit-erase` | Sync |
+| [Inpaint](/zh/development/comfy-router/models/stability/edit-inpaint/code) | `/v2beta/stable-image/edit/inpaint` | `stability/edit-inpaint` | Sync |
+| [Outpaint](/zh/development/comfy-router/models/stability/edit-outpaint/code) | `/v2beta/stable-image/edit/outpaint` | `stability/edit-outpaint` | Sync |
+| [搜索和替换](/zh/development/comfy-router/models/stability/edit-search-and-replace/code) | `/v2beta/stable-image/edit/search-and-replace` | `stability/edit-search-and-replace` | Sync |
+| [搜索并重新着色](/zh/development/comfy-router/models/stability/edit-search-and-recolor/code) | `/v2beta/stable-image/edit/search-and-recolor` | `stability/edit-search-and-recolor` | Sync |
+| [移除背景](/zh/development/comfy-router/models/stability/edit-remove-background/code) | `/v2beta/stable-image/edit/remove-background` | `stability/edit-remove-background` | Sync |
+| [替换背景并重新打光](/zh/development/comfy-router/models/stability/edit-replace-background-and-relight/code) | `/v2beta/stable-image/edit/replace-background-and-relight` | `stability/edit-replace-background-and-relight` | Async |
+| [草图](/zh/development/comfy-router/models/stability/control-sketch/code) | `/v2beta/stable-image/control/sketch` | `stability/control-sketch` | Sync |
+| [结构](/zh/development/comfy-router/models/stability/control-structure/code) | `/v2beta/stable-image/control/structure` | `stability/control-structure` | Sync |
+| [风格指南](/zh/development/comfy-router/models/stability/control-style/code) | `/v2beta/stable-image/control/style` | `stability/control-style` | Sync |
+| [风格迁移](/zh/development/comfy-router/models/stability/control-style-transfer/code) | `/v2beta/stable-image/control/style-transfer` | `stability/control-style-transfer` | Sync |
+| [Fast Upscaler](/zh/development/comfy-router/models/stability/upscale-fast/code) | `/v2beta/stable-image/upscale/fast` | `stability/upscale-fast` | Sync |
+| [Conservative Upscaler](/zh/development/comfy-router/models/stability/upscale-conservative/code) | `/v2beta/stable-image/upscale/conservative` | `stability/upscale-conservative` | Sync |
+| [Creative Upscaler](/zh/development/comfy-router/models/stability/upscale-creative/code) | `/v2beta/stable-image/upscale/creative` | `stability/upscale-creative` | Async |
+| [Stable Fast 3D](/zh/development/comfy-router/models/stability/stable-fast-3d/code) | `/v2beta/3d/stable-fast-3d` | `stability/stable-fast-3d` | Sync |
+| [Stable Point Aware 3D](/zh/development/comfy-router/models/stability/stable-point-aware-3d/code) | `/v2beta/3d/stable-point-aware-3d` | `stability/stable-point-aware-3d` | Sync |
+
+不在此表中的 Stability 路径在 Comfy 上不可用。
+
+## 原生 Comfy Router
+
+原生 Router 调用会将 JSON 请求体发送到 `POST https://api.comfy.org/v2/models/stability/<slug>`，密钥放在 `X-API-Key` 中。请求体使用 Stability 的字段名。图像输入是 Comfy 签名的资源网址，而不是文件上传；响应为 JSON，其中包含有效期最长 24 小时的 Comfy 签名网址。图像模型会在 `image` 中返回该网址。当 SDXL 请求返回多张图像（`samples` 大于 1）时，响应还会携带 `images`，按输出顺序列出每一个 Comfy 签名图像网址。`image` 只保存第一张，因此要读取 `images` 才能获取全部结果。两个 3D 模型（`stability/stable-fast-3d` 和 `stability/stable-point-aware-3d`）则改为在 `model` 中返回 GLB 网址。请在每个结果的网址过期之前下载它。
+
+每个[模型页面](#端点映射)都包含该模型完整的请求 schema、Python 与 TypeScript SDK 代码片段，以及排队版本。
+
+### 同步示例
+
+`stability/generate-core`：
+
+```bash
+curl https://api.comfy.org/v2/models/stability/generate-core \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"aspect_ratio": "16:9", "prompt": "a lighthouse on a cliff at sunset, oil painting", "seed": 12345}'
+```
+
+```json Response
+{
+  "finish_reason": "SUCCESS",
+  "image": "https://example.invalid/stability/image.png",
+  "seed": 12345
+}
+```
+
+### 异步示例
+
+`stability/upscale-creative` 在 Stability 上异步运行。在同步路由上，Router 会替你提交任务并轮询它，然后用与上面相同的形状返回已完成的结果。它只在任务成功时计费一次。对于耗时较长的运行，或要从另一个进程收集结果，请改用队列：
+
+```bash
+BASE="https://api.comfy.org/v2/models/stability/upscale-creative"
+
+# 1. 提交。Router 返回 201 和 request_id。
+curl "$BASE/requests" \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"creativity": 0.3, "image": "https://storage.googleapis.com/example-bucket/source.png", "prompt": "a detailed photo of a cat", "seed": 12345}'
+
+# 2. 轮询直到状态为 COMPLETED，每次响应都会给出 Retry-After 秒数，按其指示等待。
+REQUEST_ID="<request_id from the 201 body>"
+curl -i "$BASE/requests/$REQUEST_ID/status" -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 收集。完成时返回 200 和结果，仍在运行时返回 202。
+curl "$BASE/requests/$REQUEST_ID" -H "X-API-Key: $COMFY_API_KEY"
+```
+
+收集到的结果与同步响应具有相同的形状。这些示例中的 `image` 值只是占位符；真实调用必须传入 Comfy 签名的资源网址。
+
+## 定价
+
+两种方式都会在你每次生成时从 Comfy 工作区积分中扣费。当前各模型的价格请参阅 [Comfy Router 定价](/zh/development/comfy-router/pricing)。
+
+## 下一步
+
+- [Comfy Router 快速入门](/zh/development/comfy-router/quickstart)
+- [排队请求](/zh/development/comfy-router/queue)
+- [错误与重试](/zh/development/comfy-router/errors)
+- [全部模型](/zh/development/comfy-router/models)

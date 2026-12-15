@@ -776,11 +776,40 @@ export function parseUpdateBlocks(body: string): ContentBlock[] {
   return blocks;
 }
 
-/** Parse ComfyUI changelog label like `v0.25.1` into numeric segments. */
+/** Month name to number, accepting full (`November`) and short (`Nov`) forms. */
+const CHANGELOG_MONTH_INDEX: Record<string, number> = {};
+for (const [i, name] of [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+].entries()) {
+  CHANGELOG_MONTH_INDEX[name.toLowerCase()] = i + 1;
+  CHANGELOG_MONTH_INDEX[name.slice(0, 3).toLowerCase()] = i + 1;
+}
+
+/**
+ * Parse a changelog label into sortable numeric segments.
+ * Version labels (`v0.25.1`) -> `[0, 25, 1]`; date labels such as
+ * `Nov 29, 2026 · Router` -> `[2026, 11, 29]`, so both sort newest first.
+ */
 export function parseChangelogVersion(label: string): number[] {
   const m = label.match(/^v?(\d+(?:\.\d+)*)/i);
-  if (!m) return [];
-  return m[1]!.split(".").map((n) => Number(n));
+  if (m) return m[1]!.split(".").map((n) => Number(n));
+  const d = label.match(/\b([A-Za-z]{3,9})\s+(\d{1,2}),\s*(\d{4})\b/);
+  if (d) {
+    const month = CHANGELOG_MONTH_INDEX[d[1]!.toLowerCase()];
+    if (month) return [Number(d[3]), month, Number(d[2])];
+  }
+  return [];
 }
 
 /** Descending semver compare for changelog `<Update label="…">` values (newest first). */
@@ -851,6 +880,36 @@ const ES_MONTH_NAMES = [
   "diciembre",
 ] as const;
 
+const DE_MONTH_NAMES = [
+  "Januar",
+  "Februar",
+  "März",
+  "April",
+  "Mai",
+  "Juni",
+  "Juli",
+  "August",
+  "September",
+  "Oktober",
+  "November",
+  "Dezember",
+] as const;
+
+const RU_MONTH_NAMES = [
+  "января",
+  "февраля",
+  "марта",
+  "апреля",
+  "мая",
+  "июня",
+  "июля",
+  "августа",
+  "сентября",
+  "октября",
+  "ноября",
+  "декабря",
+] as const;
+
 const EN_DATE_DESC_RE =
   /^(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s+(\d{4})$/;
 
@@ -864,7 +923,7 @@ export function parseEnglishChangelogDate(
   return { year: Number(m[3]), month, day: Number(m[2]) };
 }
 
-/** Localized `<Update description="…">` date for es / ja / ko / zh. */
+/** Localized `<Update description="…">` date for es / ja / ko / ru / zh. */
 export function formatChangelogDateForLang(
   year: number,
   month: number,
@@ -879,6 +938,10 @@ export function formatChangelogDateForLang(
       return `${year}년 ${month}월 ${day}일`;
     case "es":
       return `${day} de ${ES_MONTH_NAMES[month - 1]} de ${year}`;
+    case "de":
+      return `${day}. ${DE_MONTH_NAMES[month - 1]} ${year}`;
+    case "ru":
+      return `${day} ${RU_MONTH_NAMES[month - 1]} ${year}`;
     default:
       return `${EN_MONTH_NAMES[month - 1]} ${day}, ${year}`;
   }
@@ -940,6 +1003,9 @@ export function hasChangelogDateDrift(
     const enDesc = extractUpdateDescription(enBlock.content);
     if (!enDesc) continue;
     const expected = localizeEnglishChangelogDate(enDesc, langCode);
+    // Range descriptions ("Week of November 8 to 14, 2026") have no single
+    // localized date form, so a translated wording is not drift.
+    if (expected === enDesc) continue;
     const targetBlock = targetByLabel.get(enBlock.label);
     if (!targetBlock) continue;
     const actual = extractUpdateDescription(targetBlock.content) ?? "";

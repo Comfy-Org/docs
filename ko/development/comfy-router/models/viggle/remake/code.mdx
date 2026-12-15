@@ -1,0 +1,244 @@
+---
+title: "Comfy Router에서 Remake 사용하기"
+description: "Comfy Router를 통해 viggle/remake를 호출합니다. 엔드포인트, 요청 형태 및 Router가 반환하는 응답을 설명합니다."
+sidebarTitle: "Remake"
+translationSourceHash: 019f07a9
+translationFrom: development/comfy-router/models/viggle/remake/code.mdx
+translationBlockHashes:
+  "_intro": fc8d23ad
+  "Quick start": 5b6a2187
+  "Schema": 0c5d0efc
+  "Examples": dcab24d8
+---
+{/* GENERATED FILE. Generated from router-schemas/viggle/remake.json by `pnpm code-pages:gen`. */}
+
+import RouterCodeFooter from "/snippets/ko/comfy-router/model-code-footer.mdx";
+
+`viggle/remake`의 API 레퍼런스이며, Viggle에서 Comfy Router를 통해 제공됩니다.
+
+**입력:** 이미지, 비디오, 텍스트 · **출력:** 비디오
+
+<Warning>
+이 모델은 대기 중 처리만 지원합니다. 아래 스니펫처럼 `POST https://api.comfy.org/v2/models/viggle/remake/requests`로 요청을 제출하고 결과를 폴링하세요. 동기 경로(`POST /v2/models/viggle/remake`)는 `403` / `not_enabled`를 반환합니다. [대기 중 전달](/ko/development/comfy-router/queue)에서 상태 확인, 취소, 결과 수집 방법을 안내합니다.
+</Warning>
+
+## 빠른 시작
+
+[내 Comfy 워크스페이스](https://platform.comfy.org/profile/api-keys?onboarding=router)에서 키를 생성하고 `COMFY_API_KEY`로 내보내세요. Python 및 TypeScript 스니펫은 Comfy SDK(`pip install comfy-sdk` 및 `npm install @comfyorg/sdk`)를 사용하며, cURL 스니펫은 동일한 호출을 원시 HTTP로 수행한 것입니다.
+
+**모델 ID:** `viggle/remake`
+
+**엔드포인트:** `POST https://api.comfy.org/v2/models/viggle/remake/requests`
+
+Router는 실행이 승인되는 즉시 `request_id`와 함께 `201`을 응답하며, 결과는 준비가 되면 이 프로세스에서든 다른 프로세스에서든 수집됩니다.
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# 환경에서 COMFY_API_KEY를 읽습니다.
+# 각 submit() 호출은 자체 Idempotency-Key를 생성하고 자동 재시도에 재사용합니다.
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "viggle/remake",
+            {
+                "character_image_urls": ["https://example.invalid/viggle/character.png"],
+                "driving_video_url": "https://example.invalid/viggle/dance.mp4",
+                "enhance_mode": "planner",
+            },
+        )
+        print("request_id:", handle.request_id)  # 모델 ID와 함께라면 다른 프로세스에 필요한 전부입니다
+
+        # 요청이 완료될 때까지 폴링하며, 서버가 지정한 Retry-After만큼 대기합니다.
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # 공급자의 자체 페이로드로, models.run()이 반환하는 것과 같은 값입니다.
+        # 실패했거나 취소된 요청은 여기에서 타입이 지정된 Router 오류를 발생시킵니다.
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 환경에서 COMFY_API_KEY를 읽습니다.
+// 각 submit() 호출은 자체 Idempotency-Key를 생성하고 자동 재시도에 재사용합니다.
+const handle = await comfy.models.submit("viggle/remake", {
+  character_image_urls: ["https://example.invalid/viggle/character.png"],
+  driving_video_url: "https://example.invalid/viggle/dance.mp4",
+  enhance_mode: "planner",
+});
+console.log("requestId:", handle.requestId); // 모델 ID와 함께라면 다른 프로세스에 필요한 전부입니다
+
+// 요청이 완료될 때까지 폴링하며, 서버가 지정한 Retry-After만큼 대기합니다.
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// models.run()이 반환하는 것과 같은 결과입니다. 실패했거나 취소된 요청은 여기에서 거부됩니다.
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. 제출합니다. Router는 request_id, status_url, response_url, cancel_url과 함께 201로 응답합니다.
+curl https://api.comfy.org/v2/models/viggle/remake/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"character_image_urls\": [\"https://example.invalid/viggle/character.png\"], \"driving_video_url\": \"https://example.invalid/viggle/dance.mp4\", \"enhance_mode\": \"planner\"}"
+
+# 2. 상태가 COMPLETED가 될 때까지 폴링하며, 각 응답이 지정한 Retry-After 초만큼 대기합니다.
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/viggle/remake/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 수집합니다. 완료되면 모델의 원시 출력과 함께 200, 아직 실행 중이면 상태 본문과 함께 202를 반환합니다.
+curl https://api.comfy.org/v2/models/viggle/remake/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+
+## 스키마
+
+### 입력
+
+<ParamField body="character_image_url" type="string">
+  캐릭터 이미지 한 장의 공개 https URL입니다. 이 값 또는 `character_image_urls` 중 하나만 전송하세요. 둘 다 전송하지 마세요.
+</ParamField>
+
+<ParamField body="character_image_urls" type="string[]">
+  최대 10장의 캐릭터 이미지에 대한 공개 https URL이며, 순서대로 나열합니다(Character1, Character2 등). 이 값 또는 `character_image_url` 중 하나만 전송하세요. 둘 다 전송하지 마세요.
+</ParamField>
+
+<ParamField body="driving_video_url" type="string" required>
+  드라이빙 비디오의 공개 https URL이며, 최대 100 MiB입니다. `normal`과 `planner`는 5~16초, `agent`는 5~60초입니다.
+</ParamField>
+
+<ParamField body="enhance_mode" type="string" default="&quot;planner&quot;">
+  준비 수준입니다. 드라이빙 비디오의 시작된 초당 가격을 설정합니다: `normal`은 Viggle 크레딧 1, `planner`는 5, `agent`는 10입니다.
+
+  가능한 값: `normal`, `planner`, `agent`
+</ParamField>
+
+<ParamField body="prompt" type="string">
+  `normal`과 `planner`에서는 순서가 있는 `<Character1>`, `<Character2>` 대상 태그를, `agent`에서는 자유 형식의 편집 지시문을 사용합니다.
+</ParamField>
+
+<ParamField body="watermark" type="boolean">
+  Viggle 워터마크를 삽입합니다. 가격은 변경되지 않습니다.
+</ParamField>
+
+Router가 `GET /v2/models/viggle/remake/openapi.json`에서 제공하는 스키마로 생성되며, 요청이 공급자에 도달하기 전에 호출을 검증하는 데 사용하는 것과 동일한 문서입니다.
+
+### 출력
+
+<ResponseField name="alpha_url" type="string">
+  투명 렌더의 알파 매트 비디오이며, 준비가 완료되면 제공됩니다.
+</ResponseField>
+
+<ResponseField name="completed_at" type="string">
+   
+</ResponseField>
+
+<ResponseField name="created_at" type="string">
+   
+</ResponseField>
+
+<ResponseField name="credits_used" type="number">
+  작업에 청구되는 Viggle 크레딧이며, 작업이 준비되면 설정됩니다.
+
+  형식: `double`
+</ResponseField>
+
+<ResponseField name="duration_seconds" type="number">
+  청구 기준이 되는 길이(초)이며, 작업이 준비되면 설정됩니다.
+
+  형식: `double`
+</ResponseField>
+
+<ResponseField name="error" type="object">
+  Viggle의 오류 객체이며, 작업 실패 시 설정됩니다.
+</ResponseField>
+
+<ResponseField name="error.code" type="string">
+   
+</ResponseField>
+
+<ResponseField name="error.message" type="string">
+   
+</ResponseField>
+
+<ResponseField name="error.request_id" type="string">
+   
+</ResponseField>
+
+<ResponseField name="error.retryable" type="boolean">
+   
+</ResponseField>
+
+<ResponseField name="estimated_wait_seconds" type="integer">
+  대기 중이거나 실행 중인 Remake에 남은 대략적인 초입니다. 종료되면 null입니다.
+</ResponseField>
+
+<ResponseField name="id" type="string">
+  렌더 id(`render_` 접두사) 또는 Remake id(`anim_` 접두사)입니다. videos 라우트에서 폴링하세요.
+</ResponseField>
+
+<ResponseField name="progress" type="integer">
+  알려진 경우 0에서 100까지의 진행률입니다.
+</ResponseField>
+
+<ResponseField name="queue_position" type="integer">
+  대기 중인 Remake 앞에 있는 작업 수입니다. 실행이 시작되면 null입니다.
+</ResponseField>
+
+<ResponseField name="stage" type="string">
+  렌더가 실행되는 동안의 대략적인 진행 단계입니다.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  상태: 대기 중, 처리 중, 준비 완료, 실패 또는 취소됨.
+</ResponseField>
+
+<ResponseField name="video_url" type="string">
+  완료된 비디오이며, 준비가 완료되면 제공됩니다. URL은 한 시간 동안 유효합니다.
+</ResponseField>
+
+## 예시
+
+### 입력
+
+```json
+{
+  "character_image_urls": [
+    "https://example.invalid/viggle/character.png"
+  ],
+  "driving_video_url": "https://example.invalid/viggle/dance.mp4",
+  "enhance_mode": "planner"
+}
+```
+
+### 출력
+
+```json
+{
+  "alpha_url": null,
+  "credits_used": 5.04,
+  "duration_seconds": 5.04,
+  "error": null,
+  "id": "render_job_38d67fcfb717e8d4",
+  "progress": 100,
+  "status": "ready",
+  "video_url": "https://example.invalid/viggle/output.mp4"
+}
+```
+
+<RouterCodeFooter />

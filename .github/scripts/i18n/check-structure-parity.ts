@@ -46,15 +46,16 @@ import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { SYNC_OWNED_RULES } from "../sync-owned/check-sync-owned.ts";
 
-const LOCALES = ["ja", "zh", "ko", "es"];
+export const LOCALES = ["ja", "zh", "ko", "es", "de", "ru"];
 
 /** Paths that are not one-to-one translations of an English page. */
 const EXEMPT_PATTERNS: RegExp[] = [
-  /^pricing\.mdx$/, // pricing is translated by hand, allowed to differ
+  /(^|\/)pricing\.mdx$/, // pricing pages are translated by hand, allowed to differ
   /(^|\/)api-reference\//, // generated from the OpenAPI spec
   /^snippets\//, // snippets are imported, not standalone pages
   /^comfy-router-[^/]+\.mdx$/, // legacy orphans with no English source
   /^changelog\//, // CMS changelog pipeline, separate from docs translation
+  /^whats-new\//, // docs-whats-new pipeline, editions translated block by block
   /(^|\/)docs\.json$/, // navigation, not a page
 ];
 

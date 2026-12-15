@@ -1,0 +1,185 @@
+---
+title: "Использовать композиционирование LTX Video с Comfy Router"
+description: "Вызов ltx/ltx-video-compositing через Comfy Router: эндпоинт, форма запроса и ответ, который возвращает Router."
+sidebarTitle: "Композиционирование LTX Video"
+translationSourceHash: 81deeead
+translationFrom: development/comfy-router/models/ltx/ltx-video-compositing/code.mdx
+translationBlockHashes:
+  "_intro": 5a4e9cd4
+  "Quick start": ebac8668
+  "Schema": 1e6c5220
+  "Examples": 331ce67c
+---
+
+{/* СГЕНЕРИРОВАННЫЙ ФАЙЛ. Сгенерирован из router-schemas/ltx/ltx-video-compositing.json командой `pnpm code-pages:gen`. */}
+
+import RouterCodeFooter from "/snippets/ru/comfy-router/model-code-footer.mdx";
+
+Справочник по API для `ltx/ltx-video-compositing`, предоставляемый Comfy Router от LTX.
+
+**Вход:** Видео, Текст · **Выход:** Видео + Аудио
+
+<Warning>
+Эта модель работает только через очередь. Отправьте запрос на `POST https://api.comfy.org/v2/models/ltx/ltx-video-compositing/requests` и опрашивайте результат, как показано в примерах ниже. Синхронный маршрут (`POST /v2/models/ltx/ltx-video-compositing`) отвечает `403` / `not_enabled`. [Доставка через очередь](/ru/development/comfy-router/queue) описывает статус, отмену и получение результатов.
+</Warning>
+
+## Быстрый старт
+
+Создайте ключ в [своём рабочем пространстве Comfy](https://platform.comfy.org/profile/api-keys?onboarding=router) и экспортируйте его как `COMFY_API_KEY`. Фрагменты для Python и TypeScript используют Comfy SDK (`pip install comfy-sdk` и `npm install @comfyorg/sdk`); фрагмент cURL делает тот же вызов по обычному HTTP.
+
+**Model ID:** `ltx/ltx-video-compositing`
+
+**Endpoint:** `POST https://api.comfy.org/v2/models/ltx/ltx-video-compositing/requests`
+
+Router отвечает `201` с `request_id`, как только запуск принят, а результат забирается, когда он готов, из этого процесса или из другого.
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# Читает COMFY_API_KEY из окружения.
+# Каждый вызов submit() создаёт свой Idempotency-Key и переиспользует его для автоматических повторов.
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "ltx/ltx-video-compositing",
+            {
+                "prompt": "The character in the center of the frame.",
+                "video_uri": "https://test-videos.co.uk/vids/sintel/mp4/h264/720/Sintel_720_10s_1MB.mp4",
+            },
+        )
+        print("request_id:", handle.request_id)  # вместе с ID модели это всё, что нужно другому процессу
+
+        # Опрашивайте, пока запрос не завершится, выжидая Retry-After, указанный сервером.
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # Собственные данные провайдера, то же значение, что возвращает models.run().
+        # Запрос, который завершился ошибкой или был отменён, вызывает здесь типизированную ошибку Router.
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// Читает COMFY_API_KEY из окружения.
+// Каждый вызов submit() создаёт свой Idempotency-Key и переиспользует его для автоматических повторов.
+const handle = await comfy.models.submit("ltx/ltx-video-compositing", {
+  prompt: "The character in the center of the frame.",
+  video_uri: "https://test-videos.co.uk/vids/sintel/mp4/h264/720/Sintel_720_10s_1MB.mp4",
+});
+console.log("requestId:", handle.requestId); // вместе с ID модели это всё, что нужно другому процессу
+
+// Опрашивайте, пока запрос не завершится, выжидая Retry-After, указанный сервером.
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// Тот же результат, что возвращает models.run(). Запрос, который завершился ошибкой или был отменён, отклоняется здесь.
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. Отправка. Router отвечает 201 с request_id, status_url, response_url и cancel_url.
+curl https://api.comfy.org/v2/models/ltx/ltx-video-compositing/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"prompt\": \"The character in the center of the frame.\", \"video_uri\": \"https://test-videos.co.uk/vids/sintel/mp4/h264/720/Sintel_720_10s_1MB.mp4\"}"
+
+# 2. Опрашивайте, пока статус не станет COMPLETED, выжидая Retry-After секунд, указанные в каждом ответе.
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/ltx/ltx-video-compositing/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. Получение. 200 с нативным выводом модели, 202 с телом статуса, пока запрос ещё выполняется.
+curl https://api.comfy.org/v2/models/ltx/ltx-video-compositing/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+
+## Схема
+
+### Входы
+
+<ParamField body="prompt" type="string">
+  Необязательно. Описывает элемент, добавляемый в кадр: что это и где он расположен. Пустой промпт игнорируется.
+</ParamField>
+
+<ParamField body="video_uri" type="string" required>
+  Черновой композит (элемент, размещённый поверх фонового видео) в виде общедоступного HTTPS-URL или base64 data URI. До 100 МБ по URL и 15 МБ в виде data URI. Постоянная частота от 20 до 60 fps, не более 20 секунд. Длинная сторона должна быть от 448 до 3840 пикселей, короткая от 256 до 2176 пикселей, и клип должен укладываться в ограничение LTX по числу кадров для своего размера (например, 761 кадр при 1920x1080 и 185 при 3840x2160).
+</ParamField>
+
+Документ сгенерирован из схемы, которую Router отдаёт по адресу `GET /v2/models/ltx/ltx-video-compositing/openapi.json`: по этому же документу он проверяет вызов, прежде чем запрос дойдёт до провайдера.
+
+### Выходы
+
+<ResponseField name="completed_at" type="string">
+  Метка времени завершения задачи (ISO 8601)
+</ResponseField>
+
+<ResponseField name="created_at" type="string">
+  Метка времени создания задачи (ISO 8601)
+</ResponseField>
+
+<ResponseField name="error" type="object">
+  Присутствует, если статус: failed
+</ResponseField>
+
+<ResponseField name="error.message" type="string">
+   
+</ResponseField>
+
+<ResponseField name="error.type" type="string">
+   
+</ResponseField>
+
+<ResponseField name="id" type="string">
+  Уникальный идентификатор задачи
+</ResponseField>
+
+<ResponseField name="result" type="object">
+  Присутствует, если статус: completed; ссылки на результаты истекают через 24 часа после завершения
+</ResponseField>
+
+<ResponseField name="result.video_url" type="string">
+  URL сгенерированного видео
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Статус задачи (pending, processing, completed, failed)
+</ResponseField>
+
+## Примеры
+
+### Входы
+
+```json
+{
+  "prompt": "The character in the center of the frame.",
+  "video_uri": "https://test-videos.co.uk/vids/sintel/mp4/h264/720/Sintel_720_10s_1MB.mp4"
+}
+```
+
+### Выходы
+
+```json
+{
+  "completed_at": "2026-01-01T00:00:20Z",
+  "created_at": "2026-01-01T00:00:00Z",
+  "id": "3f7a1b28-5c0d-4e91-8a6f-1b2c3d4e5f60",
+  "result": {
+    "video_url": "https://example.invalid/ltx/output.mp4"
+  },
+  "status": "completed"
+}
+```
+
+<RouterCodeFooter />
