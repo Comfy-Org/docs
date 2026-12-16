@@ -1,0 +1,267 @@
+---
+title: "将 Fabric 2.0 与 Comfy Router 一起使用"
+description: "通过 Comfy Router 调用 veed/fabric-2.0：端点、请求结构以及 Router 返回的响应。"
+sidebarTitle: "Fabric 2.0"
+translationSourceHash: 50c66919
+translationFrom: development/comfy-router/models/veed/fabric-2-0/code.mdx
+translationBlockHashes:
+  "_intro": 3bb53707
+  "Quick start": d8552faf
+  "Schema": f9832220
+  "Examples": 28f0e09d
+---
+{/* 本文件为已生成文件。由 `router-schemas/veed/fabric-2.0.json` 通过 `pnpm code-pages:gen` 生成。 */}
+
+import RouterCodeFooter from "/snippets/zh/comfy-router/model-code-footer.mdx";
+
+`veed/fabric-2.0` 的 API 参考，由 Comfy Router 从 Veed 提供。
+
+**输入：** 图像、音频 · **输出：** 视频 + 音频
+
+<Warning>
+此模型仅支持排队模式。请将请求提交到 `POST https://api.comfy.org/v2/models/veed/fabric-2.0/requests` 并轮询获取结果，如下方代码片段所示。同步路由（`POST /v2/models/veed/fabric-2.0`）会返回 `403` / `not_enabled`。[队列投递](/development/comfy-router/queue)介绍了状态、取消和结果收集的流程。
+</Warning>
+
+## 快速开始
+
+在[你的 Comfy 工作区](https://platform.comfy.org/profile/api-keys?onboarding=router)中创建一个密钥，并将其导出为 `COMFY_API_KEY`。Python 和 TypeScript 代码片段使用 Comfy SDK（`pip install comfy-sdk` 和 `npm install @comfyorg/sdk`）；cURL 代码片段是同样的调用，只是通过原始 HTTP 发出。
+
+**模型 ID：** `veed/fabric-2.0`
+
+**端点：** `POST https://api.comfy.org/v2/models/veed/fabric-2.0/requests`
+
+请求一经受理，Router 会立即返回 `201` 和 `request_id`，随后可在结果就绪后收集结果，无论来自当前进程还是其他进程。
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# 从环境变量中读取 COMFY_API_KEY。
+# 每次 submit() 调用都会生成自己的 Idempotency-Key，并在自动重试时复用它。
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "veed/fabric-2.0",
+            {
+                "audio_url": "https://static-assets.veed.io/api-examples/fabric-input.mp3",
+                "image_url": "https://static-assets.veed.io/api-examples/fabric-input.png",
+                "resolution": "720p",
+            },
+        )
+        print("request_id:", handle.request_id)  # 连同模型 ID，这就是其他进程所需的全部信息
+
+        # 轮询直到请求完成，等待服务器给出的 Retry-After 时长。
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # 提供商自己的负载，与 models.run() 返回的值相同。
+        # 失败或已取消的请求会在这里抛出带类型的 Router 错误。
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 从环境变量中读取 COMFY_API_KEY。
+// 每次 submit() 调用都会生成自己的 Idempotency-Key，并在自动重试时复用它。
+const handle = await comfy.models.submit("veed/fabric-2.0", {
+  audio_url: "https://static-assets.veed.io/api-examples/fabric-input.mp3",
+  image_url: "https://static-assets.veed.io/api-examples/fabric-input.png",
+  resolution: "720p",
+});
+console.log("requestId:", handle.requestId); // 连同模型 ID，这就是其他进程所需的全部信息
+
+// 轮询直到请求完成，等待服务器给出的 Retry-After 时长。
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// 与 models.run() 返回的结果相同。失败或已取消的请求会在这里被拒绝。
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. 提交。Router 返回 201，并给出 request_id、status_url、response_url 和 cancel_url。
+curl https://api.comfy.org/v2/models/veed/fabric-2.0/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"audio_url\": \"https://static-assets.veed.io/api-examples/fabric-input.mp3\", \"image_url\": \"https://static-assets.veed.io/api-examples/fabric-input.png\", \"resolution\": \"720p\"}"
+
+# 2. 轮询直到状态为 COMPLETED，每次响应都会给出需要等待的 Retry-After 秒数。
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/veed/fabric-2.0/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 收集。返回 200 时附带模型的原生输出，仍在运行时返回 202 并附带状态响应体。
+curl https://api.comfy.org/v2/models/veed/fabric-2.0/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+
+## Schema
+
+### 输入
+
+<ParamField body="audio_url" type="string" required>
+  用于对口型的语音轨道的公开 http(s) URL。视频时长与音频相同，最长 5 分钟；更长的轨道 VEED 会以 `audio_too_long` 失败，且不收取任何费用。视频文件会被拒绝，即使其中包含音频轨道。
+</ParamField>
+
+<ParamField body="image_url" type="string" required>
+  要制作动画的图像的公开 http(s) URL。图像需要有一张清晰的人脸。
+</ParamField>
+
+<ParamField body="resolution" type="string">
+  可选的输出分辨率。缺省时 VEED 渲染 1080p。每秒价格随分辨率升高。
+
+  可选值：`720p`、`1080p`、`2k`
+</ParamField>
+
+根据 Router 在 `GET /v2/models/veed/fabric-2.0/openapi.json` 提供的 schema 生成，该文档也是请求到达提供商之前 Router 用于校验调用的同一份文档。
+
+### 输出
+
+<ResponseField name="data" type="object">
+   
+</ResponseField>
+
+<ResponseField name="data.credits_charged" type="integer">
+  VEED 为该任务收取的积分。任务 COMPLETED 后出现。
+</ResponseField>
+
+<ResponseField name="data.credits_estimated" type="integer">
+  VEED 在任务运行前报价的积分。仅出现在提交响应中。
+</ResponseField>
+
+<ResponseField name="data.error" type="object">
+  失败信息。任务 FAILED 后出现。
+</ResponseField>
+
+<ResponseField name="data.error.code" type="string">
+  机器可读的失败代码。
+</ResponseField>
+
+<ResponseField name="data.error.details" type="object[]">
+   
+</ResponseField>
+
+<ResponseField name="data.error.message" type="string">
+  人类可读的失败消息。
+</ResponseField>
+
+<ResponseField name="data.job_id" type="string">
+  用于轮询状态的任务ID。
+</ResponseField>
+
+<ResponseField name="data.result" type="object">
+  生成的媒体。任务 COMPLETED 后出现。视频类路由返回 `video`，Clean Audio 返回 `audio`，Video Background Removal 返回 `files`。
+</ResponseField>
+
+<ResponseField name="data.result.audio" type="object">
+   
+</ResponseField>
+
+<ResponseField name="data.result.audio.content_type" type="string">
+  文件的 MIME 类型。
+</ResponseField>
+
+<ResponseField name="data.result.audio.file_name" type="string">
+  文件名。
+</ResponseField>
+
+<ResponseField name="data.result.audio.file_size" type="integer">
+  文件大小（字节）。
+
+  格式：`int64`
+</ResponseField>
+
+<ResponseField name="data.result.audio.url" type="string">
+  可下载该文件的 URL。
+</ResponseField>
+
+<ResponseField name="data.result.files" type="object[]">
+  Video Background Removal 的输出。`vp9` 时为一个带透明度的 WebM，`h264` 时为 RGB 视频加一个透明度遮罩。
+</ResponseField>
+
+<ResponseField name="data.result.files[].content_type" type="string">
+  文件的 MIME 类型。
+</ResponseField>
+
+<ResponseField name="data.result.files[].file_name" type="string">
+  文件名。
+</ResponseField>
+
+<ResponseField name="data.result.files[].file_size" type="integer">
+  文件大小（字节）。
+
+  格式：`int64`
+</ResponseField>
+
+<ResponseField name="data.result.files[].url" type="string">
+  可下载该文件的 URL。
+</ResponseField>
+
+<ResponseField name="data.result.video" type="object">
+   
+</ResponseField>
+
+<ResponseField name="data.result.video.content_type" type="string">
+  文件的 MIME 类型。
+</ResponseField>
+
+<ResponseField name="data.result.video.file_name" type="string">
+  文件名。
+</ResponseField>
+
+<ResponseField name="data.result.video.file_size" type="integer">
+  文件大小（字节）。
+
+  格式：`int64`
+</ResponseField>
+
+<ResponseField name="data.result.video.url" type="string">
+  可下载该文件的 URL。
+</ResponseField>
+
+<ResponseField name="data.status" type="string">
+  任务状态：PROCESSING、COMPLETED、FAILED 或 CANCELLED。
+</ResponseField>
+
+## 示例
+
+### 输入
+
+```json
+{
+  "audio_url": "https://static-assets.veed.io/api-examples/fabric-input.mp3",
+  "image_url": "https://static-assets.veed.io/api-examples/fabric-input.png",
+  "resolution": "720p"
+}
+```
+
+### 输出
+
+```json
+{
+  "data": {
+    "credits_charged": 31,
+    "job_id": "33250068-033e-4aa6-a4b5-a0de6e3bdc95",
+    "result": {
+      "video": {
+        "content_type": "video/mp4",
+        "url": "https://example.invalid/veed/video.mp4"
+      }
+    },
+    "status": "COMPLETED"
+  }
+}
+```
+
+<RouterCodeFooter />

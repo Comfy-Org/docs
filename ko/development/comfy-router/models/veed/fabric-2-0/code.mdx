@@ -1,0 +1,268 @@
+---
+title: "Comfy Router로 Fabric 2.0 사용하기"
+description: "Comfy Router를 통해 veed/fabric-2.0 호출하기: 엔드포인트, 요청 형태, Router가 반환하는 응답."
+sidebarTitle: "Fabric 2.0"
+translationSourceHash: 50c66919
+translationFrom: development/comfy-router/models/veed/fabric-2-0/code.mdx
+translationBlockHashes:
+  "_intro": 3bb53707
+  "Quick start": d8552faf
+  "Schema": f9832220
+  "Examples": 28f0e09d
+---
+{/* GENERATED FILE. Generated from router-schemas/veed/fabric-2.0.json by `pnpm code-pages:gen`. */}
+
+import RouterCodeFooter from "/snippets/ko/comfy-router/model-code-footer.mdx";
+
+`veed/fabric-2.0`의 API 레퍼런스입니다. Veed에서 Comfy Router를 통해 제공됩니다.
+
+**입력:** 이미지, 오디오 · **출력:** 비디오 + 오디오
+
+<Warning>
+이 모델은 대기 중 요청 방식으로만 사용할 수 있습니다. 아래 스니펫처럼 `POST https://api.comfy.org/v2/models/veed/fabric-2.0/requests`에 요청을 제출하고 결과를 폴링하세요. 동기 경로(`POST /v2/models/veed/fabric-2.0`)는 `403` / `not_enabled`를 반환합니다. [대기 중 전달](/development/comfy-router/queue)에서 상태 확인, 취소, 결과 수집 방법을 안내합니다.
+</Warning>
+
+## 빠른 시작
+
+[Comfy 워크스페이스](https://platform.comfy.org/profile/api-keys?onboarding=router)에서 키를 생성하고 이를 `COMFY_API_KEY`로 내보내세요. Python 및 TypeScript 스니펫은 Comfy SDK(`pip install comfy-sdk` 및 `npm install @comfyorg/sdk`)를 사용하며, cURL 스니펫은 원시 HTTP를 통한 동일한 호출입니다.
+
+**모델 ID:** `veed/fabric-2.0`
+
+**엔드포인트:** `POST https://api.comfy.org/v2/models/veed/fabric-2.0/requests`
+
+Router는 실행이 승인되는 즉시 `request_id`와 함께 `201`로 응답하며, 결과는 준비가 되면 이 프로세스든 다른 프로세스든 상관없이 수집됩니다.
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# 환경에서 COMFY_API_KEY를 읽습니다.
+# 각 submit() 호출은 자체 Idempotency-Key를 생성하고 자동 재시도에 재사용합니다.
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "veed/fabric-2.0",
+            {
+                "audio_url": "https://static-assets.veed.io/api-examples/fabric-input.mp3",
+                "image_url": "https://static-assets.veed.io/api-examples/fabric-input.png",
+                "resolution": "720p",
+            },
+        )
+        print("request_id:", handle.request_id)  # 모델 ID와 함께라면 다른 프로세스에 필요한 전부입니다
+
+        # 요청이 완료될 때까지 폴링하며, 서버가 지정한 Retry-After만큼 기다립니다.
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # 공급자의 자체 페이로드이며, models.run()이 반환하는 것과 동일한 값입니다.
+        # 실패했거나 취소된 요청은 여기서 타입이 지정된 Router 오류를 발생시킵니다.
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 환경에서 COMFY_API_KEY를 읽습니다.
+// 각 submit() 호출은 자체 Idempotency-Key를 생성하고 자동 재시도에 재사용합니다.
+const handle = await comfy.models.submit("veed/fabric-2.0", {
+  audio_url: "https://static-assets.veed.io/api-examples/fabric-input.mp3",
+  image_url: "https://static-assets.veed.io/api-examples/fabric-input.png",
+  resolution: "720p",
+});
+console.log("requestId:", handle.requestId); // 모델 ID와 함께라면 다른 프로세스에 필요한 전부입니다
+
+// 요청이 완료될 때까지 폴링하며, 서버가 지정한 Retry-After만큼 기다립니다.
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// models.run()이 반환하는 것과 동일한 결과입니다. 실패했거나 취소된 요청은 여기서 거부됩니다.
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. 제출합니다. Router는 request_id, status_url, response_url, cancel_url과 함께 201로 응답합니다.
+curl https://api.comfy.org/v2/models/veed/fabric-2.0/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"audio_url\": \"https://static-assets.veed.io/api-examples/fabric-input.mp3\", \"image_url\": \"https://static-assets.veed.io/api-examples/fabric-input.png\", \"resolution\": \"720p\"}"
+
+# 2. status가 COMPLETED가 될 때까지 폴링하며, 각 응답이 지정하는 Retry-After 초만큼 기다립니다.
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/veed/fabric-2.0/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 수집합니다. 모델의 네이티브 출력과 함께 200, 아직 실행 중이면 상태 본문과 함께 202를 반환합니다.
+curl https://api.comfy.org/v2/models/veed/fabric-2.0/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+
+## 스키마
+
+### 입력
+
+<ParamField body="audio_url" type="string" required>
+  립싱크할 음성 트랙의 공개 http(s) URL입니다. 비디오 길이는 오디오와 같으며 최대 5분입니다. 더 긴 트랙은 VEED가 `audio_too_long`으로 실패 처리하고 아무것도 청구하지 않습니다. 비디오 파일은 오디오 트랙이 있더라도 거부됩니다.
+</ParamField>
+
+<ParamField body="image_url" type="string" required>
+  애니메이트할 이미지의 공개 http(s) URL입니다. 이미지에는 선명한 얼굴이 있어야 합니다.
+</ParamField>
+
+<ParamField body="resolution" type="string">
+  선택적 출력 해상도입니다. 지정하지 않으면 VEED는 1080p로 렌더링합니다. 초당 가격은 해상도에 따라 올라갑니다.
+
+  가능한 값: `720p`, `1080p`, `2k`
+</ParamField>
+
+`GET /v2/models/veed/fabric-2.0/openapi.json`에서 Router가 제공하는 스키마에서 생성되었으며, 이 문서는 요청이 공급자에게 도달하기 전에 호출을 검증할 때 사용하는 것과 동일한 문서입니다.
+
+### 출력
+
+<ResponseField name="data" type="object">
+   
+</ResponseField>
+
+<ResponseField name="data.credits_charged" type="integer">
+  VEED가 해당 작업에 청구한 크레딧입니다. 작업이 COMPLETED가 되면 포함됩니다.
+</ResponseField>
+
+<ResponseField name="data.credits_estimated" type="integer">
+  작업 실행 이전에 VEED가 견적한 크레딧입니다. 제출 응답에만 포함됩니다.
+</ResponseField>
+
+<ResponseField name="data.error" type="object">
+  실패 정보입니다. 작업이 FAILED가 되면 포함됩니다.
+</ResponseField>
+
+<ResponseField name="data.error.code" type="string">
+  기계가 읽을 수 있는 실패 코드입니다.
+</ResponseField>
+
+<ResponseField name="data.error.details" type="object[]">
+   
+</ResponseField>
+
+<ResponseField name="data.error.message" type="string">
+  사람이 읽을 수 있는 실패 메시지입니다.
+</ResponseField>
+
+<ResponseField name="data.job_id" type="string">
+  상태를 폴링하는 데 사용하는 작업 ID입니다.
+</ResponseField>
+
+<ResponseField name="data.result" type="object">
+  생성된 미디어입니다. 작업이 COMPLETED가 되면 포함됩니다. 비디오 경로는 `video`로 응답하고, Clean Audio는 `audio`로, Video Background Removal은 `files`로 응답합니다.
+</ResponseField>
+
+<ResponseField name="data.result.audio" type="object">
+   
+</ResponseField>
+
+<ResponseField name="data.result.audio.content_type" type="string">
+  파일의 MIME 유형입니다.
+</ResponseField>
+
+<ResponseField name="data.result.audio.file_name" type="string">
+  파일 이름입니다.
+</ResponseField>
+
+<ResponseField name="data.result.audio.file_size" type="integer">
+  파일 크기(바이트)입니다.
+
+  형식: `int64`
+</ResponseField>
+
+<ResponseField name="data.result.audio.url" type="string">
+  파일을 다운로드할 수 있는 URL입니다.
+</ResponseField>
+
+<ResponseField name="data.result.files" type="object[]">
+  Video Background Removal 출력입니다. `vp9`의 경우 알파가 포함된 WebM 하나, `h264`의 경우 RGB 비디오와 알파 매트입니다.
+</ResponseField>
+
+<ResponseField name="data.result.files[].content_type" type="string">
+  파일의 MIME 유형입니다.
+</ResponseField>
+
+<ResponseField name="data.result.files[].file_name" type="string">
+  파일 이름입니다.
+</ResponseField>
+
+<ResponseField name="data.result.files[].file_size" type="integer">
+  파일 크기(바이트)입니다.
+
+  형식: `int64`
+</ResponseField>
+
+<ResponseField name="data.result.files[].url" type="string">
+  파일을 다운로드할 수 있는 URL입니다.
+</ResponseField>
+
+<ResponseField name="data.result.video" type="object">
+   
+</ResponseField>
+
+<ResponseField name="data.result.video.content_type" type="string">
+  파일의 MIME 유형입니다.
+</ResponseField>
+
+<ResponseField name="data.result.video.file_name" type="string">
+  파일 이름입니다.
+</ResponseField>
+
+<ResponseField name="data.result.video.file_size" type="integer">
+  파일 크기(바이트)입니다.
+
+  형식: `int64`
+</ResponseField>
+
+<ResponseField name="data.result.video.url" type="string">
+  파일을 다운로드할 수 있는 URL입니다.
+</ResponseField>
+
+<ResponseField name="data.status" type="string">
+  작업 상태: PROCESSING, COMPLETED, FAILED 또는 CANCELLED.
+</ResponseField>
+
+## 예시
+
+### 입력
+
+```json
+{
+  "audio_url": "https://static-assets.veed.io/api-examples/fabric-input.mp3",
+  "image_url": "https://static-assets.veed.io/api-examples/fabric-input.png",
+  "resolution": "720p"
+}
+```
+
+### 출력
+
+```json
+{
+  "data": {
+    "credits_charged": 31,
+    "job_id": "33250068-033e-4aa6-a4b5-a0de6e3bdc95",
+    "result": {
+      "video": {
+        "content_type": "video/mp4",
+        "url": "https://example.invalid/veed/video.mp4"
+      }
+    },
+    "status": "COMPLETED"
+  }
+}
+```
+
+
+<RouterCodeFooter />
