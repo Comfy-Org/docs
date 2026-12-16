@@ -9,10 +9,13 @@ import {
   loadProseCache,
   lookupProse,
   MissingProseCacheError,
+  PROSE_CHUNK_MAX_CHARS,
   proseCacheEntryNeedsRepair,
   proseCacheKey,
   proseTranslationLooksBad,
   saveProseCache,
+  splitProseForTranslation,
+  translateProseByChunks,
 } from "./code-page-prose.ts";
 
 describe("code-page-prose cache", () => {
@@ -156,6 +159,89 @@ describe("code-page-prose cache", () => {
       expect(filled).toBe(1);
       expect(calls).toBe(2);
       expect(warnings.some((w) => /identical to English/.test(w))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("splitProseForTranslation packs under maxChars and never cuts backticks", () => {
+    const lit = "`thinking.type = disabled`";
+    const sentence = `Configure ${lit}. `;
+    const english = sentence.repeat(40); // well over 1500
+    expect(english.length).toBeGreaterThan(PROSE_CHUNK_MAX_CHARS);
+
+    const pieces = splitProseForTranslation(english);
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(pieces.join("")).toBe(english);
+    for (const piece of pieces) {
+      expect(piece.length).toBeLessThanOrEqual(PROSE_CHUNK_MAX_CHARS);
+      // Every backtick in a piece is paired (no mid-literal cut).
+      expect((piece.match(/`/g) ?? []).length % 2).toBe(0);
+    }
+    // Short strings stay one piece.
+    expect(splitProseForTranslation("Short.")).toEqual(["Short."]);
+  });
+
+  test("translateProseByChunks splits long prose and reassembles with a stub", async () => {
+    const unit = "Alpha sentence one. Beta sentence two. ";
+    const english = unit.repeat(50);
+    const seen: string[] = [];
+    const translated = await translateProseByChunks(
+      english,
+      async (piece) => {
+        seen.push(piece);
+        return { content: `ES(${piece.trim()})`, finishReason: "stop" };
+      },
+      { maxChars: 80, langCode: "es" }
+    );
+    expect(seen.length).toBeGreaterThan(1);
+    expect(seen.join("")).toBe(english);
+    expect(translated.startsWith("ES(")).toBe(true);
+    expect(translated).toContain("ES(Alpha sentence one.");
+  });
+
+  test("fillProseCache isolates a throwing string and finishes the batch", async () => {
+    const root = mkdtempSync(join(tmpdir(), "code-page-prose-iso-"));
+    try {
+      const { filled, cache, failures, warnings } = await fillProseCache(
+        "es",
+        ["Keep me", "Boom", "Also keep"],
+        async (english) => {
+          if (english === "Boom") throw new Error("finish_reason=length after retry");
+          return `ES:${english}`;
+        },
+        root
+      );
+      expect(filled).toBe(2);
+      expect(lookupProse(cache, "es", "Keep me")).toBe("ES:Keep me");
+      expect(lookupProse(cache, "es", "Also keep")).toBe("ES:Also keep");
+      expect(cache[proseCacheKey("es", "Boom")]).toBeUndefined();
+      expect(failures.length).toBe(1);
+      expect(warnings.some((w) => /Boom|finish_reason/.test(w))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("backtick-drift after retry leaves the key uncached", async () => {
+    const root = mkdtempSync(join(tmpdir(), "code-page-prose-bt-"));
+    try {
+      const english = "Set `thinking.type = disabled` to skip.";
+      const key = proseCacheKey("es", english);
+      let calls = 0;
+      const { filled, cache, warnings } = await fillProseCache(
+        "es",
+        [english],
+        async () => {
+          calls++;
+          return "Configura thinking.type = disabled para omitir."; // dropped backticks
+        },
+        root
+      );
+      expect(calls).toBe(2);
+      expect(filled).toBe(0);
+      expect(cache[key]).toBeUndefined();
+      expect(warnings.some((w) => /backticked literal/.test(w))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -2636,9 +2636,18 @@ async function runCodePagesCli() {
         });
       }
       if (fillCtx.pending.size) {
-        const { filled, warnings } = await fillProseCache(lang, fillCtx.pending, translateProse);
+        const { filled, warnings, failures } = await fillProseCache(
+          lang,
+          fillCtx.pending,
+          translateProse
+        );
         console.log(`[${lang}] filled ${filled} prose cache entr${filled === 1 ? "y" : "ies"}`);
         for (const w of warnings) console.warn(w);
+        if (failures.length) {
+          console.warn(
+            `[${lang}] ${failures.length} prose string(s) failed and were left uncached (fill continued)`
+          );
+        }
       }
     }
 
@@ -2674,9 +2683,10 @@ async function runCodePagesCli() {
       return "wrote";
     };
 
-    // Missing cache is a hard error only when --check, or when a real fill was
-    // requested and ran (translateProse set). --dry-run / offline update → skip.
-    const softMissingCache = !check && !translateProse;
+    // Missing cache is a hard error only for --check. Offline update, dry-run,
+    // and --fill-translations (which may intentionally leave backtick-drift
+    // keys uncached) all skip the page with the existing fill hint.
+    const softMissingCache = !check;
 
     const handleMissingCache = (label: string, pageHint?: string) => {
       if (!softMissingCache) {

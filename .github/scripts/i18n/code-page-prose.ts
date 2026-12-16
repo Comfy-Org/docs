@@ -118,6 +118,171 @@ export function backtickLiteralsChanged(english: string, translated: string): st
   return null;
 }
 
+/** Target max chars per API piece for long prose (sentence/paragraph chunking). */
+export const PROSE_CHUNK_MAX_CHARS = 1500;
+
+/** Inclusive-exclusive [start, end) spans of inline `` `...` `` literals. */
+function backtickSpans(text: string): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  const re = /`[^`]*`/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    spans.push([m.index, m.index + m[0].length]);
+  }
+  return spans;
+}
+
+function indexInSpans(index: number, spans: Array<[number, number]>): boolean {
+  for (const [a, b] of spans) {
+    if (index >= a && index < b) return true;
+  }
+  return false;
+}
+
+/**
+ * Indices where a new piece may start (after a paragraph or sentence boundary),
+ * never inside a backticked literal.
+ */
+function proseSplitPoints(text: string): number[] {
+  const spans = backtickSpans(text);
+  const points = new Set<number>();
+
+  for (let i = 0; i < text.length - 1; i++) {
+    if (indexInSpans(i, spans)) continue;
+    // Paragraph break: split after the blank line(s).
+    if (text[i] === "\n" && text[i + 1] === "\n") {
+      let j = i + 2;
+      while (j < text.length && text[j] === "\n") j++;
+      if (j < text.length && !indexInSpans(j, spans)) points.add(j);
+      continue;
+    }
+    // Sentence end: `.`/`!`/`?` then whitespace.
+    const c = text[i];
+    if ((c === "." || c === "!" || c === "?") && /\s/.test(text[i + 1]!)) {
+      let j = i + 2;
+      while (j < text.length && /[ \t]/.test(text[j]!)) j++;
+      if (j < text.length && !indexInSpans(j, spans)) points.add(j);
+    }
+  }
+  return [...points].sort((a, b) => a - b);
+}
+
+/** Last whitespace-or-punctuation soft break in `text.slice(start, limit]` outside backticks. */
+function softBreakBefore(
+  text: string,
+  start: number,
+  limit: number,
+  spans: Array<[number, number]>
+): number | null {
+  for (let i = Math.min(limit, text.length) - 1; i > start; i--) {
+    if (indexInSpans(i, spans)) continue;
+    const ch = text[i]!;
+    if (/\s/.test(ch) || ch === "," || ch === ";") {
+      const next = i + 1;
+      if (next < text.length && !indexInSpans(next, spans)) return next;
+    }
+  }
+  return null;
+}
+
+/**
+ * Split long English prose for API translation. Pieces concatenate with `""`
+ * back to `text`. Prefer paragraph, then sentence boundaries; never cut inside
+ * a backticked literal. Oversized atomic spans stay intact (may exceed maxChars).
+ */
+export function splitProseForTranslation(
+  text: string,
+  maxChars: number = PROSE_CHUNK_MAX_CHARS
+): string[] {
+  if (text.length <= maxChars) return [text];
+
+  const spans = backtickSpans(text);
+  const points = proseSplitPoints(text);
+  const pieces: string[] = [];
+  let start = 0;
+
+  while (start < text.length) {
+    const remaining = text.length - start;
+    if (remaining <= maxChars) {
+      pieces.push(text.slice(start));
+      break;
+    }
+
+    const limit = start + maxChars;
+    let best = -1;
+    for (const p of points) {
+      if (p <= start) continue;
+      if (p > limit) break;
+      best = p;
+    }
+
+    if (best <= start) {
+      const soft = softBreakBefore(text, start, limit, spans);
+      if (soft !== null && soft > start) {
+        best = soft;
+      } else {
+        // Hard cut at limit, but never inside a backtick span: jump to span end.
+        let cut = limit;
+        if (indexInSpans(cut, spans)) {
+          const span = spans.find(([a, b]) => cut >= a && cut < b)!;
+          cut = span[1];
+          if (cut <= start) {
+            // Entire remaining text is one giant span; emit it whole.
+            pieces.push(text.slice(start));
+            break;
+          }
+        }
+        best = cut;
+      }
+    }
+
+    pieces.push(text.slice(start, best));
+    start = best;
+  }
+
+  if (pieces.length === 0) return [text];
+  if (pieces.join("") !== text) return [text];
+  return pieces;
+}
+
+/**
+ * Translate long prose piece-by-piece with a stubbable piece translator.
+ * Per piece: `finish_reason=length` retries once, then throws (caller isolates).
+ */
+export async function translateProseByChunks(
+  english: string,
+  translatePiece: (piece: string) => Promise<{ content: string; finishReason: string | null }>,
+  options?: {
+    maxChars?: number;
+    langCode?: string;
+    onLengthRetry?: (piece: string) => void;
+  }
+): Promise<string> {
+  const maxChars = options?.maxChars ?? PROSE_CHUNK_MAX_CHARS;
+  const langCode = options?.langCode ?? "?";
+  const pieces = splitProseForTranslation(english, maxChars);
+  const out: string[] = [];
+
+  for (const piece of pieces) {
+    let result = await translatePiece(piece);
+    if (result.finishReason === "length") {
+      options?.onLengthRetry?.(piece);
+      console.warn(
+        `[${langCode}] prose piece hit token limit (finish_reason=length); retrying once`
+      );
+      result = await translatePiece(piece);
+      if (result.finishReason === "length") {
+        throw new Error(
+          `Prose translation truncated for ${langCode} (finish_reason=length after retry); refusing to cache partial content`
+        );
+      }
+    }
+    out.push(result.content.trim());
+  }
+
+  return out.join(pieces.length > 1 ? " " : "").trim();
+}
+
 /**
  * Sanity-check a filled cache value: non-empty, and not cut mid-phrase when the
  * English source does not end that way. Length ratio vs English is a soft signal
@@ -165,17 +330,21 @@ export function proseCacheEntryNeedsRepair(
  * Ensure every `english` string has a cache entry for `lang`, calling `translate`
  * for misses and for existing entries that fail {@link proseCacheEntryNeedsRepair}.
  * Truncation / empty / identical / backtick-drift results are retried once then
- * reported. Empty values are never written. Returns the number of newly filled entries.
+ * reported. Empty values are never written. A thrown translate error is isolated
+ * (warn + continue; keep any prior cache value). Backtick-drift after retry is
+ * not written (key left missing for a later run). Identical-to-English still
+ * caches after a warning. Returns the number of newly filled entries.
  */
 export async function fillProseCache(
   lang: string,
   englishStrings: Iterable<string>,
   translate: ProseTranslator,
   root = ROOT
-): Promise<{ filled: number; cache: ProseCache; warnings: string[] }> {
+): Promise<{ filled: number; cache: ProseCache; warnings: string[]; failures: string[] }> {
   const cache = loadProseCache(lang, root);
   let filled = 0;
   const warnings: string[] = [];
+  const failures: string[] = [];
   const seen = new Set<string>();
   const todo: string[] = [];
   const rejectIdentical = REJECT_IDENTICAL_PROSE_LOCALES.has(lang);
@@ -200,13 +369,33 @@ export async function fillProseCache(
     const preview = english.length > 60 ? `${english.slice(0, 57)}...` : english;
     console.log(`[${lang}] prose ${i + 1}/${todo.length} (${english.length} chars): ${JSON.stringify(preview)}`);
 
-    let translated = (await translate(english, lang)).trim();
+    let translated: string;
+    try {
+      translated = (await translate(english, lang)).trim();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const line = `${lang} key ${key}: ${msg}`;
+      warnings.push(line);
+      failures.push(line);
+      console.warn(`[${lang}] prose ${key}: translate failed; leaving uncached and continuing (${msg})`);
+      continue;
+    }
+
     let bad = proseTranslationLooksBad(english, translated, lang);
     let identical = rejectIdentical && translated === english.trim();
     if (bad || identical) {
       const reason = identical ? "identical to English source" : bad!;
       console.warn(`[${lang}] prose ${key}: ${reason}; retrying once`);
-      translated = (await translate(english, lang)).trim();
+      try {
+        translated = (await translate(english, lang)).trim();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const line = `${lang} key ${key}: ${msg}`;
+        warnings.push(line);
+        failures.push(line);
+        console.warn(`[${lang}] prose ${key}: translate failed on retry; leaving uncached and continuing (${msg})`);
+        continue;
+      }
       bad = proseTranslationLooksBad(english, translated, lang);
       identical = rejectIdentical && translated === english.trim();
       if (bad || identical) {
@@ -223,12 +412,29 @@ export async function fillProseCache(
       continue;
     }
 
+    // Backtick-drift after retry: do not cache; leave the key missing for a later run.
+    if (bad && /backticked literal/.test(bad)) {
+      if (cache[key] !== undefined) {
+        delete cache[key];
+        saveProseCache(lang, cache, root);
+      }
+      console.warn(`[${lang}] prose ${key}: skipping cache write (${bad})`);
+      continue;
+    }
+
     cache[key] = translated;
     filled++;
     // Save after each hit so a hung later call does not lose earlier work.
     saveProseCache(lang, cache, root);
   }
-  return { filled, cache, warnings };
+
+  if (failures.length) {
+    console.warn(
+      `[${lang}] prose fill finished with ${failures.length} failure(s) (isolated; other entries kept):\n  ${failures.join("\n  ")}`
+    );
+  }
+
+  return { filled, cache, warnings, failures };
 }
 
 /** Re-export cache dir for tests that need a temp root. */

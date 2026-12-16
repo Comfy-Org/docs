@@ -1245,17 +1245,18 @@ describe("locale-aware code page generation", () => {
 
   test("locale update-only CLI: missing cache skips (exit 0); --check fails; dry-run skips fill", () => {
     const gen = join(ROOT, ".github/scripts/snippets/gen-code-pages.ts");
-    // ja has no committed prose cache. Content freshness always tries to render.
+    // nano-banana-pro has a deliberately uncached backtick-drift string across locales.
+    const only = "google/nano-banana-pro";
     const skip = Bun.spawnSync(
-      ["bun", gen, "--lang", "ja", "--only", "hi3d/embroidery"],
+      ["bun", gen, "--lang", "ja", "--only", only],
       { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
     );
     expect(skip.exitCode).toBe(0);
     const skipOut = `${skip.stdout.toString()}${skip.stderr.toString()}`;
-    expect(skipOut).toMatch(/skip ja\/.*embroidery|missing prose cache/i);
+    expect(skipOut).toMatch(/skip ja\/.*nano-banana-pro|missing prose cache/i);
 
     const check = Bun.spawnSync(
-      ["bun", gen, "--lang", "ja", "--only", "hi3d/embroidery", "--check"],
+      ["bun", gen, "--lang", "ja", "--only", only, "--check"],
       { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
     );
     expect(check.exitCode).toBe(1);
@@ -1265,7 +1266,7 @@ describe("locale-aware code page generation", () => {
     const existed = existsSync(cachePath);
     const before = existed ? readFileSync(cachePath) : null;
     const dry = Bun.spawnSync(
-      ["bun", gen, "--lang", "ja", "--only", "hi3d/embroidery", "--fill-translations", "--dry-run"],
+      ["bun", gen, "--lang", "ja", "--only", only, "--fill-translations", "--dry-run"],
       { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
     );
     expect(dry.exitCode).toBe(0);

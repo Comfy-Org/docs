@@ -1609,6 +1609,8 @@ async function main() {
 /**
  * Translate a free prose string for the code-page prose cache.
  * Reuses the same API + glossary/instructions path as block translation.
+ * Long English prose is chunked at sentence/paragraph boundaries
+ * ({@link translateProseByChunks}); `finish_reason=length` retries once per piece.
  */
 export async function translateProseString(
   english: string,
@@ -1621,20 +1623,13 @@ export async function translateProseString(
       "No API key. Set TRANSLATE_API_KEY or DEEPSEEK_API_KEY (load .env.local before --fill-translations)."
     );
   }
+  const { translateProseByChunks } = await import("./code-page-prose.ts");
   const pathTag = `code-page-prose:${langCode}`;
-  let result = await translateBlockContent(english, "", lang, pathTag);
-  if (result.finishReason === "length") {
-    console.warn(
-      `[${langCode}] prose translation hit token limit (finish_reason=length); retrying once`
-    );
-    result = await translateBlockContent(english, "", lang, pathTag);
-    if (result.finishReason === "length") {
-      throw new Error(
-        `Prose translation truncated for ${langCode} (finish_reason=length after retry); refusing to cache partial content`
-      );
-    }
-  }
-  return result.content.trim();
+  return translateProseByChunks(
+    english,
+    (piece) => translateBlockContent(piece, "", lang, pathTag),
+    { langCode }
+  );
 }
 
 /** Router model code pages owned by the dedicated Router i18n flow. */
