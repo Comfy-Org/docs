@@ -49,6 +49,185 @@ If you want a managed version of this workflow, follow [Custom Builds](/developm
 
 A containerized ComfyUI behaves like any other self-hosted install: expose the server port and call it as usual.
 
+## Multi-replica Kubernetes with shared storage (AKS and Azure Files)
+
+When running multiple ComfyUI replicas on Kubernetes, duplicating large model libraries (checkpoints, diffusion models, LoRAs, VAEs, and text encoders) onto each pod disk slows scale-out and wastes storage. Similarly, routing `/upload/image`, `/prompt`, and `/view` across replicas requires shared `input/` and `output/` directories.
+
+On Azure Kubernetes Service (AKS), you can back a multi-replica deployment with the built-in [Azure Files CSI driver](https://learn.microsoft.com/en-us/azure/aks/azure-files-csi) (`file.csi.azure.com`) over NFS 4.1 by separating storage into three tiers:
+
+1. **Shared model library (read-only on workers)**: Populate one `ReadWriteMany` PVC once (for example with a Kubernetes `Job`) and mount it with `readOnly: true` into every ComfyUI worker pod via `--extra-model-paths-config`.
+2. **Shared media and workflows (read-write across replicas)**: Mount a separate `ReadWriteMany` PVC for `--input-directory`, `--output-directory`, and `--user-directory`.
+3. **Pod-local scratch and database**: Keep `--temp-directory`, `--previews-directory`, and `--database-url` on pod-local storage (`emptyDir`) rather than shared NFS.
+
+### 1. Create an Azure Files NFS 4.1 StorageClass and PVCs
+
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: azurefiles-comfyui-nfs
+provisioner: file.csi.azure.com
+allowVolumeExpansion: true
+reclaimPolicy: Retain
+volumeBindingMode: Immediate
+parameters:
+  skuName: PremiumV2_LRS
+  protocol: nfs
+mountOptions:
+  - nconnect=4
+  - noatime
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: comfyui-models
+  namespace: comfyui
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: azurefiles-comfyui-nfs
+  resources:
+    requests:
+      storage: 200Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: comfyui-media
+  namespace: comfyui
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: azurefiles-comfyui-nfs
+  resources:
+    requests:
+      storage: 100Gi
+```
+
+### 2. Configure `extra_model_paths.yaml`
+
+Store a shared `extra_model_paths.yaml` in a `ConfigMap` pointing at `/mnt/models/`:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: comfyui-extra-model-paths
+  namespace: comfyui
+data:
+  extra_model_paths.yaml: |
+    azure_files_shared:
+      base_path: /mnt/models/
+      is_default: true
+      checkpoints: checkpoints/
+      diffusion_models: |
+        unet/
+        diffusion_models/
+      loras: loras/
+      vae: vae/
+      text_encoders: |
+        text_encoders/
+        clip/
+      controlnet: |
+        controlnet/
+        t2i_adapter/
+      upscale_models: upscale_models/
+```
+
+### 3. Deploy multi-replica ComfyUI workers
+
+Mount `comfyui-models` read-only at `/mnt/models`, mount `comfyui-media` read-write at `/mnt/media`, and pass explicit directory flags (see [server startup flags](/development/comfyui-server/startup-flags)) using your self-built ComfyUI container image:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: comfyui-workers
+  namespace: comfyui
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: comfyui
+  template:
+    metadata:
+      labels:
+        app: comfyui
+    spec:
+      initContainers:
+        - name: prepare-dirs
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - mkdir -p /mnt/media/input /mnt/media/output /mnt/media/user /tmp/comfyui-local/temp /tmp/comfyui-local/previews
+          volumeMounts:
+            - name: comfyui-media
+              mountPath: /mnt/media
+            - name: comfyui-local
+              mountPath: /tmp/comfyui-local
+      containers:
+        - name: comfyui
+          image: <your-registry>/comfyui:latest
+          args:
+            - "main.py"
+            - "--listen"
+            - "0.0.0.0"
+            - "--port"
+            - "8188"
+            - "--disable-auto-launch"
+            - "--extra-model-paths-config"
+            - "/etc/comfyui/extra_model_paths.yaml"
+            - "--input-directory"
+            - "/mnt/media/input"
+            - "--output-directory"
+            - "/mnt/media/output"
+            - "--user-directory"
+            - "/mnt/media/user"
+            - "--temp-directory"
+            - "/tmp/comfyui-local/temp"
+            - "--previews-directory"
+            - "/tmp/comfyui-local/previews"
+            - "--database-url"
+            - "sqlite:////tmp/comfyui-local/comfyui.db"
+          ports:
+            - containerPort: 8188
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+          volumeMounts:
+            - name: comfyui-models
+              mountPath: /mnt/models
+              readOnly: true
+            - name: comfyui-media
+              mountPath: /mnt/media
+            - name: extra-model-paths
+              mountPath: /etc/comfyui/extra_model_paths.yaml
+              subPath: extra_model_paths.yaml
+              readOnly: true
+            - name: comfyui-local
+              mountPath: /tmp/comfyui-local
+      volumes:
+        - name: comfyui-models
+          persistentVolumeClaim:
+            claimName: comfyui-models
+            readOnly: true
+        - name: comfyui-media
+          persistentVolumeClaim:
+            claimName: comfyui-media
+        - name: extra-model-paths
+          configMap:
+            name: comfyui-extra-model-paths
+        - name: comfyui-local
+          emptyDir: {}
+```
+
+<Note>
+  **Operational notes for shared NFS storage:**
+  - **SQLite database isolation**: `--database-url` defaults to `comfyui.db` inside `--user-directory`. When multiple replicas share `--user-directory` over NFS, point `--database-url` to pod-local storage (as shown above) or an external database so pods do not contend on one SQLite file.
+  - **Atomic model updates**: Write updated `.safetensors` files to a temporary filename and rename (`mv`) atomically instead of overwriting an active file in place. If you need to avoid `mmap` over network storage, add `--disable-mmap`.
+  - **Background asset scanning**: Keep `--enable-assets` and `--enable-asset-hashing` off (the default) on shared multi-replica model volumes so every replica does not concurrently hash the entire model library at startup.
+</Note>
 ## Next step: run workflows against it
 
 A self-hosted deployment can be called in two ways:
