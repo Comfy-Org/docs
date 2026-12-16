@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import {
   isOpaqueBody,
   isQueuedOnly,
@@ -32,9 +33,12 @@ import {
 } from "./gen-code-pages.ts";
 import {
   createLocaleCtx,
+  englishSourceHash,
+  localePageNeedsRender,
   pageMatchesOnly,
   parseOnlyArg,
   partitionOnlyArg,
+  readTranslationSourceHash,
   withLocaleCtx,
 } from "../i18n/code-page-locale.ts";
 import { proseCacheKey, type ProseCache } from "../i18n/code-page-prose.ts";
@@ -1148,5 +1152,127 @@ describe("locale-aware code page generation", () => {
     withLocaleCtx(ctx, () => renderDerivedPage(model, loadModelSchema(model)!));
     expect(ctx.pending.size).toBeGreaterThan(0);
     expect([...ctx.pending].some((s) => /thread colors/i.test(s))).toBe(true);
+  });
+
+  test("pageMatchesOnly matches any curated variant model id", () => {
+    const only = new Set(["vertexai/gemini-2.5-flash"]);
+    expect(
+      pageMatchesOnly(
+        "development/comfy-router/models/google/gemini/code",
+        [
+          "vertexai/gemini-3.1-pro-preview",
+          "vertexai/gemini-3.5-flash",
+          "vertexai/gemini-2.5-pro",
+          "vertexai/gemini-2.5-flash",
+        ],
+        only
+      )
+    ).toBe(true);
+    expect(
+      pageMatchesOnly(
+        "development/comfy-router/models/google/gemini/code",
+        ["vertexai/gemini-3.1-pro-preview"],
+        only
+      )
+    ).toBe(false);
+  });
+
+  test("ja/zh setup without request example does not duplicate the snippet sentence", () => {
+    // Pick a derived model with no request example (unauthored / no example body).
+    const candidates = ["openai/gpt-image-1", "bfl/flux-pro", "hi3d/embroidery"];
+    let found = false;
+    for (const model of candidates) {
+      const schema = loadModelSchema(model);
+      if (!schema) continue;
+      // Force the no-example branch by clearing the example if present via a local copy.
+      const s = { ...schema, inputExample: undefined as undefined };
+      for (const lang of ["ja", "zh"] as const) {
+        const cache = seedProseCacheFromRender(lang, () => renderDerivedPage(model, s as typeof schema));
+        const page = withLocaleCtx(createLocaleCtx(lang, { cache, fillMode: false }), () =>
+          renderDerivedPage(model, s as typeof schema)
+        );
+        const snippetClause =
+          lang === "ja"
+            ? "Python と TypeScript のスニペット"
+            : "Python 和 TypeScript 代码片段";
+        const clientsClause =
+          lang === "ja" ? "Python では `pip install" : "Python 请运行 `pip install";
+        const snippetHits = page.split(snippetClause).length - 1;
+        expect(snippetHits).toBe(0);
+        expect(page).toContain(clientsClause);
+        found = true;
+      }
+      if (found) break;
+    }
+    expect(found).toBe(true);
+  });
+
+  test("opaque output descriptions route through prose()", () => {
+    const english = "Raw audio bytes. The encoding follows the requested output_format.";
+    const schema = modelSchema(BINARY_200);
+    expect(isOpaqueBody(schema.output, schema.components)).toBe(true);
+    const cache = cacheFromPairs("es", [[english, "ES_OPAQUE_DESC"]]);
+    const fields = withLocaleCtx(createLocaleCtx("es", { cache, fillMode: false }), () =>
+      outputSchemaFields(schema)
+    );
+    expect(fields).toContain("ES_OPAQUE_DESC");
+    expect(fields).not.toContain(english);
+  });
+
+  test("localePageNeedsRender: up-to-date hash is untouched; missing file needs render", () => {
+    const en = "---\ntitle: T\n---\n\nHello.\n";
+    const hash = englishSourceHash(en);
+    const root = mkdtempSync(join(tmpdir(), "locale-fresh-"));
+    try {
+      const out = join(root, "es/page.mdx");
+      expect(localePageNeedsRender(out, en)).toBe(true);
+      mkdirSync(dirname(out), { recursive: true });
+      writeFileSync(out, `---\ntranslationSourceHash: ${hash}\ntitle: T\n---\n\nHola.\n`);
+      expect(readTranslationSourceHash(readFileSync(out, "utf8"))).toBe(hash);
+      expect(localePageNeedsRender(out, en)).toBe(false);
+      expect(localePageNeedsRender(out, en, { force: true })).toBe(true);
+      expect(localePageNeedsRender(out, en + "\nchanged\n")).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("locale update-only CLI: missing cache skips (exit 0); --check fails; dry-run skips fill", () => {
+    const gen = join(ROOT, ".github/scripts/snippets/gen-code-pages.ts");
+    // ja has no committed prose cache. --force makes the page dirty so render hits the miss.
+    const skip = Bun.spawnSync(
+      ["bun", gen, "--lang", "ja", "--only", "hi3d/embroidery", "--force"],
+      { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
+    );
+    expect(skip.exitCode).toBe(0);
+    const skipOut = `${skip.stdout.toString()}${skip.stderr.toString()}`;
+    expect(skipOut).toMatch(/skip ja\/.*embroidery|missing prose cache/i);
+
+    const check = Bun.spawnSync(
+      ["bun", gen, "--lang", "ja", "--only", "hi3d/embroidery", "--force", "--check"],
+      { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
+    );
+    expect(check.exitCode).toBe(1);
+
+    // Up-to-date (no --force): leave the page alone and exit 0.
+    const fresh = Bun.spawnSync(
+      ["bun", gen, "--lang", "ja", "--only", "hi3d/embroidery"],
+      { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
+    );
+    expect(fresh.exitCode).toBe(0);
+    expect(fresh.stdout.toString()).toMatch(/up-to-date/i);
+
+    // --dry-run with --fill-translations must not create/update a ja cache file.
+    const cachePath = join(ROOT, ".github/scripts/i18n/cache/code-pages.ja.json");
+    const existed = existsSync(cachePath);
+    const before = existed ? readFileSync(cachePath) : null;
+    const dry = Bun.spawnSync(
+      ["bun", gen, "--lang", "ja", "--only", "hi3d/embroidery", "--fill-translations", "--dry-run"],
+      { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
+    );
+    expect(dry.exitCode).toBe(0);
+    expect(dry.stdout.toString()).toMatch(/dry-run/i);
+    if (!existed) expect(existsSync(cachePath)).toBe(false);
+    else expect(Buffer.compare(readFileSync(cachePath), before!)).toBe(0);
   });
 });

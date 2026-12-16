@@ -55,6 +55,8 @@ export type CodePageChrome = {
   formatLabel: string;
   tabWait: string;
   tabQueue: string;
+  /** Key-export sentence only (no SDK/snippet clause). */
+  setupKeyExport: string;
   /** Full setup paragraph when request snippets are present. */
   setupWithSnippets: string;
   /** Clients sentence when there is no runnable example. */
@@ -103,8 +105,29 @@ export type CodePageChrome = {
   servingIntro: string;
   servingStrict: string;
   comfyDefault: string;
+  /** Parenthetical after Comfy in the serving-provider row, e.g. `(default)`. */
+  defaultParen: string;
   /** `, as `{id}`` fragment after the provider name */
   asAlias: string;
+  // ---- serving-provider limit bullets (numbers/units stay verbatim)
+  limitsLabel: string;
+  secondsUnit: string;
+  /** Parenthetical default for a duration, e.g. `(default {n})`. */
+  durationDefaultParen: string;
+  aspectRatioLabel: string;
+  orWord: string;
+  /** `Rejected with `{code}`` */
+  rejectedWith: string;
+  rejected: string;
+  /**
+   * Fallback when the leg retries on the default provider.
+   * Tokens: `{label}`, `{target}`, `{optOut}` (already localized clause or "").
+   */
+  fallbackRetry: string;
+  /** Fallback when the leg does not retry. Tokens: `{label}`, `{target}`. */
+  fallbackNoRetry: string;
+  /** Opt-out clause for fallbackRetry. Tokens: `{opt_out}`. */
+  fallbackOptOut: string;
   variantHeading: string;
   fieldsFollowProvider: string;
   routerReturnsNative: string;
@@ -178,6 +201,8 @@ const EN: CodePageChrome = {
   formatLabel: "Format:",
   tabWait: "Wait for the result",
   tabQueue: "Queue and collect later",
+  setupKeyExport:
+    "Create a key in [your Comfy workspace](https://platform.comfy.org/profile/api-keys?onboarding=router) and export it as `COMFY_API_KEY`.",
   setupWithSnippets:
     "Create a key in [your Comfy workspace](https://platform.comfy.org/profile/api-keys?onboarding=router) and export it as `COMFY_API_KEY`. The Python and TypeScript snippets use the Comfy SDKs (`pip install comfy-sdk` and `npm install @comfyorg/sdk`); the cURL snippet is the same call over raw HTTP.",
   setupNoExampleClients:
@@ -221,7 +246,19 @@ const EN: CodePageChrome = {
   servingStrict:
     "`strict_mode` defaults to false, so Router translates the native request body documented on this page into the provider's own schema and translates the response back. See {routingParams} in the API reference, and [Serving providers]({providersUrl}) for every model routed this way.",
   comfyDefault: "Comfy",
+  defaultParen: "(default)",
   asAlias: ", as `{id}`",
+  limitsLabel: "Limits",
+  secondsUnit: "seconds",
+  durationDefaultParen: "(default {n})",
+  aspectRatioLabel: "aspect ratio",
+  orWord: "or",
+  rejectedWith: "Rejected with `{code}`",
+  rejected: "Rejected",
+  fallbackRetry:
+    "Fallback: if {label} fails, the request retries once on {target} (the default provider).{optOut} Rejected inputs and BYOK requests don't fall back.",
+  fallbackNoRetry: "Fallback: if {label} fails, the request is not retried on {target}.",
+  fallbackOptOut: " Send `{opt_out}` to opt out.",
   variantHeading: "#### `{name}` variant",
   fieldsFollowProvider:
     "_Fields follow {possessive} published API specification and are checked against it in CI. Router's own schema for this model is not published yet, so requests are forwarded to the provider unvalidated._",
@@ -335,6 +372,8 @@ const ES: CodePageChrome = {
   formatLabel: "Formato:",
   tabWait: "Esperar el resultado",
   tabQueue: "Encolar y recoger más tarde",
+  setupKeyExport:
+    "Crea una clave en [tu espacio de trabajo de Comfy](https://platform.comfy.org/profile/api-keys?onboarding=router) y expórtala como `COMFY_API_KEY`.",
   setupWithSnippets:
     "Crea una clave en [tu espacio de trabajo de Comfy](https://platform.comfy.org/profile/api-keys?onboarding=router) y expórtala como `COMFY_API_KEY`. Los fragmentos de Python y TypeScript usan los SDK de Comfy (`pip install comfy-sdk` y `npm install @comfyorg/sdk`); el fragmento de cURL es la misma llamada mediante HTTP sin procesar.",
   setupNoExampleClients:
@@ -375,7 +414,19 @@ const ES: CodePageChrome = {
     "Este modelo lo sirve Comfy Router directamente, salvo que la solicitud nombre otro proveedor. Los proveedores de abajo también lo sirven, en el mismo endpoint y con el mismo ID de modelo, seleccionados con el parámetro de consulta `model_provider`.",
   servingStrict:
     "`strict_mode` vale false por defecto, así que Router traduce el cuerpo de solicitud nativo documentado en esta página al esquema propio del proveedor y traduce la respuesta de vuelta. Consulta {routingParams} en la referencia de API, y [Proveedores de servicio]({providersUrl}) para cada modelo enrutado de esta forma.",
+  defaultParen: "(predeterminado)",
   asAlias: ", como `{id}`",
+  limitsLabel: "Límites",
+  secondsUnit: "segundos",
+  durationDefaultParen: "({n} de forma predeterminada)",
+  aspectRatioLabel: "relación de aspecto",
+  orWord: "o",
+  rejectedWith: "Rechazado con `{code}`",
+  rejected: "Rechazado",
+  fallbackRetry:
+    "Respaldo: si {label} falla, la solicitud se reintenta una vez en {target} (el proveedor predeterminado).{optOut} Las entradas rechazadas y las solicitudes BYOK no recurren al respaldo.",
+  fallbackNoRetry: "Respaldo: si {label} falla, la solicitud no se reintenta en {target}.",
+  fallbackOptOut: " Envía `{opt_out}` para desactivarlo.",
   variantHeading: "#### Variante `{name}`",
   fieldsFollowProvider:
     "_Los campos siguen la especificación de API publicada de {possessive} y se comprueban contra ella en CI. El esquema propio de Router para este modelo aún no está publicado, así que las solicitudes se reenvían al proveedor sin validar._",
@@ -437,6 +488,8 @@ const DE: CodePageChrome = {
   formatLabel: "Format:",
   tabWait: "Auf das Ergebnis warten",
   tabQueue: "In die Warteschlange stellen und später abholen",
+  setupKeyExport:
+    "Erstellen Sie einen Schlüssel in [Ihrem Comfy-Workspace](https://platform.comfy.org/profile/api-keys?onboarding=router) und exportieren Sie ihn als `COMFY_API_KEY`.",
   setupWithSnippets:
     "Erstellen Sie einen Schlüssel in [Ihrem Comfy-Workspace](https://platform.comfy.org/profile/api-keys?onboarding=router) und exportieren Sie ihn als `COMFY_API_KEY`. Die Python- und TypeScript-Snippets verwenden die Comfy SDKs (`pip install comfy-sdk` und `npm install @comfyorg/sdk`); das cURL-Snippet ist derselbe Aufruf über reines HTTP.",
   setupNoExampleClients:
@@ -477,7 +530,19 @@ const DE: CodePageChrome = {
     "Dieses Modell wird von Comfy Router direkt bedient, sofern die Anfrage keinen anderen Anbieter nennt. Die Anbieter unten bedienen es ebenfalls, auf demselben Endpunkt und mit derselben Modell-ID, ausgewählt über den Query-Parameter `model_provider`.",
   servingStrict:
     "`strict_mode` ist standardmäßig false, sodass Router den auf dieser Seite dokumentierten nativen Anfragebody in das Schema des Anbieters übersetzt und die Antwort zurückübersetzt. Siehe {routingParams} in der API-Referenz und [Anbieter]({providersUrl}) für jedes so geroutete Modell.",
+  defaultParen: "(Standard)",
   asAlias: ", als `{id}`",
+  limitsLabel: "Grenzen",
+  secondsUnit: "Sekunden",
+  durationDefaultParen: "(Standard {n})",
+  aspectRatioLabel: "Seitenverhältnis",
+  orWord: "oder",
+  rejectedWith: "Abgelehnt mit `{code}`",
+  rejected: "Abgelehnt",
+  fallbackRetry:
+    "Fallback: Wenn {label} fehlschlägt, wird die Anfrage einmal auf {target} (dem Standardanbieter) wiederholt.{optOut} Bei abgelehnten Eingängen und BYOK-Anfragen greift kein Fallback.",
+  fallbackNoRetry: "Fallback: Wenn {label} fehlschlägt, wird die Anfrage nicht auf {target} wiederholt.",
+  fallbackOptOut: " Senden Sie `{opt_out}`, um dies zu deaktivieren.",
   variantHeading: "#### Variante `{name}`",
   modelsTitle: "Comfy Router-Modelle",
   modelsSidebar: "Alle Modelle",
@@ -535,6 +600,8 @@ const RU: CodePageChrome = {
   formatLabel: "Формат:",
   tabWait: "Дождаться результата",
   tabQueue: "Поставить в очередь и забрать позже",
+  setupKeyExport:
+    "Создайте ключ в [вашем рабочем пространстве Comfy](https://platform.comfy.org/profile/api-keys?onboarding=router) и экспортируйте его как `COMFY_API_KEY`.",
   setupWithSnippets:
     "Создайте ключ в [вашем рабочем пространстве Comfy](https://platform.comfy.org/profile/api-keys?onboarding=router) и экспортируйте его как `COMFY_API_KEY`. Фрагменты кода на Python и TypeScript используют Comfy SDK (`pip install comfy-sdk` и `npm install @comfyorg/sdk`); фрагмент cURL выполняет тот же вызов через обычный HTTP.",
   setupNoExampleClients:
@@ -575,7 +642,19 @@ const RU: CodePageChrome = {
     "Эту модель обслуживает Comfy Router напрямую, если в запросе не указан другой провайдер. Провайдеры ниже тоже обслуживают её, на том же эндпоинте и с тем же ID модели, выбираемым параметром запроса `model_provider`.",
   servingStrict:
     "`strict_mode` по умолчанию false, поэтому Router переводит нативное тело запроса с этой страницы в схему провайдера и переводит ответ обратно. См. {routingParams} в справочнике API и [Провайдеры обслуживания]({providersUrl}) для каждой модели с таким маршрутом.",
+  defaultParen: "(по умолчанию)",
   asAlias: ", как `{id}`",
+  limitsLabel: "Ограничения",
+  secondsUnit: "секунд",
+  durationDefaultParen: "(по умолчанию {n})",
+  aspectRatioLabel: "соотношение сторон",
+  orWord: "или",
+  rejectedWith: "Отклонено с `{code}`",
+  rejected: "Отклонено",
+  fallbackRetry:
+    "Резервный провайдер: если {label} завершается ошибкой, запрос один раз повторяется на {target} (провайдер по умолчанию).{optOut} Для отклонённых входов и запросов BYOK переход на резервный провайдер не выполняется.",
+  fallbackNoRetry: "Резервный провайдер: если {label} завершается ошибкой, запрос на {target} не повторяется.",
+  fallbackOptOut: " Чтобы отказаться, отправьте `{opt_out}`.",
   variantHeading: "#### Вариант `{name}`",
   modelsTitle: "Модели Comfy Router",
   modelsSidebar: "Все модели",
@@ -633,6 +712,8 @@ const JA: CodePageChrome = {
   formatLabel: "フォーマット:",
   tabWait: "結果を待つ",
   tabQueue: "キューに送信して後で収集する",
+  setupKeyExport:
+    "[Comfy ワークスペース](https://platform.comfy.org/profile/api-keys?onboarding=router)でキーを作成し、`COMFY_API_KEY` としてエクスポートします。",
   setupWithSnippets:
     "[Comfy ワークスペース](https://platform.comfy.org/profile/api-keys?onboarding=router)でキーを作成し、`COMFY_API_KEY` としてエクスポートします。Python と TypeScript のスニペットは Comfy SDK（`pip install comfy-sdk` と `npm install @comfyorg/sdk`）を使用します。cURL スニペットは同じ呼び出しを生の HTTP で行います。",
   setupNoExampleClients:
@@ -673,7 +754,19 @@ const JA: CodePageChrome = {
     "このモデルは、リクエストが別のプロバイダーを指定しない限り Comfy Router が直接提供します。以下のプロバイダーも同じエンドポイントと同じモデル ID で提供し、`model_provider` クエリパラメータで選択します。",
   servingStrict:
     "`strict_mode` のデフォルトは false です。Router はこのページに記載のネイティブリクエストボディをプロバイダー固有のスキーマに変換し、レスポンスを戻します。API リファレンスの {routingParams}、およびこの方法でルーティングされるすべてのモデルについては [提供プロバイダー]({providersUrl}) を参照してください。",
+  defaultParen: "（デフォルト）",
   asAlias: "、`{id}` として",
+  limitsLabel: "制限",
+  secondsUnit: "秒",
+  durationDefaultParen: "（デフォルト {n}）",
+  aspectRatioLabel: "アスペクト比",
+  orWord: "または",
+  rejectedWith: "`{code}` で拒否される項目",
+  rejected: "拒否",
+  fallbackRetry:
+    "フォールバック: {label} が失敗した場合、リクエストは {target}（デフォルトのプロバイダー）で 1 回だけ再試行されます。{optOut}拒否された入力と BYOK リクエストはフォールバックしません。",
+  fallbackNoRetry: "フォールバック: {label} が失敗した場合、リクエストは {target} では再試行されません。",
+  fallbackOptOut: "オプトアウトするには `{opt_out}` を送信してください。",
   variantHeading: "#### `{name}` バリアント",
   modelsTitle: "Comfy Router モデル",
   modelsSidebar: "すべてのモデル",
@@ -722,6 +815,8 @@ const ZH: CodePageChrome = {
   formatLabel: "格式：",
   tabWait: "等待结果",
   tabQueue: "排队并稍后收集",
+  setupKeyExport:
+    "在 [你的 Comfy 工作区](https://platform.comfy.org/profile/api-keys?onboarding=router) 中创建密钥，并将其导出为 `COMFY_API_KEY`。",
   setupWithSnippets:
     "在 [你的 Comfy 工作区](https://platform.comfy.org/profile/api-keys?onboarding=router) 中创建密钥，并将其导出为 `COMFY_API_KEY`。Python 和 TypeScript 代码片段使用 Comfy SDK（`pip install comfy-sdk` 和 `npm install @comfyorg/sdk`）；cURL 代码片段是通过原始 HTTP 完成的相同调用。",
   setupNoExampleClients:
@@ -760,7 +855,19 @@ const ZH: CodePageChrome = {
     "除非请求指定其他提供商，否则此模型由 Comfy Router 直接提供。下列提供商也可在同一端点、同一模型 ID 上提供服务，通过 `model_provider` 查询参数选择。",
   servingStrict:
     "`strict_mode` 默认为 false，因此 Router 会将本页记录的原生请求体转换成提供商自己的 Schema，再把响应转换回来。参见 API 参考中的 {routingParams}，以及 [服务提供商]({providersUrl}) 了解按此方式路由的每个模型。",
+  defaultParen: "（默认）",
   asAlias: "，即 `{id}`",
+  limitsLabel: "限制",
+  secondsUnit: "秒",
+  durationDefaultParen: "（默认 {n}）",
+  aspectRatioLabel: "宽高比",
+  orWord: "或",
+  rejectedWith: "拒绝原因 `{code}`",
+  rejected: "拒绝",
+  fallbackRetry:
+    "回退：如果 {label} 失败，请求会在 {target}（默认提供商）上重试一次。{optOut}被拒绝的输入和 BYOK 请求不会回退。",
+  fallbackNoRetry: "回退：如果 {label} 失败，请求不会在 {target} 上重试。",
+  fallbackOptOut: "发送 `{opt_out}` 可选择退出回退。",
   variantHeading: "#### `{name}` 变体",
   modelsTitle: "Comfy Router 模型",
   modelsSidebar: "所有模型",
@@ -818,6 +925,8 @@ const KO: CodePageChrome = {
   formatLabel: "형식:",
   tabWait: "결과 기다리기",
   tabQueue: "대기열에 넣고 나중에 수집",
+  setupKeyExport:
+    "[Comfy 워크스페이스](https://platform.comfy.org/profile/api-keys?onboarding=router)에서 키를 생성하고 `COMFY_API_KEY`로 내보내세요.",
   setupWithSnippets:
     "[Comfy 워크스페이스](https://platform.comfy.org/profile/api-keys?onboarding=router)에서 키를 생성하고 `COMFY_API_KEY`로 내보내세요. Python 및 TypeScript 스니펫은 Comfy SDK(`pip install comfy-sdk`, `npm install @comfyorg/sdk`)를 사용하며, cURL 스니펫은 원시 HTTP로 같은 호출을 수행합니다.",
   setupNoExampleClients:
@@ -858,7 +967,19 @@ const KO: CodePageChrome = {
     "요청이 다른 공급자를 지정하지 않는 한 이 모델은 Comfy Router가 직접 제공합니다. 아래 공급자도 같은 엔드포인트와 같은 모델 ID로 제공하며, `model_provider` 쿼리 파라미터로 선택합니다.",
   servingStrict:
     "`strict_mode` 기본값은 false이므로 Router는 이 페이지에 문서화된 네이티브 요청 본문을 공급자 스키마로 변환하고 응답을 다시 변환합니다. API 레퍼런스의 {routingParams}와, 이렇게 라우팅되는 모든 모델은 [제공 공급자]({providersUrl})를 보세요.",
+  defaultParen: "(기본)",
   asAlias: ", `{id}`로",
+  limitsLabel: "제한",
+  secondsUnit: "초",
+  durationDefaultParen: "(기본값 {n})",
+  aspectRatioLabel: "가로세로 비율",
+  orWord: "또는",
+  rejectedWith: "`{code}`(으)로 거부",
+  rejected: "거부됨",
+  fallbackRetry:
+    "폴백: {label}이(가) 실패하면 요청은 {target}(기본 공급자)에서 한 번 재시도됩니다.{optOut} 거부된 입력과 BYOK 요청은 폴백되지 않습니다.",
+  fallbackNoRetry: "폴백: {label}이(가) 실패하면 요청은 {target}에서 재시도되지 않습니다.",
+  fallbackOptOut: " 옵트아웃하려면 `{opt_out}`을(를) 보내세요.",
   variantHeading: "#### `{name}` 변형",
   modelsTitle: "Comfy Router 모델",
   modelsSidebar: "모든 모델",

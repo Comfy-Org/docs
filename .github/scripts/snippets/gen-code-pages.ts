@@ -31,6 +31,7 @@ import {
   formatQueuedOnlyWarning,
   getLocaleCtx,
   isLocalized,
+  localePageNeedsRender,
   localePagePath,
   markdownLink,
   modalityWord,
@@ -42,6 +43,7 @@ import {
   prose,
   translationMeta,
   withLocaleCtx,
+  MissingProseCacheError,
   type LocaleRenderCtx,
 } from "../i18n/code-page-locale.ts";
 import { fillProseCache, loadProseCache, saveProseCache } from "../i18n/code-page-prose.ts";
@@ -551,7 +553,7 @@ function deliveryTabs(model: string, sync: string, queued: string): string {
 ${sync}
   </Tab>
   <Tab title="Queue and collect later">
-${queueNotice.body}The same body, sent to \`POST ${BASE_URL}${ROUTE}/${model}/requests\`. Router answers \`201\` with a \`request_id\` as soon as the run is admitted, and the result is collected once it is ready, from this process or another one. [Queued delivery](/development/comfy-router/queue) walks through status, cancellation and collection.
+${queueNotice().body}The same body, sent to \`POST ${BASE_URL}${ROUTE}/${model}/requests\`. Router answers \`201\` with a \`request_id\` as soon as the run is admitted, and the result is collected once it is ready, from this process or another one. [Queued delivery](/development/comfy-router/queue) walks through status, cancellation and collection.
 
 ${queued}
   </Tab>
@@ -567,7 +569,7 @@ ${queued}
 ${sync}
   </Tab>
   <Tab title="${c.tabQueue}">
-${queueNotice.body}${lead}
+${queueNotice().body}${lead}
 
 ${queued}
   </Tab>
@@ -612,7 +614,7 @@ export function queuedOnlyNotice(models: string[], withSnippets = true): string 
 function delivery(model: string, sync: string, queued: string, queuedOnly: boolean): string {
   if (!queuedOnly) return deliveryTabs(model, sync, queued);
   const answers = isLocalized() ? chrome().answers201 : "Router answers `201` with a `request_id` as soon as the run is admitted, and the result is collected once it is ready, from this process or another one.";
-  return `${queueNotice.body}${answers}
+  return `${queueNotice().body}${answers}
 
 ${queued}`;
 }
@@ -1090,7 +1092,7 @@ export function outputSchemaFields(s: ModelSchema, docBase?: string): string {
   if (!isOpaqueBody(s.output, s.components)) return schemaFields(s.output, s.components, "response", docBase);
   const root = deref(s.output, s.components);
   const description = root.description
-    ? mdxText(resolveProviderLinks(String(root.description).trim(), docBase))
+    ? mdxText(resolveProviderLinks(prose(String(root.description).trim()), docBase))
     : " ";
   const name = attr(s.outputMediaType ?? "application/json");
   return `<ResponseField name="${name}" type="${attr(typeLabel(s.output, s.components))}">\n  ${description}\n</ResponseField>`;
@@ -1136,8 +1138,12 @@ export function opaqueOutputExample(s: ModelSchema): string {
 /** One model on a page, with whatever alternate serving providers its document lists. */
 type NativeLegs = { model: string; legs: AltProvider[] };
 
-/** `a`, `a or b`, `a, b or c`. */
-const orList = (items: string[]) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} or ${items.at(-1)}`);
+/** `a`, `a or b`, `a, b or c` (localized conjunction when rendering a locale page). */
+const orList = (items: string[]) => {
+  if (items.length < 2) return items.join("");
+  const conj = isLocalized() ? chrome().orWord : "or";
+  return `${items.slice(0, -1).join(", ")} ${conj} ${items.at(-1)}`;
+};
 
 function rejectedInput(r: RejectedInput): string {
   const code = (v: string) => `\`${v}\``;
@@ -1161,23 +1167,51 @@ export function legLimitLines(leg: AltProvider): string[] {
   const accepts: string[] = [];
   const formats = [...(l.resolutions ?? []), ...(l.audio ?? [])];
   if (formats.length) accepts.push(formats.join(", "));
+  const loc = isLocalized();
+  const c = loc ? chrome() : null;
   if (l.duration_seconds) {
     const { min, max, default: dflt } = l.duration_seconds;
-    accepts.push(`${min === max ? min : `${min}–${max}`} seconds${dflt === undefined ? "" : ` (default ${dflt})`}`);
+    const range = min === max ? String(min) : `${min}–${max}`;
+    if (!loc) {
+      accepts.push(`${range} seconds${dflt === undefined ? "" : ` (default ${dflt})`}`);
+    } else {
+      const unit = c!.secondsUnit;
+      const def = dflt === undefined ? "" : ` ${fill(c!.durationDefaultParen, { n: String(dflt) })}`;
+      accepts.push(`${range} ${unit}${def}`);
+    }
   }
-  if (l.aspect_ratios) accepts.push(`aspect ratio ${orList(l.aspect_ratios)}`);
-  if (accepts.length) lines.push(`Limits: ${accepts.join("; ")}`);
+  if (l.aspect_ratios) {
+    accepts.push(
+      loc ? `${c!.aspectRatioLabel} ${orList(l.aspect_ratios)}` : `aspect ratio ${orList(l.aspect_ratios)}`
+    );
+  }
+  if (accepts.length) {
+    lines.push(loc ? `${c!.limitsLabel}: ${accepts.join("; ")}` : `Limits: ${accepts.join("; ")}`);
+  }
   if (l.rejected_inputs) {
-    const how = l.rejected_with ? `Rejected with \`${l.rejected_with}\`` : "Rejected";
+    const how = l.rejected_with
+      ? loc
+        ? fill(c!.rejectedWith, { code: l.rejected_with })
+        : `Rejected with \`${l.rejected_with}\``
+      : loc
+        ? c!.rejected
+        : "Rejected";
     lines.push(`${how}: ${l.rejected_inputs.map(rejectedInput).join(", ")}`);
   }
   if (l.fallback) {
     const target = providerLabel(l.fallback.provider);
-    lines.push(
-      l.fallback.default
-        ? `Fallback: if ${label} fails, the request retries once on ${target} (the default provider).${l.fallback.opt_out ? ` Send \`${l.fallback.opt_out}\` to opt out.` : ""} Rejected inputs and BYOK requests don't fall back.`
-        : `Fallback: if ${label} fails, the request is not retried on ${target}.`
-    );
+    if (!loc) {
+      lines.push(
+        l.fallback.default
+          ? `Fallback: if ${label} fails, the request retries once on ${target} (the default provider).${l.fallback.opt_out ? ` Send \`${l.fallback.opt_out}\` to opt out.` : ""} Rejected inputs and BYOK requests don't fall back.`
+          : `Fallback: if ${label} fails, the request is not retried on ${target}.`
+      );
+    } else if (l.fallback.default) {
+      const optOut = l.fallback.opt_out ? fill(c!.fallbackOptOut, { opt_out: l.fallback.opt_out }) : "";
+      lines.push(fill(c!.fallbackRetry, { label, target, optOut }));
+    } else {
+      lines.push(fill(c!.fallbackNoRetry, { label, target }));
+    }
   }
   return lines.map((line) => `  - ${line}`);
 }
@@ -1196,7 +1230,7 @@ export function servingProvidersSection(natives: NativeLegs[]): string {
   if (!withLegs.length) return "";
   const rows = (n: NativeLegs) =>
     [
-      `- **${isLocalized() ? chrome().comfyDefault : "Comfy"}** (default): ${callExample(n.model)}`,
+      `- **${isLocalized() ? chrome().comfyDefault : "Comfy"}** ${isLocalized() ? chrome().defaultParen : "(default)"}: ${callExample(n.model)}`,
       // A leg with no `model_id` is reachable only through `model_provider`, so
       // it gets no "as <id>": naming its held-back catalog id would publish it.
       ...n.legs.flatMap((leg) => [
@@ -1366,33 +1400,51 @@ function variantsShareSections(spec: Spec): boolean {
 }
 
 /**
+ * Resolve a rollout notice snippet path for the active locale.
+ * Prefer `/snippets/<lang>/comfy-router/...` when that file exists; otherwise
+ * fall back to the English snippet (only when the English file is present).
+ * A locale without a localized notice and without an English notice emits nothing.
+ */
+function noticeSnippetImport(
+  englishRel: string,
+  importName: string
+): { imports: string; body: string; component: string } {
+  const empty = { imports: "", body: "", component: importName };
+  if (!existsSync(join(ROOT, englishRel))) return empty;
+  const ctx = getLocaleCtx();
+  let importPath = `/${englishRel}`;
+  if (ctx && ctx.lang !== "en") {
+    const localizedRel = englishRel.replace(/^snippets\//, `snippets/${ctx.lang}/`);
+    // Fall back to English only when the localized file is absent on disk.
+    if (existsSync(join(ROOT, localizedRel))) importPath = `/${localizedRel}`;
+  }
+  return {
+    imports: `import ${importName} from "${importPath}";\n`,
+    body: importName === "RouterPreviewNotice" ? `\n<${importName} />\n` : `<${importName} />\n\n`,
+    component: importName,
+  };
+}
+
+/**
  * The preview banner is rendered while `snippets/comfy-router/preview-notice.mdx`
  * exists, and disappears from every page the moment that file is deleted. The
  * notice is a rollout artifact ("Router is not GA, these routes answer 404"), so
  * tying it to the snippet's existence means retiring it is one `rm` plus a
  * regen, rather than an edit to this template and 100+ generated pages that must
- * land in the same commit.
+ * land in the same commit. Localized pages pick `snippets/<lang>/...` when present.
  */
-const previewNotice = (() => {
-  const present = existsSync(join(ROOT, PREVIEW_NOTICE));
-  return {
-    imports: present ? `import RouterPreviewNotice from "/${PREVIEW_NOTICE}";\n` : "",
-    body: present ? "\n<RouterPreviewNotice />\n" : "",
-  };
-})();
+function previewNotice(): { imports: string; body: string } {
+  return noticeSnippetImport(PREVIEW_NOTICE, "RouterPreviewNotice");
+}
 
 /**
  * As `previewNotice`: the queued-delivery rollout note at the top of every
  * "Queue and collect later" tab, rendered while its snippet exists and retired
  * with one `rm` plus a regen once the queue is on for everyone.
  */
-const queueNotice = (() => {
-  const present = existsSync(join(ROOT, QUEUE_NOTICE));
-  return {
-    imports: present ? `import QueuedDeliveryNotice from "/${QUEUE_NOTICE}";\n` : "",
-    body: present ? "<QueuedDeliveryNotice />\n\n" : "",
-  };
-})();
+function queueNotice(): { imports: string; body: string } {
+  return noticeSnippetImport(QUEUE_NOTICE, "QueuedDeliveryNotice");
+}
 
 /**
  * Docs-local notices for individual models, keyed by Router model id and rendered
@@ -1511,10 +1563,10 @@ sidebarTitle: ${JSON.stringify(spec.name)}
 
 ${genComment}
 
-${previewNotice.imports}${queueNotice.imports}import RouterCodeFooter from "${footerImportPath()}";
+${previewNotice().imports}${queueNotice().imports}import RouterCodeFooter from "${footerImportPath()}";
 
 ${intro}
-${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${queuedOnlyNotice(spec.variants.map((v) => v.model).filter((model) => loadModelSchema(model)?.queuedOnly))}${modelNotices(spec.variants.map((v) => v.model))}${modelLinkNotes(spec.variants.map((v) => v.model))}
+${modalities ? `\n${modalities}\n` : ""}${previewNotice().body}${queuedOnlyNotice(spec.variants.map((v) => v.model).filter((model) => loadModelSchema(model)?.queuedOnly))}${modelNotices(spec.variants.map((v) => v.model))}${modelLinkNotes(spec.variants.map((v) => v.model))}
 ${body}
 
 <RouterCodeFooter />
@@ -1627,11 +1679,10 @@ export function renderDerivedPage(model: string, s: ModelSchema): string {
           : `For Python, run \`pip install comfy-sdk\`. For TypeScript, run \`npm install @comfyorg/sdk\`. cURL uses raw HTTP.`
       }`;
     }
+    // setupKeyExport is the key sentence alone; never split setupWithSnippets on
+    // ASCII "." (ja/zh end with 。 and would keep the snippet clause then duplicate).
     if (requestExample) return c!.setupWithSnippets;
-    const full = c!.setupWithSnippets;
-    const cut = full.search(/\.\s+(The Python|Python |Los fragmentos|Die Python|Фрагменты|Python と|Python 和|Python 및)/);
-    const prefix = cut > 0 ? full.slice(0, cut + 1) : `${full.split(/(?<=\.)\s+/)[0]!}.`;
-    return `${prefix} ${c!.setupNoExampleClients}`;
+    return `${c!.setupKeyExport} ${c!.setupNoExampleClients}`;
   })();
   const docBase = PROVIDER_DOC_BASE[providerOf(model)];
   const apiDocs = PROVIDER_API_DOCS[providerOf(model)];
@@ -1736,10 +1787,10 @@ sidebarTitle: ${JSON.stringify(title)}
 
 ${genComment}
 
-${previewNotice.imports}${queueNotice.imports}import RouterCodeFooter from "${footerImportPath()}";
+${previewNotice().imports}${queueNotice().imports}import RouterCodeFooter from "${footerImportPath()}";
 
 ${intro}
-${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${queuedOnlyNotice(queuedOnly ? [model] : [], requestExample !== undefined)}${modelNotices([model])}${modelLinkNotes([model])}
+${modalities ? `\n${modalities}\n` : ""}${previewNotice().body}${queuedOnlyNotice(queuedOnly ? [model] : [], requestExample !== undefined)}${modelNotices([model])}${modelLinkNotes([model])}
 ## ${sectionTitle}
 
 ${setupOut}
@@ -2221,12 +2272,14 @@ async function runCodePagesCli() {
   const doValidate = process.argv.includes("--validate");
   const prune = process.argv.includes("--prune");
   const fillTranslations = process.argv.includes("--fill-translations");
+  const force = process.argv.includes("--force");
+  const dryRun = process.argv.includes("--dry-run");
   const langs = parseLangArg(process.argv);
   const only = parseOnlyArg(process.argv);
   const runEnglish = langs.includes("en");
   const localeLangs = langs.filter((l) => l !== "en");
 
-  type Page = IndexPage & { text: string; out: string; render: () => string };
+  type Page = IndexPage & { text: string; out: string; render: () => string; models: string[] };
 
   const pages: Page[] = [];
   const covered = new Set<string>();
@@ -2276,6 +2329,7 @@ async function runCodePagesCli() {
     const first = loadModelSchema(spec.variants[0].model);
     pages.push({
       model: spec.variants[0].model,
+      models: spec.variants.map((v) => v.model),
       page: `${dir}/code`,
       title: spec.name,
       input: first?.inputModalities,
@@ -2340,6 +2394,7 @@ async function runCodePagesCli() {
     const render = () => renderDerivedPage(model, schema!);
     pages.push({
       model,
+      models: [model],
       page: `${dir}/code`,
       title: modelTitle(model),
       input: schema.inputModalities,
@@ -2374,6 +2429,7 @@ async function runCodePagesCli() {
     const render = () => renderDerivedPage(a.model, a.schema);
     pages.push({
       model: a.model,
+      models: [a.model],
       page: `${dir}/code`,
       title: modelTitle(a.model),
       input: a.schema.inputModalities,
@@ -2402,7 +2458,7 @@ async function runCodePagesCli() {
   const stale: string[] = [];
   const missing: string[] = [];
   const { modelOnly, writeCatalog: writeCatalogFromOnly } = partitionOnlyArg(only);
-  const selectedPages = pages.filter((p) => pageMatchesOnly(p.page, p.model, modelOnly));
+  const selectedPages = pages.filter((p) => pageMatchesOnly(p.page, p.models, modelOnly));
 
   // English catalog landing / providers / docs.json only when generating English.
   if (runEnglish) {
@@ -2513,49 +2569,36 @@ async function runCodePagesCli() {
   }
 
   // ---- localized code pages (chrome dictionary + prose cache; never touch docs.json)
-  const dryRun = process.argv.includes("--dry-run");
-  const translateProse = fillTranslations
-    ? async (english: string, lang: string) => {
-        const { translateProseString } = await import("../i18n/translate-i18n.ts");
-        return translateProseString(english, lang);
-      }
-    : null;
+  // Update-only by default: skip pages whose translationSourceHash matches English.
+  // Without --fill-translations, missing prose cache → skip (exit 0) with a summary.
+  // --check stays strict. --dry-run never fills the cache or hits the network.
+  const translateProse =
+    fillTranslations && !dryRun
+      ? async (english: string, lang: string) => {
+          const { translateProseString } = await import("../i18n/translate-i18n.ts");
+          return translateProseString(english, lang);
+        }
+      : null;
 
   // Full run (!only) always writes catalog. With --only/--paths, only when the
   // filter explicitly names the catalog indexes (see partitionOnlyArg).
   const writeCatalog = !only || writeCatalogFromOnly;
+  const skippedMissingCache: string[] = [];
 
   for (const lang of localeLangs) {
-    let ctx = createLocaleCtx(lang, { fillMode: !!fillTranslations });
     const targets = selectedPages;
-
-    const collectCatalogPending = () => {
-      if (!writeCatalog) return;
-      withLocaleCtx(ctx, () => {
-        renderModelsIndex(pages, providersText !== null);
-        if (providersText !== null) renderProvidersPage(coverage);
-      });
-    };
-
-    if (fillTranslations && translateProse) {
-      // Collect missing prose by rendering once in fill mode.
-      for (const p of targets) {
-        withLocaleCtx(ctx, () => p.render());
-      }
-      collectCatalogPending();
-      if (ctx.pending.size) {
-        const { filled } = await fillProseCache(lang, ctx.pending, translateProse);
-        console.log(`[${lang}] filled ${filled} prose cache entr${filled === 1 ? "y" : "ies"}`);
-      }
-      ctx = createLocaleCtx(lang, { fillMode: false });
-    }
-
     let wrote = 0;
-    // Dry-run lists targets only: no prose-cache render, no network, no writes.
+    let upToDate = 0;
+    let skipped = 0;
+
+    // Dry-run lists targets only: no prose-cache fill, no network, no writes.
     if (dryRun) {
       for (const p of targets) {
-        console.log(`  would write ${localePagePath(`${p.page}.mdx`, lang)}`);
-        wrote++;
+        const outRel = localePagePath(`${p.page}.mdx`, lang);
+        const needs = localePageNeedsRender(join(ROOT, outRel), p.text, { force });
+        console.log(`  would ${needs ? "write" : "skip (up-to-date)"} ${outRel}`);
+        if (needs) wrote++;
+        else upToDate++;
       }
       if (writeCatalog) {
         console.log(`  would write ${localePagePath(`${MODELS_DIR}.mdx`, lang)}`);
@@ -2565,9 +2608,37 @@ async function runCodePagesCli() {
           wrote++;
         }
       }
-      console.log(`[${lang}] dry-run: ${wrote} page(s)`);
+      console.log(`[${lang}] dry-run: ${wrote} to write, ${upToDate} up-to-date`);
       continue;
     }
+
+    // Pages that need a render (missing / stale hash / --force).
+    const dirty = targets.filter((p) =>
+      localePageNeedsRender(join(ROOT, localePagePath(`${p.page}.mdx`, lang)), p.text, { force })
+    );
+    upToDate = targets.length - dirty.length;
+
+    if (fillTranslations && translateProse) {
+      // Collect from every selected page (not only dirty): repairing a bad/missing
+      // cache entry must not require --force when the locale MDX is already hashed.
+      let ctx = createLocaleCtx(lang, { fillMode: true });
+      for (const p of targets) {
+        withLocaleCtx(ctx, () => p.render());
+      }
+      if (writeCatalog) {
+        withLocaleCtx(ctx, () => {
+          renderModelsIndex(pages, providersText !== null);
+          if (providersText !== null) renderProvidersPage(coverage);
+        });
+      }
+      if (ctx.pending.size) {
+        const { filled, warnings } = await fillProseCache(lang, ctx.pending, translateProse);
+        console.log(`[${lang}] filled ${filled} prose cache entr${filled === 1 ? "y" : "ies"}`);
+        for (const w of warnings) console.warn(w);
+      }
+    }
+
+    const ctx = createLocaleCtx(lang, { fillMode: false });
 
     const emit = (enRel: string, englishMdx: string, localizedRaw: string) => {
       const text = withTranslationMeta(localizedRaw, englishMdx, enRel);
@@ -2583,15 +2654,37 @@ async function runCodePagesCli() {
       }
     };
 
-    for (const p of targets) {
+    for (const p of dirty) {
       let localized: string;
       try {
         localized = withLocaleCtx(ctx, () => p.render());
       } catch (e) {
+        if (e instanceof MissingProseCacheError && !fillTranslations && !check) {
+          const label = `${lang}/${p.page}.mdx`;
+          console.warn(
+            `skip ${label}: missing prose cache (run npm run translate:router -- --fill-translations --lang ${lang} --paths ${p.page.replace(/^development\/comfy-router\/models\//, "").replace(/\/code$/, "")})`
+          );
+          skippedMissingCache.push(label);
+          skipped++;
+          continue;
+        }
         problems.push(`${lang}/${p.page}.mdx: ${(e as Error).message}`);
         continue;
       }
       emit(`${p.page}.mdx`, p.text, localized);
+    }
+
+    // Up-to-date pages: in --check, still verify on-disk content matches a fresh render
+    // when we can (full cache). Missing cache on an up-to-date page is fine offline.
+    if (check) {
+      for (const p of targets) {
+        if (dirty.includes(p)) continue;
+        const outRel = localePagePath(`${p.page}.mdx`, lang);
+        const out = join(ROOT, outRel);
+        if (!existsSync(out)) missing.push(outRel);
+      }
+    } else if (upToDate) {
+      console.log(`[${lang}] ${upToDate} page(s) up-to-date`);
     }
 
     if (writeCatalog) {
@@ -2600,32 +2693,54 @@ async function runCodePagesCli() {
         const indexLoc = withLocaleCtx(ctx, () => renderModelsIndex(pages, providersText !== null));
         emit(`${MODELS_DIR}.mdx`, indexEn, indexLoc);
       } catch (e) {
-        problems.push(`${lang}/${MODELS_DIR}.mdx: ${(e as Error).message}`);
+        if (e instanceof MissingProseCacheError && !fillTranslations && !check) {
+          const label = `${lang}/${MODELS_DIR}.mdx`;
+          console.warn(`skip ${label}: missing prose cache`);
+          skippedMissingCache.push(label);
+        } else {
+          problems.push(`${lang}/${MODELS_DIR}.mdx: ${(e as Error).message}`);
+        }
       }
       if (providersText !== null) {
         try {
           const provLoc = withLocaleCtx(ctx, () => renderProvidersPage(coverage));
           emit(`${PROVIDERS_PAGE}.mdx`, providersText, provLoc);
         } catch (e) {
-          problems.push(`${lang}/${PROVIDERS_PAGE}.mdx: ${(e as Error).message}`);
+          if (e instanceof MissingProseCacheError && !fillTranslations && !check) {
+            const label = `${lang}/${PROVIDERS_PAGE}.mdx`;
+            console.warn(`skip ${label}: missing prose cache`);
+            skippedMissingCache.push(label);
+          } else {
+            problems.push(`${lang}/${PROVIDERS_PAGE}.mdx: ${(e as Error).message}`);
+          }
         }
       }
     }
 
-    // Prune locale orphans whose English model left the catalog.
-    if (!only && !dryRun) {
+    // Locale orphans: warn (or prune with --prune). Do not delete by default.
+    if (!only) {
       const wantedLocale = new Set(pages.map((p) => join(ROOT, localePagePath(`${p.page}.mdx`, lang))));
       const localeOrphans = [
         ...new Bun.Glob(`${lang}/${MODELS_DIR}/*/*/code.mdx`).scanSync({ cwd: ROOT }),
       ]
         .filter((rel) => !wantedLocale.has(join(ROOT, rel)))
         .sort();
-      for (const rel of localeOrphans) {
+      if (localeOrphans.length) {
         if (prune && !check) {
-          rmSync(join(ROOT, dirname(rel)), { recursive: true, force: true });
-          console.log(`pruned ${rel}`);
+          for (const rel of localeOrphans) {
+            rmSync(join(ROOT, dirname(rel)), { recursive: true, force: true });
+            console.log(`pruned ${rel}`);
+          }
         } else if (check) {
-          problems.push(`${rel}: no matching English model page (rerun with --prune --lang ${lang} to delete it)`);
+          for (const rel of localeOrphans) {
+            problems.push(
+              `${rel}: no matching English model page (rerun with --prune --lang ${lang} to delete it)`
+            );
+          }
+        } else {
+          console.warn(
+            `[${lang}] ${localeOrphans.length} orphan locale page(s) (English model left the catalog); pass --prune to delete:\n  ${localeOrphans.join("\n  ")}`
+          );
         }
       }
     }
@@ -2633,8 +2748,17 @@ async function runCodePagesCli() {
     if (check) {
       console.log(`[${lang}] ${targets.length} code page(s) checked${writeCatalog ? " (+ catalog)" : ""}`);
     } else {
-      console.log(`[${lang}] wrote ${wrote} page(s)`);
+      console.log(
+        `[${lang}] wrote ${wrote} page(s)${skipped ? `, skipped ${skipped} (missing prose cache)` : ""}`
+      );
     }
+  }
+
+  if (skippedMissingCache.length) {
+    console.warn(
+      `\nSkipped ${skippedMissingCache.length} page(s)/locale(s) for missing prose cache:\n  ${skippedMissingCache.join("\n  ")}\n` +
+        `Fill with: npm run translate:router -- --fill-translations --lang <loc> --paths <...>`
+    );
   }
 
   if (missing.length) {

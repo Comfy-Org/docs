@@ -13,6 +13,9 @@ import { dirname, join } from "node:path";
 const ROOT = join(import.meta.dir, "../../..");
 const CACHE_DIR = join(import.meta.dir, "cache");
 
+/** Locales whose script is non-Latin: a cache hit identical to English is almost always a failed translate. */
+export const NON_LATIN_PROSE_LOCALES = new Set(["ru", "ja", "zh", "ko"]);
+
 export function proseCachePath(lang: string, root = ROOT): string {
   return join(root, ".github/scripts/i18n/cache", `code-pages.${lang}.json`);
 }
@@ -74,41 +77,95 @@ export function lookupProse(cache: ProseCache, lang: string, english: string): s
 
 export type ProseTranslator = (english: string, lang: string) => Promise<string>;
 
+/** Conjunction / dangling-comma endings that usually mean a truncated translation. */
+const DANGLING_TAIL =
+  /(?:,|،|、|，|und|oder|and|or|y|o|e|и|или|と|や|및|또는|和|或)\s*$/i;
+
+/**
+ * Sanity-check a filled cache value: non-empty, and not cut mid-phrase when the
+ * English source does not end that way. Length ratio vs English is a soft signal
+ * for very short translations of long sources.
+ */
+export function proseTranslationLooksBad(english: string, translated: string): string | null {
+  if (!translated || !translated.trim()) return "empty translation";
+  const enTrim = english.trimEnd();
+  const trTrim = translated.trimEnd();
+  if (!DANGLING_TAIL.test(enTrim) && DANGLING_TAIL.test(trTrim)) {
+    return "ends with a dangling comma/conjunction while English does not";
+  }
+  // Soft length check: a translation under ~35% of a long English source is suspicious.
+  if (enTrim.length >= 400 && trTrim.length < enTrim.length * 0.35) {
+    return `suspiciously short (${trTrim.length} vs ${enTrim.length} English chars)`;
+  }
+  return null;
+}
+
 /**
  * Ensure every `english` string has a cache entry for `lang`, calling `translate`
- * for misses. Returns the number of newly filled entries.
+ * for misses. For non-Latin locales, a value identical to English is retried once
+ * then reported. Truncation / empty results are also retried once then reported.
+ * Returns the number of newly filled entries.
  */
 export async function fillProseCache(
   lang: string,
   englishStrings: Iterable<string>,
   translate: ProseTranslator,
   root = ROOT
-): Promise<{ filled: number; cache: ProseCache }> {
+): Promise<{ filled: number; cache: ProseCache; warnings: string[] }> {
   const cache = loadProseCache(lang, root);
   let filled = 0;
+  const warnings: string[] = [];
   const seen = new Set<string>();
   const todo: string[] = [];
+  const rejectIdentical = NON_LATIN_PROSE_LOCALES.has(lang);
+
   for (const english of englishStrings) {
     if (!english || !english.trim()) continue;
     const key = proseCacheKey(lang, english);
-    if (seen.has(key) || cache[key] !== undefined) {
-      seen.add(key);
-      continue;
-    }
+    if (seen.has(key)) continue;
     seen.add(key);
+    const existing = cache[key];
+    if (existing !== undefined) {
+      // Patch non-Latin entries that stored the English source unchanged, and
+      // truncated/empty values so --fill-translations can repair them.
+      const identical = rejectIdentical && existing.trim() === english.trim();
+      const bad = proseTranslationLooksBad(english, existing);
+      if (!identical && !bad) continue;
+      console.warn(
+        `[${lang}] prose ${key}: repairing cache entry (${identical ? "identical to English" : bad})`
+      );
+    }
     todo.push(english);
   }
+
   for (let i = 0; i < todo.length; i++) {
     const english = todo[i]!;
     const key = proseCacheKey(lang, english);
     const preview = english.length > 60 ? `${english.slice(0, 57)}...` : english;
     console.log(`[${lang}] prose ${i + 1}/${todo.length} (${english.length} chars): ${JSON.stringify(preview)}`);
-    cache[key] = await translate(english, lang);
+
+    let translated = (await translate(english, lang)).trim();
+    let bad = proseTranslationLooksBad(english, translated);
+    const identical = rejectIdentical && translated === english.trim();
+    if (bad || identical) {
+      const reason = identical ? "identical to English source" : bad!;
+      console.warn(`[${lang}] prose ${key}: ${reason}; retrying once`);
+      translated = (await translate(english, lang)).trim();
+      bad = proseTranslationLooksBad(english, translated);
+      const stillIdentical = rejectIdentical && translated === english.trim();
+      if (bad || stillIdentical) {
+        const finalReason = stillIdentical ? "identical to English source" : bad!;
+        warnings.push(`${lang} key ${key}: ${finalReason}`);
+        console.warn(`[${lang}] prose ${key}: still bad after retry (${finalReason}); keeping value`);
+      }
+    }
+
+    cache[key] = translated;
     filled++;
     // Save after each hit so a hung later call does not lose earlier work.
     saveProseCache(lang, cache, root);
   }
-  return { filled, cache };
+  return { filled, cache, warnings };
 }
 
 /** Re-export cache dir for tests that need a temp root. */

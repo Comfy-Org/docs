@@ -4,6 +4,7 @@
  * string literals stay on the hot path and remain byte-identical.
  */
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import {
   type CodePageChromeExt,
   fill,
@@ -270,20 +271,59 @@ export function partitionOnlyArg(only: Set<string> | null): {
   };
 }
 
-export function pageMatchesOnly(page: string, model: string, only: Set<string> | null): boolean {
+/**
+ * Match `--only`/`--paths` tokens against a page path and every model id the
+ * page documents (curated specs list several `variants[].model` values).
+ */
+export function pageMatchesOnly(
+  page: string,
+  modelOrModels: string | readonly string[],
+  only: Set<string> | null
+): boolean {
   if (!only) return true;
   if (only.size === 0) return false;
   // Match at path / model-id boundaries only. Never use substring `includes`:
   // token `google/gemini` must not match `google/gemini-4-neon`.
   const pageBase = page.replace(/\/code$/, "");
+  const models = typeof modelOrModels === "string" ? [modelOrModels] : modelOrModels;
   for (const token of only) {
     if (isCatalogOnlyToken(token)) continue;
-    if (model === token) return true;
-    if (!token.includes("/") && model.endsWith(`/${token}`)) return true;
+    for (const model of models) {
+      if (model === token) return true;
+      if (!token.includes("/") && model.endsWith(`/${token}`)) return true;
+    }
     if (pageBase === token || pageBase.endsWith(`/${token}`)) return true;
     if (pageBase === `development/comfy-router/models/${token}`) return true;
   }
   return false;
+}
+
+/** Aggregate English source hash used in localized frontmatter. */
+export function englishSourceHash(enMdx: string): string {
+  const doc = parseDocument(enMdx, "heading_sections");
+  return aggregateDocumentHash(documentBlockHashes(doc.blocks));
+}
+
+/** Read `translationSourceHash` from a localized page's frontmatter. */
+export function readTranslationSourceHash(localizedMdx: string): string | null {
+  const m = localizedMdx.match(/^translationSourceHash:\s*([a-f0-9]+)\s*$/m);
+  return m?.[1] ?? null;
+}
+
+/**
+ * True when the locale page is missing or its stored hash differs from the
+ * current English source (or `--force` was passed).
+ */
+export function localePageNeedsRender(
+  outPath: string,
+  englishMdx: string,
+  opts: { force?: boolean } = {}
+): boolean {
+  if (opts.force) return true;
+  if (!existsSync(outPath)) return true;
+  const stored = readTranslationSourceHash(readFileSync(outPath, "utf8"));
+  if (!stored) return true;
+  return stored !== englishSourceHash(englishMdx);
 }
 
 export { fill, proseCacheKey, saveProseCache, loadProseCache, MissingProseCacheError };

@@ -8,6 +8,7 @@ import {
   lookupProse,
   MissingProseCacheError,
   proseCacheKey,
+  proseTranslationLooksBad,
   saveProseCache,
 } from "./code-page-prose.ts";
 
@@ -70,6 +71,33 @@ describe("code-page-prose cache", () => {
         join(root, ".github/scripts/i18n/cache/code-pages.es.json")
       ).text();
       expect(raw.indexOf('"a"')).toBeLessThan(raw.indexOf('"z"'));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("proseTranslationLooksBad flags empty and dangling tails", () => {
+    expect(proseTranslationLooksBad("Hello world.", "")).toBe("empty translation");
+    expect(proseTranslationLooksBad("Hello world.", "Hallo,")).toContain("dangling");
+    expect(proseTranslationLooksBad("Hello,", "Hallo,")).toBeNull();
+  });
+
+  test("non-Latin fill retries identical-to-English once then warns", async () => {
+    const root = mkdtempSync(join(tmpdir(), "code-page-prose-id-"));
+    try {
+      let calls = 0;
+      const { filled, warnings } = await fillProseCache(
+        "ru",
+        ["Optional. Asks for an image task."],
+        async (english) => {
+          calls++;
+          return english; // simulate failed translate
+        },
+        root
+      );
+      expect(filled).toBe(1);
+      expect(calls).toBe(2);
+      expect(warnings.some((w) => /identical to English/.test(w))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
