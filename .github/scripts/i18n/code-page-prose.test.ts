@@ -3,10 +3,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  backtickLiteralsChanged,
   fillProseCache,
+  hasDanglingTail,
   loadProseCache,
   lookupProse,
   MissingProseCacheError,
+  proseCacheEntryNeedsRepair,
   proseCacheKey,
   proseTranslationLooksBad,
   saveProseCache,
@@ -80,6 +83,61 @@ describe("code-page-prose cache", () => {
     expect(proseTranslationLooksBad("Hello world.", "")).toBe("empty translation");
     expect(proseTranslationLooksBad("Hello world.", "Hallo,")).toContain("dangling");
     expect(proseTranslationLooksBad("Hello,", "Hallo,")).toBeNull();
+  });
+
+  test("dangling-tail requires a word boundary before alphabetic conjunctions", () => {
+    // False positives from the old suffix match (texto / text / color / and inside words).
+    expect(hasDanglingTail("texto")).toBe(false);
+    expect(hasDanglingTail("text")).toBe(false);
+    expect(hasDanglingTail("color")).toBe(false);
+    expect(hasDanglingTail("The value is standard")).toBe(false);
+    expect(proseTranslationLooksBad("Hello world.", "texto")).toBeNull();
+    expect(proseTranslationLooksBad("Hello world.", "text")).toBeNull();
+    // Real dangling conjunctions / punctuation still flag.
+    expect(hasDanglingTail("something or")).toBe(true);
+    expect(hasDanglingTail("something and")).toBe(true);
+    expect(hasDanglingTail("quelque chose e")).toBe(true);
+    expect(hasDanglingTail("something und")).toBe(true);
+    expect(hasDanglingTail("cut mid,")).toBe(true);
+    expect(proseTranslationLooksBad("A full English sentence.", "Una frase o")).toContain(
+      "dangling"
+    );
+  });
+
+  test("length guard skips compact CJK prose", () => {
+    const english = "x".repeat(400);
+    const short = "あ".repeat(50); // under 35% of 400
+    expect(proseTranslationLooksBad(english, short, "es")).toContain("suspiciously short");
+    expect(proseTranslationLooksBad(english, short, "ja")).toBeNull();
+    expect(proseTranslationLooksBad(english, short, "zh")).toBeNull();
+    expect(proseTranslationLooksBad(english, short, "ko")).toBeNull();
+  });
+
+  test("backticked literals must be preserved", () => {
+    const en = "Send `created` or `failed`.";
+    expect(backtickLiteralsChanged(en, "Envía `created` o `failed`.")).toBeNull();
+    expect(backtickLiteralsChanged(en, "Envía creado o fallido.")).toContain("created");
+    expect(proseTranslationLooksBad(en, "Envía creado o `failed`.")).toContain("created");
+  });
+
+  test("fillProseCache never persists an empty translation", async () => {
+    const root = mkdtempSync(join(tmpdir(), "code-page-prose-empty-"));
+    try {
+      const key = proseCacheKey("es", "Hello");
+      saveProseCache("es", { [key]: "   " }, root);
+      const { filled, cache, warnings } = await fillProseCache(
+        "es",
+        ["Hello"],
+        async () => "",
+        root
+      );
+      expect(filled).toBe(0);
+      expect(cache[key]).toBeUndefined();
+      expect(warnings.some((w) => /empty/.test(w))).toBe(true);
+      expect(proseCacheEntryNeedsRepair("es", "Hello", "")).toBe("empty translation");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("non-Latin fill retries identical-to-English once then warns", async () => {

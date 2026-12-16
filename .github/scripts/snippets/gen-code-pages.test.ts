@@ -34,6 +34,7 @@ import {
 import {
   createLocaleCtx,
   englishSourceHash,
+  localePageContentStale,
   localePageNeedsRender,
   pageMatchesOnly,
   parseOnlyArg,
@@ -41,7 +42,12 @@ import {
   readTranslationSourceHash,
   withLocaleCtx,
 } from "../i18n/code-page-locale.ts";
-import { proseCacheKey, type ProseCache } from "../i18n/code-page-prose.ts";
+import {
+  loadProseCache,
+  proseCacheKey,
+  saveProseCache,
+  type ProseCache,
+} from "../i18n/code-page-prose.ts";
 
 const ROOT = join(import.meta.dir, "../../..");
 
@@ -1239,9 +1245,9 @@ describe("locale-aware code page generation", () => {
 
   test("locale update-only CLI: missing cache skips (exit 0); --check fails; dry-run skips fill", () => {
     const gen = join(ROOT, ".github/scripts/snippets/gen-code-pages.ts");
-    // ja has no committed prose cache. --force makes the page dirty so render hits the miss.
+    // ja has no committed prose cache. Content freshness always tries to render.
     const skip = Bun.spawnSync(
-      ["bun", gen, "--lang", "ja", "--only", "hi3d/embroidery", "--force"],
+      ["bun", gen, "--lang", "ja", "--only", "hi3d/embroidery"],
       { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
     );
     expect(skip.exitCode).toBe(0);
@@ -1249,18 +1255,10 @@ describe("locale-aware code page generation", () => {
     expect(skipOut).toMatch(/skip ja\/.*embroidery|missing prose cache/i);
 
     const check = Bun.spawnSync(
-      ["bun", gen, "--lang", "ja", "--only", "hi3d/embroidery", "--force", "--check"],
+      ["bun", gen, "--lang", "ja", "--only", "hi3d/embroidery", "--check"],
       { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
     );
     expect(check.exitCode).toBe(1);
-
-    // Up-to-date (no --force): leave the page alone and exit 0.
-    const fresh = Bun.spawnSync(
-      ["bun", gen, "--lang", "ja", "--only", "hi3d/embroidery"],
-      { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
-    );
-    expect(fresh.exitCode).toBe(0);
-    expect(fresh.stdout.toString()).toMatch(/up-to-date/i);
 
     // --dry-run with --fill-translations must not create/update a ja cache file.
     const cachePath = join(ROOT, ".github/scripts/i18n/cache/code-pages.ja.json");
@@ -1271,8 +1269,63 @@ describe("locale-aware code page generation", () => {
       { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
     );
     expect(dry.exitCode).toBe(0);
-    expect(dry.stdout.toString()).toMatch(/dry-run/i);
+    expect(dry.stdout.toString() + dry.stderr.toString()).toMatch(/dry-run|skip|missing prose cache/i);
     if (!existed) expect(existsSync(cachePath)).toBe(false);
     else expect(Buffer.compare(readFileSync(cachePath), before!)).toBe(0);
+  });
+
+  test("locale freshness uses rendered content: cache drift fails --check", () => {
+    const gen = join(ROOT, ".github/scripts/snippets/gen-code-pages.ts");
+    const cachePath = join(ROOT, ".github/scripts/i18n/cache/code-pages.es.json");
+    const english = "created, queueing, processing, success or failed.";
+    const key = proseCacheKey("es", english);
+    const original = readFileSync(cachePath, "utf8");
+    try {
+      const cache = loadProseCache("es");
+      expect(cache[key]).toBeDefined();
+      cache[key] = `${cache[key]} CACHE_DRIFT_MARKER`;
+      saveProseCache("es", cache);
+
+      const check = Bun.spawnSync(
+        ["bun", gen, "--lang", "es", "--only", "hi3d/embroidery", "--check"],
+        { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
+      );
+      expect(check.exitCode).toBe(1);
+      const out = `${check.stdout.toString()}${check.stderr.toString()}`;
+      expect(out).toMatch(/stale|embroidery/i);
+    } finally {
+      writeFileSync(cachePath, original);
+    }
+  });
+
+  test("localePageContentStale compares expected bytes", () => {
+    const root = mkdtempSync(join(tmpdir(), "locale-content-"));
+    try {
+      const out = join(root, "es/page.mdx");
+      expect(localePageContentStale(out, "a")).toBe(true);
+      mkdirSync(dirname(out), { recursive: true });
+      writeFileSync(out, "a");
+      expect(localePageContentStale(out, "a")).toBe(false);
+      expect(localePageContentStale(out, "b")).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("localized providers link uses andWord, not English and", () => {
+    const rows = [
+      {
+        provider: "fal",
+        model: "hi3d/embroidery",
+        aliasId: "",
+        page: "development/comfy-router/models/hi3d/embroidery/code",
+        title: "Embroidery",
+      },
+    ];
+    const page = withLocaleCtx(createLocaleCtx("ja", { cache: {}, fillMode: true }), () =>
+      renderProvidersPage(rows)
+    );
+    expect(page).toContain("`strict_mode` および `fallback_provider`");
+    expect(page).not.toContain("`strict_mode` and `fallback_provider`");
   });
 });

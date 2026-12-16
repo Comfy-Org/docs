@@ -16,6 +16,7 @@ import {
   loadProseCache,
   lookupProse,
   MissingProseCacheError,
+  proseCacheEntryNeedsRepair,
   proseCacheKey,
   saveProseCache,
 } from "./code-page-prose.ts";
@@ -76,12 +77,17 @@ export function chrome(): CodePageChromeExt {
   return active.chrome;
 }
 
-/** Translate free prose via the committed cache (or record a fill miss). */
+/** Translate free prose via the committed cache (or record a fill miss / repair). */
 export function prose(english: string): string {
   if (!active || active.lang === "en") return english;
   if (!english || !english.trim()) return english;
   try {
-    return lookupProse(active.cache, active.lang, english);
+    const hit = lookupProse(active.cache, active.lang, english);
+    // During --fill-translations, also queue existing bad entries for repair.
+    if (active.fillMode && proseCacheEntryNeedsRepair(active.lang, english, hit)) {
+      active.pending.add(english);
+    }
+    return hit;
   } catch (e) {
     if (e instanceof MissingProseCacheError && active.fillMode) {
       active.pending.add(english);
@@ -311,8 +317,9 @@ export function readTranslationSourceHash(localizedMdx: string): string | null {
 }
 
 /**
- * True when the locale page is missing or its stored hash differs from the
- * current English source (or `--force` was passed).
+ * Legacy hash-only freshness (English block hashes). Locale generation now uses
+ * rendered-content equality instead; this helper remains for callers that only
+ * need the stored `translationSourceHash` signal.
  */
 export function localePageNeedsRender(
   outPath: string,
@@ -324,6 +331,15 @@ export function localePageNeedsRender(
   const stored = readTranslationSourceHash(readFileSync(outPath, "utf8"));
   if (!stored) return true;
   return stored !== englishSourceHash(englishMdx);
+}
+
+/**
+ * True when the on-disk locale page is missing or not byte-identical to the
+ * expected rendered content (chrome + prose cache + template + translation meta).
+ */
+export function localePageContentStale(outPath: string, expectedMdx: string): boolean {
+  if (!existsSync(outPath)) return true;
+  return readFileSync(outPath, "utf8") !== expectedMdx;
 }
 
 export { fill, proseCacheKey, saveProseCache, loadProseCache, MissingProseCacheError };

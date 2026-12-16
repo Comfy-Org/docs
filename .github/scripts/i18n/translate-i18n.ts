@@ -1528,18 +1528,27 @@ async function main() {
 
   // Dedicated Router flow after pages/snippets: chrome + prose cache, no MDX rewrite.
   // Skip when --no-router, snippets-only, or the user named only non-Router paths.
-  const routerPaths = fileArgs.filter((f) => isGeneratedRouterOwnedPath(f));
+  // Normalize localized paths (ja/..., optional .mdx) before ownership checks and --paths.
+  const routerPathCandidates = fileArgs.map((f) => {
+    const stripped = stripLangPrefix(f, config.languages).replace(/\\/g, "/");
+    return stripped.endsWith(".mdx") ? stripped : `${stripped.replace(/\/$/, "")}.mdx`;
+  });
+  const routerPaths = routerPathCandidates.filter((f) => isGeneratedRouterOwnedPath(f));
   const runRouter =
-    !noRouter && !snippetsOnly && (fileArgs.length === 0 || routerPaths.length > 0);
+    !noRouter &&
+    !snippetsOnly &&
+    (fileArgs.length === 0 || routerPaths.length > 0);
   if (runRouter) {
     console.log("");
+    // Forward English-relative paths (no locale prefix) so the generator can match pages.
+    const forwardPaths = routerPaths;
     const routerArgs = [
       join(ROOT, ".github/scripts/i18n/translate-router.ts"),
       "--lang",
       selectedLangs.map((l) => l.code).join(","),
       ...(dryRun ? ["--dry-run"] : []),
       ...(force ? ["--force"] : []),
-      ...(routerPaths.length ? ["--paths", routerPaths.join(",")] : []),
+      ...(forwardPaths.length ? ["--paths", forwardPaths.join(",")] : []),
     ];
     const proc = Bun.spawn(["bun", ...routerArgs], {
       stdout: "inherit",
@@ -1612,7 +1621,19 @@ export async function translateProseString(
       "No API key. Set TRANSLATE_API_KEY or DEEPSEEK_API_KEY (load .env.local before --fill-translations)."
     );
   }
-  const result = await translateBlockContent(english, "", lang, `code-page-prose:${langCode}`);
+  const pathTag = `code-page-prose:${langCode}`;
+  let result = await translateBlockContent(english, "", lang, pathTag);
+  if (result.finishReason === "length") {
+    console.warn(
+      `[${langCode}] prose translation hit token limit (finish_reason=length); retrying once`
+    );
+    result = await translateBlockContent(english, "", lang, pathTag);
+    if (result.finishReason === "length") {
+      throw new Error(
+        `Prose translation truncated for ${langCode} (finish_reason=length after retry); refusing to cache partial content`
+      );
+    }
+  }
   return result.content.trim();
 }
 

@@ -31,7 +31,7 @@ import {
   formatQueuedOnlyWarning,
   getLocaleCtx,
   isLocalized,
-  localePageNeedsRender,
+  localePageContentStale,
   localePagePath,
   markdownLink,
   modalityWord,
@@ -66,6 +66,14 @@ const REFERENCE_URL = "/development/comfy-router/reference";
  * section; that heading's Mintlify slug is what this anchor names.
  */
 const ROUTING_PARAMS_LINK = `[\`model_provider\`, \`strict_mode\` and \`fallback_provider\`](${REFERENCE_URL}#post-v2modelsprovidermodel)`;
+
+/** Localized routing-parameter link; English keeps {@link ROUTING_PARAMS_LINK}. */
+function routingParamsLink(): string {
+  if (!isLocalized()) return ROUTING_PARAMS_LINK;
+  const c = chrome();
+  return `[\`model_provider\`, \`strict_mode\` ${c.andWord} \`fallback_provider\`](${docsHref(REFERENCE_URL)}#post-v2modelsprovidermodel)`;
+}
+
 const PREVIEW_NOTICE = "snippets/comfy-router/preview-notice.mdx";
 const QUEUE_NOTICE = "snippets/comfy-router/queue-preview-notice.mdx";
 const BASE_URL = "https://api.comfy.org";
@@ -1149,8 +1157,17 @@ function rejectedInput(r: RejectedInput): string {
   const code = (v: string) => `\`${v}\``;
   if (r.rule === "set") return code(r.field);
   if (r.rule === "equals") return r.values!.map((v) => code(`${r.field}: ${JSON.stringify(v)}`)).join(", ");
-  const example = r.example === undefined ? "" : ` (e.g. ${code(JSON.stringify(r.example))})`;
-  return `${code(r.field)} other than ${orList(r.values!.map(code))}${example}`;
+  const values = orList(r.values!.map(code));
+  if (!isLocalized()) {
+    const example = r.example === undefined ? "" : ` (e.g. ${code(JSON.stringify(r.example))})`;
+    return `${code(r.field)} other than ${values}${example}`;
+  }
+  const c = chrome();
+  const example =
+    r.example === undefined
+      ? ""
+      : fill(c.rejectedEgParen, { example: code(JSON.stringify(r.example)) });
+  return fill(c.rejectedOtherThan, { field: code(r.field), values }) + example;
 }
 
 /**
@@ -1258,7 +1275,7 @@ ${body}
 \`strict_mode\` defaults to false, so Router translates the native request body documented on this page into the provider's own schema and translates the response back. See ${ROUTING_PARAMS_LINK} in the API reference, and [Serving providers](${PROVIDERS_URL}) for every model routed this way.`;
   }
   const c = chrome();
-  const routingParams = `[\`model_provider\`, \`strict_mode\` and \`fallback_provider\`](${docsHref(REFERENCE_URL)}#post-v2modelsprovidermodel)`;
+  const routingParams = routingParamsLink();
   return `## ${c.servingProviders}
 
 ${c.servingIntro}
@@ -2082,10 +2099,7 @@ ${rows.some((row) => row.limited) ? `\n\\* This provider serves the model with n
 `;
   }
   const c = chrome();
-  const routingParams = ROUTING_PARAMS_LINK.replace(
-    "](/development/comfy-router/reference",
-    `](${docsHref("/development/comfy-router/reference")}`
-  );
+  const routingParams = routingParamsLink();
   const intro = fill(c.providersIntro, { routingParams });
   const limited = rows.some((row) => row.limited)
     ? `\n\\* ${c.providersLimitedNote}\n`
@@ -2461,12 +2475,15 @@ async function runCodePagesCli() {
   const selectedPages = pages.filter((p) => pageMatchesOnly(p.page, p.models, modelOnly));
 
   // English catalog landing / providers / docs.json only when generating English.
+  // `--dry-run` must not write or delete English pages, indexes, or docs.json.
   if (runEnglish) {
     for (const p of selectedPages) {
       if (doValidate) problems.push(...validate(p.text, relative(ROOT, p.out)));
       if (check) {
         if (!existsSync(p.out)) missing.push(relative(ROOT, p.out));
         else if (readFileSync(p.out, "utf8") !== p.text) stale.push(relative(ROOT, p.out));
+      } else if (dryRun) {
+        console.log(`  would write ${relative(ROOT, p.out)}`);
       } else {
         mkdirSync(dirname(p.out), { recursive: true });
         writeFileSync(p.out, p.text);
@@ -2478,17 +2495,21 @@ async function runCodePagesCli() {
     // A model with no published modality renders `—` in the index. That is a
     // warning, not a failure: the sync that first carries the extensions can land
     // after this generator does, and a document may predate them.
+    // Honor explicit catalog selections (`--only models.mdx`) even when no model
+    // pages are selected; keep broad pruning / sidebar updates on full runs only.
     if (check && !only) {
       const unknown = pages.filter((p) => !p.input || !p.output).map((p) => p.model);
       if (unknown.length) {
         console.warn(`warning: ${unknown.length} model(s) publish no x-comfy-router-input/output-modalities, shown as \u2014 in ${MODELS_DIR}.mdx:\n  ${unknown.join("\n  ")}`);
       }
     }
-    if (!only) {
+    if (writeCatalogFromOnly || !only) {
       const indexOut = join(ROOT, `${MODELS_DIR}.mdx`);
       if (check) {
         if (!existsSync(indexOut)) missing.push(relative(ROOT, indexOut));
         else if (readFileSync(indexOut, "utf8") !== indexText) stale.push(relative(ROOT, indexOut));
+      } else if (dryRun) {
+        console.log(`  would write ${relative(ROOT, indexOut)}`);
       } else {
         writeFileSync(indexOut, indexText);
       }
@@ -2498,6 +2519,8 @@ async function runCodePagesCli() {
         if (check) {
           if (!existsSync(providersOut)) missing.push(relative(ROOT, providersOut));
           else if (readFileSync(providersOut, "utf8") !== providersText) stale.push(relative(ROOT, providersOut));
+        } else if (dryRun) {
+          console.log(`  would write ${relative(ROOT, providersOut)}`);
         } else {
           mkdirSync(dirname(providersOut), { recursive: true });
           writeFileSync(providersOut, providersText);
@@ -2524,10 +2547,12 @@ async function runCodePagesCli() {
       for (const rel of orphans) {
         const page = rel.replace(/\.mdx$/, "");
         const destination = aliasDestination.get(page);
-        if (prune && !check) {
+        if (prune && !check && !dryRun) {
           rmSync(join(ROOT, dirname(rel)), { recursive: true, force: true });
           pruned.push(destination ? { page, destination } : page);
           console.log(`pruned ${rel} (redirect for ${pageUrl(page)} to ${destination ?? MODELS_INDEX_URL} kept in ${DOCS_JSON})`);
+        } else if (prune && dryRun) {
+          console.log(`  would prune ${rel}`);
         } else {
           problems.push(
             destination
@@ -2539,10 +2564,12 @@ async function runCodePagesCli() {
       // The Providers page follows the same rule: it exists only while some model has
       // a leg, so a catalog that loses the last one loses the page and keeps the URL.
       if (providersText === null && existsSync(providersOut)) {
-        if (prune && !check) {
+        if (prune && !check && !dryRun) {
           rmSync(providersOut, { force: true });
           pruned.push(PROVIDERS_PAGE);
           console.log(`pruned ${relative(ROOT, providersOut)} (redirect for ${PROVIDERS_URL} kept in ${DOCS_JSON})`);
+        } else if (prune && dryRun) {
+          console.log(`  would prune ${relative(ROOT, providersOut)}`);
         } else {
           problems.push(`${relative(ROOT, providersOut)}: no model publishes an alternate serving provider (rerun with --prune to delete it)`);
         }
@@ -2561,6 +2588,10 @@ async function runCodePagesCli() {
       }
       if (check) {
         if (docsJson !== readFileSync(join(ROOT, DOCS_JSON), "utf8")) stale.push(DOCS_JSON);
+      } else if (dryRun) {
+        if (docsJson !== readFileSync(join(ROOT, DOCS_JSON), "utf8")) {
+          console.log(`  would write ${DOCS_JSON}`);
+        }
       } else if (docsJson !== readFileSync(join(ROOT, DOCS_JSON), "utf8")) {
         writeFileSync(join(ROOT, DOCS_JSON), docsJson);
         console.log(`wrote ${DOCS_JSON}`);
@@ -2569,9 +2600,10 @@ async function runCodePagesCli() {
   }
 
   // ---- localized code pages (chrome dictionary + prose cache; never touch docs.json)
-  // Update-only by default: skip pages whose translationSourceHash matches English.
+  // Freshness = byte-identical rendered content (chrome + prose cache + template).
+  // translationSourceHash is still written for other scripts, but is not the only signal.
   // Without --fill-translations, missing prose cache → skip (exit 0) with a summary.
-  // --check stays strict. --dry-run never fills the cache or hits the network.
+  // --check fails on any content difference or missing page/cache. --dry-run never fills.
   const translateProse =
     fillTranslations && !dryRun
       ? async (english: string, lang: string) => {
@@ -2591,48 +2623,20 @@ async function runCodePagesCli() {
     let upToDate = 0;
     let skipped = 0;
 
-    // Dry-run lists targets only: no prose-cache fill, no network, no writes.
-    if (dryRun) {
+    if (fillTranslations && translateProse && !dryRun) {
+      // Collect from every selected page: miss + invalid existing entries → pending.
+      const fillCtx = createLocaleCtx(lang, { fillMode: true });
       for (const p of targets) {
-        const outRel = localePagePath(`${p.page}.mdx`, lang);
-        const needs = localePageNeedsRender(join(ROOT, outRel), p.text, { force });
-        console.log(`  would ${needs ? "write" : "skip (up-to-date)"} ${outRel}`);
-        if (needs) wrote++;
-        else upToDate++;
+        withLocaleCtx(fillCtx, () => p.render());
       }
       if (writeCatalog) {
-        console.log(`  would write ${localePagePath(`${MODELS_DIR}.mdx`, lang)}`);
-        wrote++;
-        if (providersText !== null) {
-          console.log(`  would write ${localePagePath(`${PROVIDERS_PAGE}.mdx`, lang)}`);
-          wrote++;
-        }
-      }
-      console.log(`[${lang}] dry-run: ${wrote} to write, ${upToDate} up-to-date`);
-      continue;
-    }
-
-    // Pages that need a render (missing / stale hash / --force).
-    const dirty = targets.filter((p) =>
-      localePageNeedsRender(join(ROOT, localePagePath(`${p.page}.mdx`, lang)), p.text, { force })
-    );
-    upToDate = targets.length - dirty.length;
-
-    if (fillTranslations && translateProse) {
-      // Collect from every selected page (not only dirty): repairing a bad/missing
-      // cache entry must not require --force when the locale MDX is already hashed.
-      let ctx = createLocaleCtx(lang, { fillMode: true });
-      for (const p of targets) {
-        withLocaleCtx(ctx, () => p.render());
-      }
-      if (writeCatalog) {
-        withLocaleCtx(ctx, () => {
+        withLocaleCtx(fillCtx, () => {
           renderModelsIndex(pages, providersText !== null);
           if (providersText !== null) renderProvidersPage(coverage);
         });
       }
-      if (ctx.pending.size) {
-        const { filled, warnings } = await fillProseCache(lang, ctx.pending, translateProse);
+      if (fillCtx.pending.size) {
+        const { filled, warnings } = await fillProseCache(lang, fillCtx.pending, translateProse);
         console.log(`[${lang}] filled ${filled} prose cache entr${filled === 1 ? "y" : "ies"}`);
         for (const w of warnings) console.warn(w);
       }
@@ -2640,63 +2644,83 @@ async function runCodePagesCli() {
 
     const ctx = createLocaleCtx(lang, { fillMode: false });
 
-    const emit = (enRel: string, englishMdx: string, localizedRaw: string) => {
+    const emitExpected = (
+      enRel: string,
+      englishMdx: string,
+      localizedRaw: string
+    ): "wrote" | "up-to-date" | "stale" | "missing" => {
       const text = withTranslationMeta(localizedRaw, englishMdx, enRel);
       const out = join(ROOT, localePagePath(enRel, lang));
       if (doValidate) problems.push(...validate(text, relative(ROOT, out)));
       if (check) {
-        if (!existsSync(out)) missing.push(relative(ROOT, out));
-        else if (readFileSync(out, "utf8") !== text) stale.push(relative(ROOT, out));
-      } else {
-        mkdirSync(dirname(out), { recursive: true });
-        writeFileSync(out, text);
-        wrote++;
+        if (!existsSync(out)) {
+          missing.push(relative(ROOT, out));
+          return "missing";
+        }
+        if (readFileSync(out, "utf8") !== text) {
+          stale.push(relative(ROOT, out));
+          return "stale";
+        }
+        return "up-to-date";
       }
+      if (dryRun) {
+        const needs = force || localePageContentStale(out, text);
+        console.log(`  would ${needs ? "write" : "skip (up-to-date)"} ${relative(ROOT, out)}`);
+        return needs ? "wrote" : "up-to-date";
+      }
+      if (!force && !localePageContentStale(out, text)) return "up-to-date";
+      mkdirSync(dirname(out), { recursive: true });
+      writeFileSync(out, text);
+      return "wrote";
     };
 
-    for (const p of dirty) {
+    // Missing cache is a hard error only when --check, or when a real fill was
+    // requested and ran (translateProse set). --dry-run / offline update → skip.
+    const softMissingCache = !check && !translateProse;
+
+    const handleMissingCache = (label: string, pageHint?: string) => {
+      if (!softMissingCache) {
+        problems.push(
+          `${label}: missing prose cache (run npm run translate:router -- --fill-translations --lang ${lang}${pageHint ? ` --paths ${pageHint}` : ""})`
+        );
+        return;
+      }
+      console.warn(
+        `skip ${label}: missing prose cache (run npm run translate:router -- --fill-translations --lang ${lang}${pageHint ? ` --paths ${pageHint}` : ""})`
+      );
+      skippedMissingCache.push(label);
+      skipped++;
+    };
+
+    for (const p of targets) {
       let localized: string;
       try {
         localized = withLocaleCtx(ctx, () => p.render());
       } catch (e) {
-        if (e instanceof MissingProseCacheError && !fillTranslations && !check) {
-          const label = `${lang}/${p.page}.mdx`;
-          console.warn(
-            `skip ${label}: missing prose cache (run npm run translate:router -- --fill-translations --lang ${lang} --paths ${p.page.replace(/^development\/comfy-router\/models\//, "").replace(/\/code$/, "")})`
+        if (e instanceof MissingProseCacheError) {
+          handleMissingCache(
+            `${lang}/${p.page}.mdx`,
+            p.page.replace(/^development\/comfy-router\/models\//, "").replace(/\/code$/, "")
           );
-          skippedMissingCache.push(label);
-          skipped++;
           continue;
         }
         problems.push(`${lang}/${p.page}.mdx: ${(e as Error).message}`);
         continue;
       }
-      emit(`${p.page}.mdx`, p.text, localized);
-    }
-
-    // Up-to-date pages: in --check, still verify on-disk content matches a fresh render
-    // when we can (full cache). Missing cache on an up-to-date page is fine offline.
-    if (check) {
-      for (const p of targets) {
-        if (dirty.includes(p)) continue;
-        const outRel = localePagePath(`${p.page}.mdx`, lang);
-        const out = join(ROOT, outRel);
-        if (!existsSync(out)) missing.push(outRel);
-      }
-    } else if (upToDate) {
-      console.log(`[${lang}] ${upToDate} page(s) up-to-date`);
+      const result = emitExpected(`${p.page}.mdx`, p.text, localized);
+      if (result === "wrote") wrote++;
+      else if (result === "up-to-date") upToDate++;
     }
 
     if (writeCatalog) {
       try {
-        const indexEn = indexText;
         const indexLoc = withLocaleCtx(ctx, () => renderModelsIndex(pages, providersText !== null));
-        emit(`${MODELS_DIR}.mdx`, indexEn, indexLoc);
+        const result = emitExpected(`${MODELS_DIR}.mdx`, indexText, indexLoc);
+        if (result === "wrote") wrote++;
+        else if (result === "up-to-date") upToDate++;
       } catch (e) {
-        if (e instanceof MissingProseCacheError && !fillTranslations && !check) {
-          const label = `${lang}/${MODELS_DIR}.mdx`;
-          console.warn(`skip ${label}: missing prose cache`);
-          skippedMissingCache.push(label);
+        if (e instanceof MissingProseCacheError) {
+          handleMissingCache(`${lang}/${MODELS_DIR}.mdx`);
         } else {
           problems.push(`${lang}/${MODELS_DIR}.mdx: ${(e as Error).message}`);
         }
@@ -2704,17 +2728,25 @@ async function runCodePagesCli() {
       if (providersText !== null) {
         try {
           const provLoc = withLocaleCtx(ctx, () => renderProvidersPage(coverage));
-          emit(`${PROVIDERS_PAGE}.mdx`, providersText, provLoc);
+          const result = emitExpected(`${PROVIDERS_PAGE}.mdx`, providersText, provLoc);
+          if (result === "wrote") wrote++;
+          else if (result === "up-to-date") upToDate++;
         } catch (e) {
-          if (e instanceof MissingProseCacheError && !fillTranslations && !check) {
-            const label = `${lang}/${PROVIDERS_PAGE}.mdx`;
-            console.warn(`skip ${label}: missing prose cache`);
-            skippedMissingCache.push(label);
+          if (e instanceof MissingProseCacheError) {
+            handleMissingCache(`${lang}/${PROVIDERS_PAGE}.mdx`);
           } else {
             problems.push(`${lang}/${PROVIDERS_PAGE}.mdx: ${(e as Error).message}`);
           }
         }
       }
+    }
+
+    if (dryRun) {
+      console.log(`[${lang}] dry-run: ${wrote} to write, ${upToDate} up-to-date`);
+      continue;
+    }
+    if (!check && upToDate) {
+      console.log(`[${lang}] ${upToDate} page(s) up-to-date`);
     }
 
     // Locale orphans: warn (or prune with --prune). Do not delete by default.

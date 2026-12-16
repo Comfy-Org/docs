@@ -116,6 +116,15 @@ export type CodePageChrome = {
   durationDefaultParen: string;
   aspectRatioLabel: string;
   orWord: string;
+  /** Conjunction in routing-param link lists (`and` / `y` / `und` / …). */
+  andWord: string;
+  /**
+   * Rejected-input "other than" clause. Tokens: `{field}` (already code-formatted),
+   * `{values}` (already an or-list of code spans).
+   */
+  rejectedOtherThan: string;
+  /** Parenthetical example after a rejected-input clause. Token: `{example}`. */
+  rejectedEgParen: string;
   /** `Rejected with `{code}`` */
   rejectedWith: string;
   rejected: string;
@@ -253,6 +262,9 @@ const EN: CodePageChrome = {
   durationDefaultParen: "(default {n})",
   aspectRatioLabel: "aspect ratio",
   orWord: "or",
+  andWord: "and",
+  rejectedOtherThan: "{field} other than {values}",
+  rejectedEgParen: " (e.g. {example})",
   rejectedWith: "Rejected with `{code}`",
   rejected: "Rejected",
   fallbackRetry:
@@ -421,6 +433,9 @@ const ES: CodePageChrome = {
   durationDefaultParen: "({n} de forma predeterminada)",
   aspectRatioLabel: "relación de aspecto",
   orWord: "o",
+  andWord: "y",
+  rejectedOtherThan: "{field} distinto de {values}",
+  rejectedEgParen: " (p. ej. {example})",
   rejectedWith: "Rechazado con `{code}`",
   rejected: "Rechazado",
   fallbackRetry:
@@ -537,6 +552,9 @@ const DE: CodePageChrome = {
   durationDefaultParen: "(Standard {n})",
   aspectRatioLabel: "Seitenverhältnis",
   orWord: "oder",
+  andWord: "und",
+  rejectedOtherThan: "{field} außer {values}",
+  rejectedEgParen: " (z. B. {example})",
   rejectedWith: "Abgelehnt mit `{code}`",
   rejected: "Abgelehnt",
   fallbackRetry:
@@ -544,6 +562,16 @@ const DE: CodePageChrome = {
   fallbackNoRetry: "Fallback: Wenn {label} fehlschlägt, wird die Anfrage nicht auf {target} wiederholt.",
   fallbackOptOut: " Senden Sie `{opt_out}`, um dies zu deaktivieren.",
   variantHeading: "#### Variante `{name}`",
+  fieldsFollowProvider:
+    "_Die Felder folgen der veröffentlichten API-Spezifikation von {possessive} und werden in CI dagegen geprüft. Routers eigenes Schema für dieses Modell ist noch nicht veröffentlicht, daher werden Anfragen ungeprüft an den Anbieter weitergeleitet._",
+  routerReturnsNative:
+    "Router gibt die native Antwort von {possessive} unverändert zurück. Der {label} liegt unter `{path}`.",
+  routerReturnsNativeNoSchema:
+    "Router gibt die native Ausgabe von {possessive} unverändert zurück und veröffentlicht kein Ausgabe-Schema für dieses Modell. Der {label} liegt unter `{path}`; das Beispiel unten ist repräsentativ für die Antwort des Anbieters.",
+  notPublishedChecked:
+    "_Die Felder folgen der veröffentlichten API-Spezifikation von {possessive} und werden in CI dagegen geprüft. Routers eigenes Schema für dieses Modell ist noch nicht veröffentlicht, daher werden Anfragen ungeprüft an den Anbieter weitergeleitet._",
+  notPublishedNote:
+    "Router hat für dieses Modell noch kein autorisiertes Eingabe-Schema veröffentlicht: `GET {route}/{model}/openapi.json` gibt ein offenes Objekt mit `x-comfy-input-schema-authored: false` zurück. Die Felder unten folgen der API-Dokumentation des Anbieters und werden serverseitig noch nicht validiert.",
   modelsTitle: "Comfy Router-Modelle",
   modelsSidebar: "Alle Modelle",
   modelsDescription: "Alle über Comfy Router verfügbaren Modelle, nach Anbieter gruppiert, mit Eingabe- und Ausgabemodalität.",
@@ -649,6 +677,9 @@ const RU: CodePageChrome = {
   durationDefaultParen: "(по умолчанию {n})",
   aspectRatioLabel: "соотношение сторон",
   orWord: "или",
+  andWord: "и",
+  rejectedOtherThan: "{field} кроме {values}",
+  rejectedEgParen: " (напр. {example})",
   rejectedWith: "Отклонено с `{code}`",
   rejected: "Отклонено",
   fallbackRetry:
@@ -656,6 +687,16 @@ const RU: CodePageChrome = {
   fallbackNoRetry: "Резервный провайдер: если {label} завершается ошибкой, запрос на {target} не повторяется.",
   fallbackOptOut: " Чтобы отказаться, отправьте `{opt_out}`.",
   variantHeading: "#### Вариант `{name}`",
+  fieldsFollowProvider:
+    "_Поля следуют опубликованной спецификации API {possessive} и проверяются по ней в CI. Собственная схема Router для этой модели ещё не опубликована, поэтому запросы пересылаются провайдеру без проверки._",
+  routerReturnsNative:
+    "Router возвращает нативный ответ {possessive} без изменений. {label} находится по пути `{path}`.",
+  routerReturnsNativeNoSchema:
+    "Router возвращает нативный вывод {possessive} без изменений и не публикует схему выхода для этой модели. {label} находится по пути `{path}`; пример ниже типичен для ответа провайдера.",
+  notPublishedChecked:
+    "_Поля следуют опубликованной спецификации API {possessive} и проверяются по ней в CI. Собственная схема Router для этой модели ещё не опубликована, поэтому запросы пересылаются провайдеру без проверки._",
+  notPublishedNote:
+    "Router ещё не опубликовал авторскую схему входа для этой модели: `GET {route}/{model}/openapi.json` возвращает открытый объект с `x-comfy-input-schema-authored: false`. Поля ниже следуют документации API провайдера и пока не проверяются на сервере.",
   modelsTitle: "Модели Comfy Router",
   modelsSidebar: "Все модели",
   modelsDescription: "Все модели Comfy Router по провайдерам с указанием модальностей входа и выхода.",
@@ -761,6 +802,9 @@ const JA: CodePageChrome = {
   durationDefaultParen: "（デフォルト {n}）",
   aspectRatioLabel: "アスペクト比",
   orWord: "または",
+  andWord: "および",
+  rejectedOtherThan: "{field} が {values} 以外",
+  rejectedEgParen: "（例: {example}）",
   rejectedWith: "`{code}` で拒否される項目",
   rejected: "拒否",
   fallbackRetry:
@@ -768,6 +812,16 @@ const JA: CodePageChrome = {
   fallbackNoRetry: "フォールバック: {label} が失敗した場合、リクエストは {target} では再試行されません。",
   fallbackOptOut: "オプトアウトするには `{opt_out}` を送信してください。",
   variantHeading: "#### `{name}` バリアント",
+  fieldsFollowProvider:
+    "_フィールドは {possessive} が公開している API 仕様に従い、CI でそれに対して検証されます。このモデル向けの Router 独自のスキーマはまだ公開されていないため、リクエストは検証なしでプロバイダーに転送されます。_",
+  routerReturnsNative:
+    "Router は {possessive} のネイティブレスポンスをそのまま返します。{label} は `{path}` にあります。",
+  routerReturnsNativeNoSchema:
+    "Router は {possessive} のネイティブ出力をそのまま返し、このモデルの出力スキーマは公開しません。{label} は `{path}` にあります。以下の例はプロバイダー応答の代表例です。",
+  notPublishedChecked:
+    "_フィールドは {possessive} が公開している API 仕様に従い、CI でそれに対して検証されます。このモデル向けの Router 独自のスキーマはまだ公開されていないため、リクエストは検証なしでプロバイダーに転送されます。_",
+  notPublishedNote:
+    "Router はまだこのモデルのオーサリング済み入力スキーマを公開していません: `GET {route}/{model}/openapi.json` は `x-comfy-input-schema-authored: false` の開いたオブジェクトを返します。以下のフィールドはプロバイダー自身の API ドキュメントに従い、サーバー側ではまだ検証されません。",
   modelsTitle: "Comfy Router モデル",
   modelsSidebar: "すべてのモデル",
   modelsDescription: "Comfy Router で利用できるすべてのモデルを、各モデルの入力と出力のモダリティとあわせて、プロバイダー別にまとめています。",
@@ -862,6 +916,9 @@ const ZH: CodePageChrome = {
   durationDefaultParen: "（默认 {n}）",
   aspectRatioLabel: "宽高比",
   orWord: "或",
+  andWord: "与",
+  rejectedOtherThan: "{field} 不是 {values}",
+  rejectedEgParen: "（例如 {example}）",
   rejectedWith: "拒绝原因 `{code}`",
   rejected: "拒绝",
   fallbackRetry:
@@ -869,6 +926,16 @@ const ZH: CodePageChrome = {
   fallbackNoRetry: "回退：如果 {label} 失败，请求不会在 {target} 上重试。",
   fallbackOptOut: "发送 `{opt_out}` 可选择退出回退。",
   variantHeading: "#### `{name}` 变体",
+  fieldsFollowProvider:
+    "_字段遵循 {possessive} 已发布的 API 规范，并在 CI 中对照该规范检查。Router 尚未发布此模型自己的 Schema，因此请求会未经校验地转发给提供商。_",
+  routerReturnsNative:
+    "Router 原样返回 {possessive} 的原生响应。{label} 位于 `{path}`。",
+  routerReturnsNativeNoSchema:
+    "Router 原样返回 {possessive} 的原生输出，且不发布此模型的输出 Schema。{label} 位于 `{path}`；下方示例代表提供商的响应。",
+  notPublishedChecked:
+    "_字段遵循 {possessive} 已发布的 API 规范，并在 CI 中对照该规范检查。Router 尚未发布此模型自己的 Schema，因此请求会未经校验地转发给提供商。_",
+  notPublishedNote:
+    "Router 尚未为此模型发布已编写的输入 Schema：`GET {route}/{model}/openapi.json` 返回带有 `x-comfy-input-schema-authored: false` 的开放对象。下方字段遵循提供商自己的 API 文档，尚未在服务器侧校验。",
   modelsTitle: "Comfy Router 模型",
   modelsSidebar: "所有模型",
   modelsDescription: "Comfy Router 提供的全部模型，按提供方分组，并列出每个模型的输入和输出模态。",
@@ -974,6 +1041,9 @@ const KO: CodePageChrome = {
   durationDefaultParen: "(기본값 {n})",
   aspectRatioLabel: "가로세로 비율",
   orWord: "또는",
+  andWord: "및",
+  rejectedOtherThan: "{field}이(가) {values}이(가) 아닌 경우",
+  rejectedEgParen: " (예: {example})",
   rejectedWith: "`{code}`(으)로 거부",
   rejected: "거부됨",
   fallbackRetry:
@@ -981,6 +1051,16 @@ const KO: CodePageChrome = {
   fallbackNoRetry: "폴백: {label}이(가) 실패하면 요청은 {target}에서 재시도되지 않습니다.",
   fallbackOptOut: " 옵트아웃하려면 `{opt_out}`을(를) 보내세요.",
   variantHeading: "#### `{name}` 변형",
+  fieldsFollowProvider:
+    "_필드는 {possessive}가 게시한 API 사양을 따르며 CI에서 이에 대해 검사됩니다. 이 모델에 대한 Router 자체 스키마는 아직 게시되지 않았으므로 요청은 검증 없이 공급자에게 전달됩니다._",
+  routerReturnsNative:
+    "Router는 {possessive}의 네이티브 응답을 그대로 반환합니다. {label}은(는) `{path}`에 있습니다.",
+  routerReturnsNativeNoSchema:
+    "Router는 {possessive}의 네이티브 출력을 그대로 반환하며 이 모델의 출력 스키마를 게시하지 않습니다. {label}은(는) `{path}`에 있으며, 아래 예시는 공급자 응답을 대표합니다.",
+  notPublishedChecked:
+    "_필드는 {possessive}가 게시한 API 사양을 따르며 CI에서 이에 대해 검사됩니다. 이 모델에 대한 Router 자체 스키마는 아직 게시되지 않았으므로 요청은 검증 없이 공급자에게 전달됩니다._",
+  notPublishedNote:
+    "Router가 아직 이 모델의 작성된 입력 스키마를 게시하지 않았습니다: `GET {route}/{model}/openapi.json`은 `x-comfy-input-schema-authored: false`인 열린 객체를 반환합니다. 아래 필드는 공급자 자체 API 문서를 따르며 아직 서버 측에서 검증되지 않습니다.",
   modelsTitle: "Comfy Router 모델",
   modelsSidebar: "모든 모델",
   modelsDescription: "Comfy Router에서 사용할 수 있는 모든 모델을 제공자별로 정리하고, 각 모델의 입력 및 출력 모달리티를 함께 표시합니다.",
