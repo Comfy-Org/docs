@@ -147,6 +147,68 @@ pnpm translate:repair-fences         # append missing closing ```
 pnpm translate:repair-truncated -- --lang ko
 pnpm translate:sync-hash             # update hashes after manual translation edits
 pnpm translate:sync-docs-json        # sync docs.json navigation paths (standalone)
+pnpm translate:router                # Router code pages (chrome + prose cache)
+pnpm translate:router:dry-run        # list Router targets; no writes; no network
+pnpm translate:router:check          # offline Router locale freshness
+```
+
+## Router flow
+
+Router **model code pages** and the catalog indexes are not LLM-translated as MDX.
+`translate-router.ts` re-renders them from the shared generator (`gen-code-pages.ts`),
+a fixed chrome dictionary, and a committed prose cache. `npm run translate` /
+`pnpm translate` runs this flow automatically after the generic pass; pass
+`--no-router` to opt out.
+
+**Owned by the Router flow** (generic translator skips these):
+
+- `development/comfy-router/models/**/code.mdx`
+- `development/comfy-router/models.mdx`
+- `development/comfy-router/providers.mdx`
+
+**Stays on the generic translator:**
+
+- Router guide pages under `development/comfy-router/` (queue, headers, quickstart, …)
+- Snippets under `snippets/comfy-router/` (and `snippets/{lang}/comfy-router/`)
+
+### Chrome dictionary
+
+Fixed labels (Quick start, Model ID, tab titles, catalog table headers, …) live in
+[`code-page-chrome.ts`](./code-page-chrome.ts) as `LOCALE_CHROME`. Every locale in
+`translation-config.json` must have the same key set as `en`.
+
+- **Add a locale:** add a `CodePageChrome` object, register it in `LOCALE_CHROME`
+  (with `inputSection` / `outputSection`), and keep `assertChromeCoverage` green.
+- **Add a chrome string:** add the key to the `en` object first, then every locale;
+  use `{name}`-style tokens and `fill()` for parameterized copy.
+
+### Prose cache
+
+Free strings (schema field descriptions, curated `description` / `summary` / `intro`,
+catalog summary paragraphs, …) are looked up in
+`.github/scripts/i18n/cache/code-pages.<lang>.json`. Keys are the first 16 hex chars of
+`sha256(lang + "\\0" + englishString)`. Offline render throws `MissingProseCacheError`
+on a miss.
+
+```bash
+# Fill missing entries for selected pages (needs .env.local API keys; never commit secrets)
+set -a; . .env.local; set +a
+pnpm translate:router -- --lang es,de,ru --fill-translations \
+  --paths hi3d/embroidery,google/gemini
+# Full catalog for those langs also needs a run without --paths (still --fill-translations)
+```
+
+`--fill-translations` is the only Router-flow flag that hits the network.
+
+### Commands
+
+```bash
+pnpm translate:router                              # all translation-config locales
+pnpm translate:router -- --lang es,de,ru           # subset
+pnpm translate:router -- --paths hi3d/embroidery   # model ids or English paths
+pnpm translate:router:dry-run                      # no writes
+pnpm translate:router:check                        # exit 1 if stale/missing
+pnpm translate -- --no-router                      # generic pass only
 ```
 
 **`docs.json` is not rewritten by `pnpm translate` by default.** Nav sync used to run
@@ -389,6 +451,10 @@ Frontend path resolves in order:
 | File | Role |
 |------|------|
 | `translate-i18n.ts` | translation entry point |
+| `translate-router.ts` | Router code-page i18n entry (forwards to `gen-code-pages.ts`) |
+| `code-page-chrome.ts` | fixed chrome dictionary for Router model/catalog pages |
+| `code-page-prose.ts` | prose cache load/save/fill (`cache/code-pages.<lang>.json`) |
+| `code-page-locale.ts` | locale render context helpers used by the generator |
 | `chunked-translate.ts` | split/reassemble long MDX (`heading_sections`, `update_blocks`) |
 | `sync-hash-i18n.ts` | Refresh translation hashes after manual edits (no API) |
 | `repair-fences-i18n.ts` | Append missing closing ``` in translations (no API) |
@@ -399,3 +465,4 @@ Frontend path resolves in order:
 | `check-translation-truncation.ts` | detect truncated output |
 | `check-i18n-sync.mjs` | PR check: English changes have matching translations |
 | `translation-config.json` | languages, skip paths, `preserve_terms`, frontend path |
+| `cache/code-pages.<lang>.json` | committed prose translations for Router code pages |

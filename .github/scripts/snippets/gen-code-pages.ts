@@ -3,10 +3,14 @@
  * Generate the per-model "Code" pages (development/comfy-router/models/<provider>/<model>/code.mdx)
  * from their code.yaml specs.
  *
- *   bun .github/scripts/snippets/gen-code-pages.ts            # write every code.mdx
- *   bun .github/scripts/snippets/gen-code-pages.ts --check    # exit 1 if any code.mdx is stale
+ *   bun .github/scripts/snippets/gen-code-pages.ts            # write every English code.mdx
+ *   bun .github/scripts/snippets/gen-code-pages.ts --check    # exit 1 if any English code.mdx is stale
  *   bun .github/scripts/snippets/gen-code-pages.ts --validate # also syntax-check the emitted snippets
  *   bun .github/scripts/snippets/gen-code-pages.ts --prune    # also delete the page of a model that left the catalog, redirecting its URL
+ *   bun .github/scripts/snippets/gen-code-pages.ts --lang es  # write localized pages from chrome + prose cache
+ *   bun .github/scripts/snippets/gen-code-pages.ts --lang all --check  # offline locale freshness
+ *   bun .github/scripts/snippets/gen-code-pages.ts --lang es --fill-translations  # fill missing prose cache via translate API
+ *   bun .github/scripts/snippets/gen-code-pages.ts --lang es --only hi3d/embroidery,google/gemini
  *
  * The template below is the only place the page shape lives. Python, TypeScript,
  * and cURL are emitted from the same `example` object, so the three cannot
@@ -16,6 +20,31 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, dirname, relative } from "node:path";
 import { tmpdir } from "node:os";
+import { fill } from "../i18n/code-page-chrome.ts";
+import {
+  boldLabel,
+  chrome,
+  createLocaleCtx,
+  docsHref,
+  endpointLine,
+  footerImportPath,
+  formatQueuedOnlyWarning,
+  getLocaleCtx,
+  isLocalized,
+  localePagePath,
+  markdownLink,
+  modalityWord,
+  modelIdLine,
+  pageMatchesOnly,
+  parseLangArg,
+  parseOnlyArg,
+  partitionOnlyArg,
+  prose,
+  translationMeta,
+  withLocaleCtx,
+  type LocaleRenderCtx,
+} from "../i18n/code-page-locale.ts";
+import { fillProseCache, loadProseCache, saveProseCache } from "../i18n/code-page-prose.ts";
 
 const ROOT = join(import.meta.dir, "../../..");
 const SPEC_GLOB = "development/comfy-router/models/**/code.yaml";
@@ -219,7 +248,7 @@ const pageDir = (modelId: string) =>
   `${MODELS_DIR}/${providerDir(providerOf(modelId))}/${modelOf(modelId).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
 
 type Variant = { title: string; model: string; example?: Record<string, unknown>; input?: any; output?: any; provider_spec?: { url: string } };
-type Spec = {
+export type Spec = {
   name: string;
   provider: string;
   description: string;
@@ -516,12 +545,29 @@ ${curl}
  * exists (see `queueNotice` below).
  */
 function deliveryTabs(model: string, sync: string, queued: string): string {
-  return `<Tabs defaultTabIndex={1}>
+  if (!isLocalized()) {
+    return `<Tabs defaultTabIndex={1}>
   <Tab title="Wait for the result">
 ${sync}
   </Tab>
   <Tab title="Queue and collect later">
 ${queueNotice.body}The same body, sent to \`POST ${BASE_URL}${ROUTE}/${model}/requests\`. Router answers \`201\` with a \`request_id\` as soon as the run is admitted, and the result is collected once it is ready, from this process or another one. [Queued delivery](/development/comfy-router/queue) walks through status, cancellation and collection.
+
+${queued}
+  </Tab>
+</Tabs>`;
+  }
+  const c = chrome();
+  const lead = fill(c.queueTabLead, {
+    endpoint: `${BASE_URL}${ROUTE}/${model}/requests`,
+    queueLink: markdownLink(c.queueLinkText, "/development/comfy-router/queue"),
+  });
+  return `<Tabs defaultTabIndex={1}>
+  <Tab title="${c.tabWait}">
+${sync}
+  </Tab>
+  <Tab title="${c.tabQueue}">
+${queueNotice.body}${lead}
 
 ${queued}
   </Tab>
@@ -553,7 +599,10 @@ export function queuedOnlyNotice(models: string[], withSnippets = true): string 
   if (!models.length) return "";
   const routes = models.map((model) => `\`POST ${endpointRoute(model, true)}\``).join(" or ");
   const sync = models.map((model) => `\`POST ${ROUTE}/${model}\``).join(" and ");
-  return `\n<Warning>\n${models.length > 1 ? "These models are" : "This model is"} queued-only. Submit the request to ${routes} and poll for the result${withSnippets ? ", as the snippets below do" : ""}. The synchronous route (${sync}) answers \`403\` / \`not_enabled\`. [Queued delivery](/development/comfy-router/queue) walks through status, cancellation and collection.\n</Warning>\n`;
+  if (!isLocalized()) {
+    return `\n<Warning>\n${models.length > 1 ? "These models are" : "This model is"} queued-only. Submit the request to ${routes} and poll for the result${withSnippets ? ", as the snippets below do" : ""}. The synchronous route (${sync}) answers \`403\` / \`not_enabled\`. [Queued delivery](/development/comfy-router/queue) walks through status, cancellation and collection.\n</Warning>\n`;
+  }
+  return formatQueuedOnlyWarning(models, routes, sync, withSnippets);
 }
 
 /**
@@ -562,7 +611,8 @@ export function queuedOnlyNotice(models: string[], withSnippets = true): string 
  */
 function delivery(model: string, sync: string, queued: string, queuedOnly: boolean): string {
   if (!queuedOnly) return deliveryTabs(model, sync, queued);
-  return `${queueNotice.body}Router answers \`201\` with a \`request_id\` as soon as the run is admitted, and the result is collected once it is ready, from this process or another one.
+  const answers = isLocalized() ? chrome().answers201 : "Router answers `201` with a `request_id` as soon as the run is admitted, and the result is collected once it is ready, from this process or another one.";
+  return `${queueNotice.body}${answers}
 
 ${queued}`;
 }
@@ -848,7 +898,8 @@ const MODALITY_LABEL: Record<string, string> = { text: "Text", image: "Image", v
 /** The order the "Find by output" list walks, most-browsed first. */
 const OUTPUT_ORDER = ["video", "image", "audio", "3d", "text"];
 
-const modalityLabel = (m: string) => MODALITY_LABEL[m] ?? m.charAt(0).toUpperCase() + m.slice(1);
+const modalityLabel = (m: string) =>
+  isLocalized() ? modalityWord(m) : (MODALITY_LABEL[m] ?? m.charAt(0).toUpperCase() + m.slice(1));
 
 /** A modality list as published, or undefined when it is absent or not a list of strings. */
 const modalityList = (v: unknown): string[] | undefined =>
@@ -873,7 +924,11 @@ export function modalityCell(list: string[] | undefined, kind: "input" | "output
 /** The `**Input:** … · **Output:** …` line under a page's intro, or `""` unless both lists are known. */
 export function modalityLine(input: string[] | undefined, output: string[] | undefined): string {
   if (!input || !output) return "";
-  return `**Input:** ${modalityCell(input, "input")} \u00b7 **Output:** ${modalityCell(output, "output")}`;
+  if (!isLocalized()) {
+    return `**Input:** ${modalityCell(input, "input")} \u00b7 **Output:** ${modalityCell(output, "output")}`;
+  }
+  const c = chrome();
+  return `${boldLabel(c.modalityInput)} ${modalityCell(input, "input")} \u00b7 ${boldLabel(c.modalityOutput)} ${modalityCell(output, "output")}`;
 }
 
 function deref(schema: any, components: Record<string, any>, depth = 0): any {
@@ -930,7 +985,12 @@ function schemaFields(schema: any, components: Record<string, any>, kind: "param
   const variants = Object.entries<string>(root.discriminator?.mapping ?? {});
   if (variants.length) {
     return variants
-      .map(([name, ref]) => `#### \`${name}\` variant\n\n${schemaFields({ $ref: ref }, components, kind, docBase)}`)
+      .map(([name, ref]) => {
+        const heading = isLocalized()
+          ? fill(chrome().variantHeading, { name })
+          : `#### \`${name}\` variant`;
+        return `${heading}\n\n${schemaFields({ $ref: ref }, components, kind, docBase)}`;
+      })
       .join("\n\n");
   }
   const blocks: string[] = [];
@@ -953,8 +1013,16 @@ function schemaFields(schema: any, components: Record<string, any>, kind: "param
       // Gemini request body renders as empty ParamFields.
       const itemsDesc = prop.type === "array" && prop.items ? deref(prop.items, components).description : undefined;
       const description = prop.description ?? itemsDesc;
-      if (description) body.push(mdxText(resolveProviderLinks(String(description).trim(), docBase)));
-      if (prop.enum) body.push(`Possible values: ${prop.enum.map((v: unknown) => `\`${String(v)}\``).join(", ")}`);
+      if (description) {
+        const raw = String(description).trim();
+        body.push(mdxText(resolveProviderLinks(isLocalized() ? prose(raw) : raw, docBase)));
+      }
+      if (prop.enum) {
+        const values = prop.enum.map((v: unknown) => `\`${String(v)}\``).join(", ");
+        body.push(
+          isLocalized() ? `${chrome().possibleValues} ${values}` : `Possible values: ${values}`
+        );
+      }
       // A union (`integer | "auto"`) carries its bounds on the numeric branch, not on the field.
       const alts: any[] = prop.anyOf ?? prop.oneOf ?? [];
       const bound = (k: "minimum" | "maximum") => {
@@ -963,8 +1031,23 @@ function schemaFields(schema: any, components: Record<string, any>, kind: "param
         return ns.length ? (k === "minimum" ? Math.min(...ns) : Math.max(...ns)) : undefined;
       };
       const [min, max] = [bound("minimum"), bound("maximum")];
-      if (min !== undefined || max !== undefined) body.push(`Range: \`${min ?? "…"}\` to \`${max ?? "…"}\``);
-      if (prop.format) body.push(`Format: \`${prop.format}\``);
+      if (min !== undefined || max !== undefined) {
+        const minS = String(min ?? "…");
+        const maxS = String(max ?? "…");
+        body.push(
+          isLocalized()
+            ? fill(chrome().range, { min: minS, max: maxS })
+            : `Range: \`${minS}\` to \`${maxS}\``
+        );
+      }
+      if (prop.format) {
+        body.push(
+          isLocalized()
+            ? `${chrome().formatLabel} \`${prop.format}\``
+            : `Format: \`${prop.format}\``
+        );
+      }
+      // Keep opening tag on its own line with nothing after `>` (avoids welded markup).
       blocks.push(`<${tag} ${attrs.join(" ")}>\n  ${body.join("\n\n  ") || " "}\n</${tag}>`);
       if (depth < 4) {
         if (prop.type === "object" || prop.properties) walk(prop, path, depth + 1);
@@ -976,7 +1059,9 @@ function schemaFields(schema: any, components: Record<string, any>, kind: "param
     }
   };
   walk(schema, "", 0);
-  if (!blocks.length) return "_This schema does not declare named properties._";
+  if (!blocks.length) {
+    return isLocalized() ? chrome().noNamedProperties : "_This schema does not declare named properties._";
+  }
   return blocks.join("\n\n");
 }
 
@@ -1020,11 +1105,20 @@ export function outputSchemaFields(s: ModelSchema, docBase?: string): string {
  */
 export function opaqueOutputExample(s: ModelSchema): string {
   const root = deref(s.output, s.components);
-  const body =
+  const mediaType = s.outputMediaType ?? "application/json";
+  if (!isLocalized()) {
+    const body =
+      root.format === "binary"
+        ? "Binary body: raw bytes rather than a JSON document"
+        : `Non-JSON body: \`${typeLabel(s.output, s.components)}\` content rather than a JSON document`;
+    return `${body}, returned as \`${mediaType}\`, so there is no JSON example to show. The response \`Content-Type\` and encoding follow the request, as the Output schema above describes.`;
+  }
+  const c = chrome();
+  const lead =
     root.format === "binary"
-      ? "Binary body: raw bytes rather than a JSON document"
-      : `Non-JSON body: \`${typeLabel(s.output, s.components)}\` content rather than a JSON document`;
-  return `${body}, returned as \`${s.outputMediaType ?? "application/json"}\`, so there is no JSON example to show. The response \`Content-Type\` and encoding follow the request, as the Output schema above describes.`;
+      ? c.binaryBody
+      : fill(c.nonJsonBody, { type: typeLabel(s.output, s.components) });
+  return `${lead}, ${fill(c.opaqueExampleTail, { mediaType })}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1102,11 +1196,17 @@ export function servingProvidersSection(natives: NativeLegs[]): string {
   if (!withLegs.length) return "";
   const rows = (n: NativeLegs) =>
     [
-      `- **Comfy** (default): ${callExample(n.model)}`,
+      `- **${isLocalized() ? chrome().comfyDefault : "Comfy"}** (default): ${callExample(n.model)}`,
       // A leg with no `model_id` is reachable only through `model_provider`, so
       // it gets no "as <id>": naming its held-back catalog id would publish it.
       ...n.legs.flatMap((leg) => [
-        `- **${providerLabel(leg.provider)}**${leg.model_id ? `, as \`${leg.model_id}\`` : ""}: ${callExample(n.model, leg.provider)}`,
+        `- **${providerLabel(leg.provider)}**${
+          leg.model_id
+            ? isLocalized()
+              ? fill(chrome().asAlias, { id: leg.model_id })
+              : `, as \`${leg.model_id}\``
+            : ""
+        }: ${callExample(n.model, leg.provider)}`,
         ...(leg.limits ? legLimitLines(leg) : []),
       ]),
     ].join("\n");
@@ -1114,13 +1214,24 @@ export function servingProvidersSection(natives: NativeLegs[]): string {
   // covering several does, or the rows below it have no subject.
   const body =
     withLegs.length === 1 ? rows(withLegs[0]) : withLegs.map((n) => `**\`${n.model}\`**\n\n${rows(n)}`).join("\n\n");
-  return `## Serving providers
+  if (!isLocalized()) {
+    return `## Serving providers
 
 This model is served by Comfy Router directly unless the request names another provider. The providers below serve it too, on the same endpoint and with the same model ID, selected with the \`model_provider\` query parameter.
 
 ${body}
 
 \`strict_mode\` defaults to false, so Router translates the native request body documented on this page into the provider's own schema and translates the response back. See ${ROUTING_PARAMS_LINK} in the API reference, and [Serving providers](${PROVIDERS_URL}) for every model routed this way.`;
+  }
+  const c = chrome();
+  const routingParams = `[\`model_provider\`, \`strict_mode\` and \`fallback_provider\`](${docsHref(REFERENCE_URL)}#post-v2modelsprovidermodel)`;
+  return `## ${c.servingProviders}
+
+${c.servingIntro}
+
+${body}
+
+${fill(c.servingStrict, { routingParams, providersUrl: docsHref(PROVIDERS_URL) })}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1134,28 +1245,54 @@ function sectionBlocks(v: Variant, spec: Spec) {
   const specOutput = v.output ?? spec.output;
   const fields = (spec.fields ?? "").replace(/\s+/g, " ").trim();
   const checked = !!(v.provider_spec ?? spec.provider_spec);
-  const notPublished = checked
-    ? `_Fields follow ${possessive(spec.provider)} published API specification and are checked against it in CI. Router's own schema for this model is not published yet, so requests are forwarded to the provider unvalidated._`
-    : `<Note>\nRouter has not published an authored input schema for this model yet: \`GET ${ROUTE}/${v.model}/openapi.json\` returns an open object with \`x-comfy-input-schema-authored: false\`. The fields below follow the provider's own API documentation and are not yet validated server side.\n</Note>`;
+  const notPublished = (() => {
+    if (!isLocalized()) {
+      return checked
+        ? `_Fields follow ${possessive(spec.provider)} published API specification and are checked against it in CI. Router's own schema for this model is not published yet, so requests are forwarded to the provider unvalidated._`
+        : `<Note>\nRouter has not published an authored input schema for this model yet: \`GET ${ROUTE}/${v.model}/openapi.json\` returns an open object with \`x-comfy-input-schema-authored: false\`. The fields below follow the provider's own API documentation and are not yet validated server side.\n</Note>`;
+    }
+    const c = chrome();
+    if (checked) {
+      return fill(c.notPublishedChecked, { possessive: possessive(spec.provider) });
+    }
+    return `<Note>\n${fill(c.notPublishedNote, { route: ROUTE, model: v.model })}\n</Note>`;
+  })();
   // Curated provider fields replace an unauthored Router input schema.
   const published = s?.authored ? s : null;
   let input: string;
   const docBase = PROVIDER_DOC_BASE[providerOf(v.model)];
   if (published?.input) {
-    input = `${schemaFields(published.input, published.components, "param", docBase)}\n\nGenerated from the schema Router serves at \`GET ${ROUTE}/${v.model}/openapi.json\`, the same document it validates a call against before the request reaches the provider.`;
+    const getPath = `GET ${ROUTE}/${v.model}/openapi.json`;
+    const genNote = isLocalized()
+      ? fill(chrome().generatedFromSchema, { getPath })
+      : `Generated from the schema Router serves at \`${getPath}\`, the same document it validates a call against before the request reaches the provider.`;
+    input = `${schemaFields(published.input, published.components, "param", docBase)}\n\n${genNote}`;
   } else if (specInput) {
     input = `${notPublished}\n\n${schemaFields(specInput, {}, "param", docBase)}`;
   } else {
-    input = `${notPublished}\n\n${fields}`;
+    input = `${notPublished}\n\n${isLocalized() && fields ? prose(fields) : fields}`;
   }
   const inputExample = JSON.stringify(example, null, 2).replace(/"@file:([^"]+)"/g, '"<base64 of $1>"');
   let output: string;
   if (published?.output) {
     output = outputSchemaFields(published, docBase);
   } else if (specOutput) {
-    output = `Router returns ${possessive(spec.provider)} native response unchanged. The ${spec.result.label} is at \`${spec.result.path}\`.\n\n${schemaFields(specOutput, {}, "response", docBase)}`;
+    const lead = isLocalized()
+      ? fill(chrome().routerReturnsNative, {
+          possessive: possessive(spec.provider),
+          label: prose(spec.result.label),
+          path: spec.result.path,
+        })
+      : `Router returns ${possessive(spec.provider)} native response unchanged. The ${spec.result.label} is at \`${spec.result.path}\`.`;
+    output = `${lead}\n\n${schemaFields(specOutput, {}, "response", docBase)}`;
   } else {
-    output = `Router returns ${possessive(spec.provider)} native output unchanged and does not publish an output schema for this model. The ${spec.result.label} is at \`${spec.result.path}\`; the example below is representative of the provider's response.`;
+    output = isLocalized()
+      ? fill(chrome().routerReturnsNativeNoSchema, {
+          possessive: possessive(spec.provider),
+          label: prose(spec.result.label),
+          path: spec.result.path,
+        })
+      : `Router returns ${possessive(spec.provider)} native output unchanged and does not publish an output schema for this model. The ${spec.result.label} is at \`${spec.result.path}\`; the example below is representative of the provider's response.`;
   }
   const outputExample = JSON.stringify(spec.result.example, null, 2);
   return { input, inputExample, output, outputExample };
@@ -1170,9 +1307,16 @@ function quickStart(v: Variant, spec: Spec): string {
   const sync = codeGroup(pythonSnippet(v.model, example, files, path, label), typescriptSnippet(v.model, example, files, path, label), curlSnippet(v.model, example, files));
   const queued = codeGroup(pythonQueueSnippet(v.model, example, files, path, label), typescriptQueueSnippet(v.model, example, files, path, label), curlQueueSnippet(v.model, example, files));
   const queuedOnly = loadModelSchema(v.model)?.queuedOnly ?? false;
-  return `**Model ID:** \`${v.model}\`
+  if (!isLocalized()) {
+    return `**Model ID:** \`${v.model}\`
 
 **Endpoint:** \`POST ${endpointRoute(v.model, queuedOnly)}\`
+
+${delivery(v.model, sync, queued, queuedOnly)}`;
+  }
+  return `${modelIdLine(v.model)}
+
+${endpointLine(endpointRoute(v.model, queuedOnly))}
 
 ${delivery(v.model, sync, queued, queuedOnly)}`;
 }
@@ -1182,29 +1326,38 @@ function sections(v: Variant, spec: Spec, html: boolean): string {
   const h2 = (t: string) => (html ? `<h2>${t}</h2>` : `## ${t}`);
   const h3 = (t: string) => (html ? `<h3>${t}</h3>` : `### ${t}`);
   const b = sectionBlocks(v, spec);
-  return `${h2("Schema")}
+  const schemaH = isLocalized() ? chrome().schema : "Schema";
+  const examplesH = isLocalized() ? chrome().examples : "Examples";
+  const inputH = isLocalized() ? chrome().inputSection : "Input";
+  const outputH = isLocalized() ? chrome().outputSection : "Output";
+  const note = spec.result.note
+    ? isLocalized()
+      ? prose(spec.result.note)
+      : spec.result.note
+    : "";
+  return `${h2(schemaH)}
 
-${h3("Input")}
+${h3(inputH)}
 
 ${b.input}
 
-${h3("Output")}
+${h3(outputH)}
 
 ${b.output}
 
-${h2("Examples")}
+${h2(examplesH)}
 
-${h3("Input")}
+${h3(inputH)}
 
 \`\`\`json
 ${b.inputExample}
 \`\`\`
 
-${h3("Output")}
+${h3(outputH)}
 
 \`\`\`json
 ${b.outputExample}
-\`\`\`${spec.result.note ? `\n\n${spec.result.note}` : ""}`;
+\`\`\`${note ? `\n\n${note}` : ""}`;
 }
 
 function variantsShareSections(spec: Spec): boolean {
@@ -1256,7 +1409,7 @@ export const MODEL_NOTICES: Record<string, string> = {
 /** The notices for every model a page documents, each once, as `<Warning>` blocks. */
 export function modelNotices(models: string[]): string {
   return [...new Set(models.map((model) => MODEL_NOTICES[model]).filter(Boolean))]
-    .map((notice) => `\n<Warning>\n${notice}\n</Warning>\n`)
+    .map((notice) => `\n<Warning>\n${isLocalized() ? prose(notice) : notice}\n</Warning>\n`)
     .join("");
 }
 
@@ -1282,16 +1435,36 @@ export function modelLinkNotes(
 ): string {
   const notes = models.flatMap((model) => MODEL_LINK_NOTES[model] ?? []).filter((note) => exists(note.page));
   return [...new Set(notes.map((note) => note.body))]
-    .map((body) => `\n<Note>\n${body}\n</Note>\n`)
+    .map((body) => {
+      let text = body;
+      if (isLocalized()) {
+        // Translate prose, then rewrite internal docs links to the locale prefix.
+        text = prose(body).replace(
+          /\]\(\/(development\/comfy-router\/[^)]+)\)/g,
+          (_m, path: string) => `](${docsHref(`/${path}`)})`
+        );
+      }
+      return `\n<Note>\n${text}\n</Note>\n`;
+    })
     .join("");
 }
 
-function renderPage(spec: Spec, dir: string): string {
+/** Curated page from a hand-written `code.yaml` (exported for locale render tests). */
+export function renderPage(spec: Spec, dir: string): string {
   const both = spec.variants.length > 1;
   // The one-time setup a snippet cannot run without. Everything else that is
   // shared across models (idempotency, deadline, request IDs) lives on the
   // headers page the footer links to.
-  const setup = `Create a key in [your Comfy workspace](https://platform.comfy.org/profile/api-keys?onboarding=router) and export it as \`COMFY_API_KEY\`. The Python and TypeScript snippets use the Comfy SDKs (\`pip install comfy-sdk\` and \`npm install @comfyorg/sdk\`); the cURL snippet is the same call over raw HTTP.`;
+  const setupEn =
+    "Create a key in [your Comfy workspace](https://platform.comfy.org/profile/api-keys?onboarding=router) and export it as `COMFY_API_KEY`. The Python and TypeScript snippets use the Comfy SDKs (`pip install comfy-sdk` and `npm install @comfyorg/sdk`); the cURL snippet is the same call over raw HTTP.";
+  const setup = isLocalized() ? chrome().setupWithSnippets : setupEn;
+  const quickStartH = isLocalized() ? chrome().quickStart : "Quick start";
+  const pickShared = isLocalized()
+    ? chrome().pickModelShared
+    : "Pick the model you want to call. The models share one request and response shape, documented once below.";
+  const pickDifferent = isLocalized()
+    ? chrome().pickModelDifferent
+    : "Pick the model you want to call. Everything below, from the snippets to the schema and examples, follows your choice.";
   // Every model this page documents, with the legs its own schema document
   // publishes. A spec with no aliased model renders no section at all.
   const serving = servingProvidersSection(spec.variants.map((v) => ({ model: v.model, legs: loadModelSchema(v.model)?.altProviders ?? [] })));
@@ -1306,26 +1479,41 @@ function renderPage(spec: Spec, dir: string): string {
   const modalities = lines.every((l) => l === lines[0]) ? lines[0] : "";
   let body: string;
   if (!both) {
-    body = `## Quick start\n\n${setup}\n\n${quickStart(spec.variants[0], spec)}${after}\n\n${sections(spec.variants[0], spec, false)}`;
+    body = `## ${quickStartH}\n\n${setup}\n\n${quickStart(spec.variants[0], spec)}${after}\n\n${sections(spec.variants[0], spec, false)}`;
   } else if (variantsShareSections(spec)) {
     // Only the snippets differ: one selector under Quick start, the shared schema and examples once below.
-    body = `## Quick start\n\n${setup}\n\nPick the model you want to call. The models share one request and response shape, documented once below.\n\n<Tabs>\n${spec.variants.map((v) => `  <Tab title="${v.title}">\n${quickStart(v, spec)}\n  </Tab>`).join("\n")}\n</Tabs>${after}\n\n${sections(spec.variants[0], spec, false)}`;
+    body = `## ${quickStartH}\n\n${setup}\n\n${pickShared}\n\n<Tabs>\n${spec.variants.map((v) => `  <Tab title="${v.title}">\n${quickStart(v, spec)}\n  </Tab>`).join("\n")}\n</Tabs>${after}\n\n${sections(spec.variants[0], spec, false)}`;
   } else {
     // The models take different inputs: one selector switches the whole page, so
     // the serving providers follow the tabs rather than splitting them.
-    body = `## Quick start\n\n${setup}\n\nPick the model you want to call. Everything below, from the snippets to the schema and examples, follows your choice.\n\n<Tabs>\n${spec.variants.map((v) => `  <Tab title="${v.title}">\n${quickStart(v, spec)}\n\n${sections(v, spec, true)}\n  </Tab>`).join("\n")}\n</Tabs>${after}`;
+    body = `## ${quickStartH}\n\n${setup}\n\n${pickDifferent}\n\n<Tabs>\n${spec.variants.map((v) => `  <Tab title="${v.title}">\n${quickStart(v, spec)}\n\n${sections(v, spec, true)}\n  </Tab>`).join("\n")}\n</Tabs>${after}`;
   }
+  const title = isLocalized()
+    ? fill(chrome().titleUse, { name: spec.name })
+    : `Use ${spec.name} with Comfy Router`;
+  const description = isLocalized()
+    ? prose(spec.description.replace(/\s+/g, " ").trim())
+    : spec.description.replace(/\s+/g, " ").trim();
+  const genComment = isLocalized()
+    ? chrome().genCommentCurated
+    : "{/* GENERATED FILE. Edit code.yaml in this directory and run `pnpm code-pages:gen`. */}";
+  const introEn = spec.intro ?? `API Reference for ${spec.name}. ${spec.summary.replace(/\s+/g, " ").trim()}`;
+  const intro = isLocalized()
+    ? spec.intro
+      ? prose(spec.intro)
+      : prose(`API Reference for ${spec.name}. ${spec.summary.replace(/\s+/g, " ").trim()}`)
+    : introEn;
   return `---
-title: ${JSON.stringify(`Use ${spec.name} with Comfy Router`)}
-description: ${JSON.stringify(spec.description.replace(/\s+/g, " ").trim())}
+title: ${JSON.stringify(title)}
+description: ${JSON.stringify(description)}
 sidebarTitle: ${JSON.stringify(spec.name)}
 ---
 
-{/* GENERATED FILE. Edit code.yaml in this directory and run \`pnpm code-pages:gen\`. */}
+${genComment}
 
-${previewNotice.imports}${queueNotice.imports}import RouterCodeFooter from "/snippets/comfy-router/model-code-footer.mdx";
+${previewNotice.imports}${queueNotice.imports}import RouterCodeFooter from "${footerImportPath()}";
 
-${spec.intro ?? `API Reference for ${spec.name}. ${spec.summary.replace(/\s+/g, " ").trim()}`}
+${intro}
 ${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${queuedOnlyNotice(spec.variants.map((v) => v.model).filter((model) => loadModelSchema(model)?.queuedOnly))}${modelNotices(spec.variants.map((v) => v.model))}${modelLinkNotes(spec.variants.map((v) => v.model))}
 ${body}
 
@@ -1429,70 +1617,146 @@ function responseExampleForModel(model: string, example: unknown): unknown {
 export function renderDerivedPage(model: string, s: ModelSchema): string {
   const provider = providerLabel(providerOf(model));
   const requestExample = bodyExample(s.inputExample);
-  const clients = requestExample
-    ? `The Python and TypeScript snippets use the Comfy SDKs (\`pip install comfy-sdk\` and \`npm install @comfyorg/sdk\`); the cURL snippet is the same call over raw HTTP.`
-    : `For Python, run \`pip install comfy-sdk\`. For TypeScript, run \`npm install @comfyorg/sdk\`. cURL uses raw HTTP.`;
-  const setup = `Create a key in [your Comfy workspace](https://platform.comfy.org/profile/api-keys?onboarding=router) and export it as \`COMFY_API_KEY\`. ${clients}`;
+  const loc = isLocalized();
+  const c = loc ? chrome() : null;
+  const setupOut = (() => {
+    if (!loc) {
+      return `Create a key in [your Comfy workspace](https://platform.comfy.org/profile/api-keys?onboarding=router) and export it as \`COMFY_API_KEY\`. ${
+        requestExample
+          ? `The Python and TypeScript snippets use the Comfy SDKs (\`pip install comfy-sdk\` and \`npm install @comfyorg/sdk\`); the cURL snippet is the same call over raw HTTP.`
+          : `For Python, run \`pip install comfy-sdk\`. For TypeScript, run \`npm install @comfyorg/sdk\`. cURL uses raw HTTP.`
+      }`;
+    }
+    if (requestExample) return c!.setupWithSnippets;
+    const full = c!.setupWithSnippets;
+    const cut = full.search(/\.\s+(The Python|Python |Los fragmentos|Die Python|Фрагменты|Python と|Python 和|Python 및)/);
+    const prefix = cut > 0 ? full.slice(0, cut + 1) : `${full.split(/(?<=\.)\s+/)[0]!}.`;
+    return `${prefix} ${c!.setupNoExampleClients}`;
+  })();
   const docBase = PROVIDER_DOC_BASE[providerOf(model)];
   const apiDocs = PROVIDER_API_DOCS[providerOf(model)];
+  const providerDocs = (() => {
+    if (!loc) {
+      return apiDocs
+        ? `[${possessive(provider)} own API reference](${apiDocs})`
+        : `${possessive(provider)} own API documentation`;
+    }
+    return apiDocs
+      ? fill(c!.providerDocsLinked, { possessive: possessive(provider), url: apiDocs })
+      : fill(c!.providerDocsFallback, { possessive: possessive(provider) });
+  })();
   const input = s.authored && s.input
-    ? `${schemaFields(s.input, s.components, "param", docBase)}\n\nGenerated from the schema Router serves at \`GET ${ROUTE}/${model}/openapi.json\`, the same document it validates a call against before the request reaches the provider.`
-    : `<Note>\nRouter has not published an authored input schema for this model yet: \`GET ${ROUTE}/${model}/openapi.json\` returns an open object with \`x-comfy-input-schema-authored: false\`. Router forwards the body to ${provider} unchanged, so ${apiDocs ? `[${possessive(provider)} own API reference](${apiDocs})` : `${possessive(provider)} own API documentation`} is authoritative for the request fields, and Router does not perform model-specific input validation. Provider validation still applies.\n</Note>`;
+    ? (() => {
+        const getPath = `GET ${ROUTE}/${model}/openapi.json`;
+        const genNote = loc
+          ? fill(c!.generatedFromSchema, { getPath })
+          : `Generated from the schema Router serves at \`${getPath}\`, the same document it validates a call against before the request reaches the provider.`;
+        return `${schemaFields(s.input, s.components, "param", docBase)}\n\n${genNote}`;
+      })()
+    : `<Note>\n${
+        loc
+          ? fill(c!.noAuthoredInputNote, { route: ROUTE, model, provider, providerDocs })
+          : `Router has not published an authored input schema for this model yet: \`GET ${ROUTE}/${model}/openapi.json\` returns an open object with \`x-comfy-input-schema-authored: false\`. Router forwards the body to ${provider} unchanged, so ${providerDocs} is authoritative for the request fields, and Router does not perform model-specific input validation. Provider validation still applies.`
+      }\n</Note>`;
   // The placeholder is for a 200 that carries no schema at all. A 200 whose schema Router
   // keyed under a non-JSON media type IS published, and used to land here because the loader
   // only ever looked under `application/json`.
   const output = s.output
     ? outputSchemaFields(s, docBase)
-    : `Router does not publish an output schema for this model.`;
+    : loc
+      ? c!.noOutputSchema
+      : `Router does not publish an output schema for this model.`;
   const outputExample = responseExampleForModel(model, s.outputExample);
   const outputExampleBlock = isOpaqueBody(s.output, s.components)
     ? opaqueOutputExample(s)
     : `\`\`\`json\n${JSON.stringify(outputExample, null, 2)}\n\`\`\``;
+  const examplesH = loc ? c!.examples : "Examples";
+  const inputH = loc ? c!.inputSection : "Input";
+  const outputH = loc ? c!.outputSection : "Output";
   const examples = s.inputExample !== undefined || s.outputExample !== undefined
-    ? `\n\n## Examples\n${s.inputExample !== undefined ? `\n### Input\n\n\`\`\`json\n${JSON.stringify(s.inputExample, null, 2)}\n\`\`\`\n` : ""}${s.outputExample !== undefined ? `\n### Output\n\n${outputExampleBlock}\n` : ""}`
+    ? `\n\n## ${examplesH}\n${s.inputExample !== undefined ? `\n### ${inputH}\n\n\`\`\`json\n${JSON.stringify(s.inputExample, null, 2)}\n\`\`\`\n` : ""}${s.outputExample !== undefined ? `\n### ${outputH}\n\n${outputExampleBlock}\n` : ""}`
     : "";
   // Say WHY there is no snippet, not just that there isn't one. A model whose
   // input schema is unauthored has no documented fields on this page either, so
   // "build the body from the input documentation below" points the reader at a
   // section that only forwards them to the provider; name that provider instead.
   const queuedOnly = s.queuedOnly ?? false;
-  const sendWith = queuedOnly ? `[queued delivery](/development/comfy-router/queue)` : `the [Router quickstart](/development/comfy-router/quickstart)`;
+  const sendWith = (() => {
+    if (!loc) {
+      return queuedOnly
+        ? `[queued delivery](/development/comfy-router/queue)`
+        : `the [Router quickstart](/development/comfy-router/quickstart)`;
+    }
+    if (queuedOnly) {
+      return markdownLink(c!.queuedDeliveryLinkText, "/development/comfy-router/queue");
+    }
+    return fill(c!.sendWithQuickstart, {
+      text: c!.routerQuickstartLinkText,
+      href: docsHref("/development/comfy-router/quickstart"),
+    });
+  })();
   const noExample = s.authored
-    ? `This model has no runnable request example. Build the body from the input documentation below, then use it with ${sendWith}.`
-    : `Router has not published an authored input schema for this model, so there is no request example to generate a snippet from. Router forwards the body to ${provider} unchanged: build it from ${apiDocs ? `[${possessive(provider)} own API reference](${apiDocs})` : `${possessive(provider)} own API documentation`}, then send it with ${sendWith}.`;
+    ? loc
+      ? fill(c!.noExampleAuthored, { sendWith })
+      : `This model has no runnable request example. Build the body from the input documentation below, then use it with ${sendWith}.`
+    : loc
+      ? fill(c!.noExampleUnauthored, { provider, providerDocs, sendWith })
+      : `Router has not published an authored input schema for this model, so there is no request example to generate a snippet from. Router forwards the body to ${provider} unchanged: build it from ${providerDocs}, then send it with ${sendWith}.`;
   const requestSetup = requestExample ? derivedSnippets(model, requestExample, queuedOnly) : `<Note>\n${noExample}\n</Note>`;
   const serving = servingProvidersSection([{ model, legs: s.altProviders ?? [] }]);
   const title = modelTitle(model);
   const modalities = modalityLine(s.inputModalities, s.outputModalities);
+  const pageTitle = loc ? fill(c!.titleUse, { name: title }) : `Use ${title} with Comfy Router`;
+  const pageDesc = loc
+    ? fill(c!.descriptionDerived, { model })
+    : `Call ${model} through Comfy Router: endpoint, request shape and the response Router returns.`;
+  const genComment = loc
+    ? fill(c!.genCommentDerived, { schemaRel: `${model}.json` })
+    : `{/* GENERATED FILE. Generated from router-schemas/${model}.json by \`pnpm code-pages:gen\`. */}`;
+  const intro = loc
+    ? fill(c!.introDerived, { model, provider })
+    : `API Reference for \`${model}\`, served by Comfy Router from ${provider}.`;
+  const sectionTitle = requestExample
+    ? loc
+      ? c!.quickStart
+      : "Quick start"
+    : loc
+      ? c!.requestSetup
+      : "Request setup";
+  const idLine = loc ? modelIdLine(model) : `**Model ID:** \`${model}\``;
+  const epLine = loc
+    ? endpointLine(endpointRoute(model, queuedOnly))
+    : `**Endpoint:** \`POST ${endpointRoute(model, queuedOnly)}\``;
+  const schemaH = loc ? c!.schema : "Schema";
   return `---
-title: ${JSON.stringify(`Use ${title} with Comfy Router`)}
-description: ${JSON.stringify(`Call ${model} through Comfy Router: endpoint, request shape and the response Router returns.`)}
+title: ${JSON.stringify(pageTitle)}
+description: ${JSON.stringify(pageDesc)}
 sidebarTitle: ${JSON.stringify(title)}
 ---
 
-{/* GENERATED FILE. Generated from router-schemas/${model}.json by \`pnpm code-pages:gen\`. */}
+${genComment}
 
-${previewNotice.imports}${queueNotice.imports}import RouterCodeFooter from "/snippets/comfy-router/model-code-footer.mdx";
+${previewNotice.imports}${queueNotice.imports}import RouterCodeFooter from "${footerImportPath()}";
 
-API Reference for \`${model}\`, served by Comfy Router from ${provider}.
+${intro}
 ${modalities ? `\n${modalities}\n` : ""}${previewNotice.body}${queuedOnlyNotice(queuedOnly ? [model] : [], requestExample !== undefined)}${modelNotices([model])}${modelLinkNotes([model])}
-## ${requestExample ? "Quick start" : "Request setup"}
+## ${sectionTitle}
 
-${setup}
+${setupOut}
 
-**Model ID:** \`${model}\`
+${idLine}
 
-**Endpoint:** \`POST ${endpointRoute(model, queuedOnly)}\`
+${epLine}
 
 ${requestSetup}${serving ? `\n\n${serving}` : ""}
 
-## Schema
+## ${schemaH}
 
-### Input
+### ${inputH}
 
 ${input}
 
-### Output
+### ${outputH}
 
 ${output}${examples}
 
@@ -1527,12 +1791,13 @@ function findByOutput(pages: IndexPage[]): string {
   const groups = order
     .map((modality) => ({ modality, list: sorted.filter((p) => p.output?.includes(modality)) }))
     .filter((g) => g.list.length > 0)
-    .map(
-      ({ modality, list }) =>
-        `<Accordion title="${attr(modalityLabel(modality))} (${list.length})">\n\n${list.map((p) => `- [${p.title}](/${p.page}): \`${p.model}\``).join("\n")}\n\n</Accordion>`
-    );
+    .map(({ modality, list }) => {
+      const href = (page: string) => (isLocalized() ? docsHref(`/${page}`) : `/${page}`);
+      return `<Accordion title="${attr(modalityLabel(modality))} (${list.length})">\n\n${list.map((p) => `- [${p.title}](${href(p.page)}): \`${p.model}\``).join("\n")}\n\n</Accordion>`;
+    });
   if (!groups.length) return "";
-  return `## Find by output\n\n<AccordionGroup>\n${groups.join("\n")}\n</AccordionGroup>`;
+  const heading = isLocalized() ? chrome().findByOutput : "Find by output";
+  return `## ${heading}\n\n<AccordionGroup>\n${groups.join("\n")}\n</AccordionGroup>`;
 }
 
 /**
@@ -1551,16 +1816,18 @@ export function catalogSummary(pages: IndexPage[]): string {
     .map((modality) => ({ modality, n: new Set(pages.filter((p) => p.output?.includes(modality)).map((p) => p.model)).size }))
     .filter((c) => c.n > 0);
   let line = `Comfy Router serves ${total} ${noun}, ${total === 1 ? "listed" : "all listed"} on this page.`;
-  if (!counts.length) return line;
+  if (!counts.length) return isLocalized() ? prose(line) : line;
+  // Always English modality words here so the prose-cache key is stable; the
+  // whole sentence is translated when localized.
   const label = (m: string) => {
-    const l = modalityLabel(m);
+    const l = MODALITY_LABEL[m] ?? m.charAt(0).toUpperCase() + m.slice(1);
     return l === l.toUpperCase() ? l : l.toLowerCase();
   };
   line += ` By output: ${counts.map((c) => `${c.n} ${label(c.modality)}`).join(", ")}.`;
   if (pages.some((p) => new Set(p.output ?? []).size > 1)) line += " A model with more than one output, such as video with audio, counts once in the total and once under each of its outputs.";
   const unknown = new Set(pages.filter((p) => !p.output?.length).map((p) => p.model)).size;
   if (unknown) line += ` ${unknown} ${unknown === 1 ? "model publishes" : "models publish"} no output modality and ${unknown === 1 ? "is" : "are"} not counted by output.`;
-  return line;
+  return isLocalized() ? prose(line) : line;
 }
 
 export function renderModelsIndex(pages: IndexPage[], hasProviders: boolean): string {
@@ -1571,18 +1838,25 @@ export function renderModelsIndex(pages: IndexPage[], hasProviders: boolean): st
     list.push(p);
     byProvider.set(label, list);
   }
+  const loc = isLocalized();
+  const c = loc ? chrome() : null;
+  const pageHref = (page: string) => (loc ? docsHref(`/${page}`) : `/${page}`);
+  const header = loc
+    ? `| ${c!.tableModel} | ${c!.tableId} | ${c!.tableInput} | ${c!.tableOutput} |`
+    : `| Model | ID | Input | Output |`;
   const sections = [...byProvider.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([label, list]) => {
       const rows = [...list]
         .sort((a, b) => a.page.localeCompare(b.page))
-        .map((p) => `| [${cellText(p.title)}](/${p.page}) | \`${p.model}\` | ${cellText(modalityCell(p.input, "input"))} | ${cellText(modalityCell(p.output, "output"))} |`)
+        .map((p) => `| [${cellText(p.title)}](${pageHref(p.page)}) | \`${p.model}\` | ${cellText(modalityCell(p.input, "input"))} | ${cellText(modalityCell(p.output, "output"))} |`)
         .join("\n");
-      return `## ${label}\n\n| Model | ID | Input | Output |\n| --- | --- | --- | --- |\n${rows}`;
+      return `## ${label}\n\n${header}\n| --- | --- | --- | --- |\n${rows}`;
     })
     .join("\n\n");
   const jump = findByOutput(pages);
-  return `---
+  if (!loc) {
+    return `---
 title: "Comfy Router models"
 sidebarTitle: "All models"
 description: "Every model available through Comfy Router, grouped by provider, with the input and output modality of each."
@@ -1594,6 +1868,30 @@ ${catalogSummary(pages)}
 
 Every model below is served by the same route, \`POST /v2/models/{provider}/{model}\`, with the model's own JSON body. Each page shows a working request in Python, TypeScript, and cURL. For discovery, schemas, errors, retries, and billing, see [Using the Comfy Router API](/development/comfy-router/api).
 ${hasProviders ? `\nSome of these models can also be served by an aggregator on the same route and the same model ID. [Serving providers](${PROVIDERS_URL}) lists which provider covers which model, and how to select one.\n` : ""}
+${jump ? `${jump}\n\n` : ""}${sections}
+`;
+  }
+  const intro = fill(c!.modelsIntro, {
+    apiLinkText: c!.modelsApiLinkText,
+    apiHref: docsHref("/development/comfy-router/api"),
+  });
+  const providersBlurb = hasProviders
+    ? `\n${fill(c!.modelsProvidersBlurb, {
+        providersLink: markdownLink(c!.servingProviders, PROVIDERS_URL),
+      })}\n`
+    : "";
+  return `---
+title: ${JSON.stringify(c!.modelsTitle)}
+sidebarTitle: ${JSON.stringify(c!.modelsSidebar)}
+description: ${JSON.stringify(c!.modelsDescription)}
+---
+
+${c!.modelsGenComment}
+
+${catalogSummary(pages)}
+
+${intro}
+${providersBlurb}
 ${jump ? `${jump}\n\n` : ""}${sections}
 `;
 }
@@ -1687,11 +1985,18 @@ function providerMatrixTable(rows: Coverage[]): string {
     const row = providerRows.find((r) => r.model === model);
     return !row ? "-" : row.limited ? "✓*" : "✓";
   };
-  const header = ["Model / provider", "**Comfy (default)**", ...providers.map((provider) => `**${provider.label}**`)].join(" | ");
+  const loc = isLocalized();
+  const c = loc ? chrome() : null;
+  const pageHref = (page: string) => (loc ? docsHref(`/${page}`) : `/${page}`);
+  const header = [
+    loc ? c!.providerMatrixHeader : "Model / provider",
+    loc ? c!.providerComfyDefault : "**Comfy (default)**",
+    ...providers.map((provider) => `**${provider.label}**`),
+  ].join(" | ");
   const divider = ["---", "---", ...providers.map(() => "---")].join(" | ");
   const lines = [`| ${header} |`, `| ${divider} |`];
   for (const [model, page] of modelsInOrder) {
-    lines.push(`| [${page.title}](/${page.page}) | ✓ | ${providers.map((provider) => cell(provider.rows, model)).join(" | ")} |`);
+    lines.push(`| [${page.title}](${pageHref(page.page)}) | ✓ | ${providers.map((provider) => cell(provider.rows, model)).join(" | ")} |`);
   }
   return lines.join("\n");
 }
@@ -1705,7 +2010,8 @@ function providerMatrixTable(rows: Coverage[]): string {
  * repo to drift apart.
  */
 export function renderProvidersPage(rows: Coverage[]): string {
-  return `---
+  if (!isLocalized()) {
+    return `---
 title: "Comfy Router serving providers"
 sidebarTitle: "Serving providers"
 description: "See which providers can serve each Comfy Router model and how to select an alternate provider."
@@ -1722,6 +2028,34 @@ Every model uses \`POST /v2/models/{provider}/{model}\`. Comfy is the default pr
 ${providerMatrixTable(rows)}
 ${rows.some((row) => row.limited) ? `\n\\* This provider serves the model with narrower limits than the default; see the model page.\n` : ""}
 \`strict_mode=false\` (the default) translates the native request and response for the selected provider. Fields that cannot be translated are listed in the \`X-Comfy-Router-Dropped-Params\` response header.
+`;
+  }
+  const c = chrome();
+  const routingParams = ROUTING_PARAMS_LINK.replace(
+    "](/development/comfy-router/reference",
+    `](${docsHref("/development/comfy-router/reference")}`
+  );
+  const intro = fill(c.providersIntro, { routingParams });
+  const limited = rows.some((row) => row.limited)
+    ? `\n\\* ${c.providersLimitedNote}\n`
+    : "";
+  return `---
+title: ${JSON.stringify(c.providersTitle)}
+sidebarTitle: ${JSON.stringify(c.providersSidebar)}
+description: ${JSON.stringify(c.providersDescription)}
+---
+
+${c.providersGenComment}
+
+<div className="router-provider-coverage-marker" />
+
+${intro}
+
+## ${c.providerCoverage}
+
+${providerMatrixTable(rows)}
+${limited}
+${c.providersStrict}
 `;
 }
 
@@ -1870,14 +2204,29 @@ function validate(page: string, rel: string): string[] {
 
 // ---------------------------------------------------------------------------
 
+/** Inject translationSourceHash / translationFrom / translationBlockHashes into frontmatter. */
+function withTranslationMeta(localizedMdx: string, englishMdx: string, enRel: string): string {
+  const meta = translationMeta(englishMdx, enRel);
+  return localizedMdx.replace(/^---\n/, `---\n${meta}\n`);
+}
+
 // The script half. Guarded so the helpers above can be imported by
 // `gen-code-pages.test.ts` without regenerating every page as a side effect.
 if (import.meta.main) {
+  await runCodePagesCli();
+}
+
+async function runCodePagesCli() {
   const check = process.argv.includes("--check");
   const doValidate = process.argv.includes("--validate");
   const prune = process.argv.includes("--prune");
+  const fillTranslations = process.argv.includes("--fill-translations");
+  const langs = parseLangArg(process.argv);
+  const only = parseOnlyArg(process.argv);
+  const runEnglish = langs.includes("en");
+  const localeLangs = langs.filter((l) => l !== "en");
 
-  type Page = IndexPage & { text: string; out: string };
+  type Page = IndexPage & { text: string; out: string; render: () => string };
 
   const pages: Page[] = [];
   const covered = new Set<string>();
@@ -1908,11 +2257,12 @@ if (import.meta.main) {
     }
     if (problems.some((m) => m.startsWith(specPath))) continue;
     const dir = dirname(specPath);
+    const render = () => renderPage(spec, dir);
     let text: string;
     try {
       // A malformed `result.path`, or a router-schemas document we cannot read, must not abandon the
       // remaining specs half written; report it against this spec and carry on, as YAML errors do.
-      text = renderPage(spec, dir);
+      text = render();
     } catch (e) {
       problems.push(`${specPath}: cannot render: ${(e as Error).message}`);
       continue;
@@ -1932,6 +2282,7 @@ if (import.meta.main) {
       output: first?.outputModalities,
       text,
       out: join(ROOT, dir, "code.mdx"),
+      render,
     });
   }
   if (specCount === 0) {
@@ -1986,14 +2337,16 @@ if (import.meta.main) {
     }
     claimed.set(`${dir}/code`, rel);
     pageByModel.set(model, { page: `${dir}/code`, title: modelTitle(model) });
+    const render = () => renderDerivedPage(model, schema!);
     pages.push({
       model,
       page: `${dir}/code`,
       title: modelTitle(model),
       input: schema.inputModalities,
       output: schema.outputModalities,
-      text: renderDerivedPage(model, schema),
+      text: render(),
       out: join(ROOT, dir, "code.mdx"),
+      render,
     });
   }
 
@@ -2018,14 +2371,16 @@ if (import.meta.main) {
     console.warn(`${a.rel}: alias of \`${a.aliasOf}\`, which has no page here; keeping its own page until that model is documented`);
     claimed.set(`${dir}/code`, a.rel);
     pageByModel.set(a.model, { page: `${dir}/code`, title: modelTitle(a.model) });
+    const render = () => renderDerivedPage(a.model, a.schema);
     pages.push({
       model: a.model,
       page: `${dir}/code`,
       title: modelTitle(a.model),
       input: a.schema.inputModalities,
       output: a.schema.outputModalities,
-      text: renderDerivedPage(a.model, a.schema),
+      text: render(),
       out: join(ROOT, dir, "code.mdx"),
+      render,
     });
   }
 
@@ -2041,110 +2396,245 @@ if (import.meta.main) {
   // ---- the serving-provider index, written only while some model has a leg
   const providersOut = join(ROOT, `${PROVIDERS_PAGE}.mdx`);
   const providersText = coverage.length ? renderProvidersPage(coverage) : null;
+  const indexText = renderModelsIndex(pages, providersText !== null);
 
   // ---- write or check
   const stale: string[] = [];
   const missing: string[] = [];
-  for (const p of pages) {
-    if (doValidate) problems.push(...validate(p.text, relative(ROOT, p.out)));
+  const { modelOnly, writeCatalog: writeCatalogFromOnly } = partitionOnlyArg(only);
+  const selectedPages = pages.filter((p) => pageMatchesOnly(p.page, p.model, modelOnly));
+
+  // English catalog landing / providers / docs.json only when generating English.
+  if (runEnglish) {
+    for (const p of selectedPages) {
+      if (doValidate) problems.push(...validate(p.text, relative(ROOT, p.out)));
+      if (check) {
+        if (!existsSync(p.out)) missing.push(relative(ROOT, p.out));
+        else if (readFileSync(p.out, "utf8") !== p.text) stale.push(relative(ROOT, p.out));
+      } else {
+        mkdirSync(dirname(p.out), { recursive: true });
+        writeFileSync(p.out, p.text);
+      }
+    }
+
+    // ---- catalog landing page
+    //
+    // A model with no published modality renders `—` in the index. That is a
+    // warning, not a failure: the sync that first carries the extensions can land
+    // after this generator does, and a document may predate them.
+    if (check && !only) {
+      const unknown = pages.filter((p) => !p.input || !p.output).map((p) => p.model);
+      if (unknown.length) {
+        console.warn(`warning: ${unknown.length} model(s) publish no x-comfy-router-input/output-modalities, shown as \u2014 in ${MODELS_DIR}.mdx:\n  ${unknown.join("\n  ")}`);
+      }
+    }
+    if (!only) {
+      const indexOut = join(ROOT, `${MODELS_DIR}.mdx`);
+      if (check) {
+        if (!existsSync(indexOut)) missing.push(relative(ROOT, indexOut));
+        else if (readFileSync(indexOut, "utf8") !== indexText) stale.push(relative(ROOT, indexOut));
+      } else {
+        writeFileSync(indexOut, indexText);
+      }
+
+      // ---- serving-provider index
+      if (providersText !== null) {
+        if (check) {
+          if (!existsSync(providersOut)) missing.push(relative(ROOT, providersOut));
+          else if (readFileSync(providersOut, "utf8") !== providersText) stale.push(relative(ROOT, providersOut));
+        } else {
+          mkdirSync(dirname(providersOut), { recursive: true });
+          writeFileSync(providersOut, providersText);
+        }
+      }
+    }
+
+    // A model that leaves the catalog leaves its schema and, without this, its page:
+    // a dead page still in the sidebar, documenting a model that now answers 404.
+    // An alt-provider alias page leaves the same way, but its URL redirects to the
+    // native model's page: that model is still live, just documented elsewhere now.
+    const wanted = new Set(pages.map((p) => p.out));
+    const aliasDestination = new Map<string, string>();
+    for (const a of aliases) {
+      // `aliases` holds only the ones whose native model has a page; the loop above
+      // kept the rest, so this lookup cannot miss.
+      aliasDestination.set(`${pageDir(a.model)}/code`, pageUrl(pageByModel.get(a.aliasOf)!.page));
+    }
+    const pruned: PrunedPage[] = [];
+    if (!only) {
+      const orphans = [...new Bun.Glob(`${MODELS_DIR}/*/*/code.mdx`).scanSync({ cwd: ROOT })]
+        .filter((rel) => !wanted.has(join(ROOT, rel)))
+        .sort();
+      for (const rel of orphans) {
+        const page = rel.replace(/\.mdx$/, "");
+        const destination = aliasDestination.get(page);
+        if (prune && !check) {
+          rmSync(join(ROOT, dirname(rel)), { recursive: true, force: true });
+          pruned.push(destination ? { page, destination } : page);
+          console.log(`pruned ${rel} (redirect for ${pageUrl(page)} to ${destination ?? MODELS_INDEX_URL} kept in ${DOCS_JSON})`);
+        } else {
+          problems.push(
+            destination
+              ? `${rel}: now an alt-provider alias of another model, documented on that model's page (rerun with --prune to delete it and redirect ${pageUrl(page)} to ${destination})`
+              : `${rel}: no code.yaml spec and no router-schemas document (rerun with --prune to delete it)`
+          );
+        }
+      }
+      // The Providers page follows the same rule: it exists only while some model has
+      // a leg, so a catalog that loses the last one loses the page and keeps the URL.
+      if (providersText === null && existsSync(providersOut)) {
+        if (prune && !check) {
+          rmSync(providersOut, { force: true });
+          pruned.push(PROVIDERS_PAGE);
+          console.log(`pruned ${relative(ROOT, providersOut)} (redirect for ${PROVIDERS_URL} kept in ${DOCS_JSON})`);
+        } else {
+          problems.push(`${relative(ROOT, providersOut)}: no model publishes an alternate serving provider (rerun with --prune to delete it)`);
+        }
+      }
+
+      // ---- sidebar
+      let docsJson: string;
+      try {
+        docsJson = renderDocsJson(modelsNav(pages.map(({ model, page }) => ({ model, page })), providersText !== null), {
+          live: [...pages.map((p) => p.page), PRICING_PAGE, ...(providersText !== null ? [PROVIDERS_PAGE] : [])],
+          pruned,
+        });
+      } catch (e) {
+        problems.push((e as Error).message);
+        docsJson = readFileSync(join(ROOT, DOCS_JSON), "utf8");
+      }
+      if (check) {
+        if (docsJson !== readFileSync(join(ROOT, DOCS_JSON), "utf8")) stale.push(DOCS_JSON);
+      } else if (docsJson !== readFileSync(join(ROOT, DOCS_JSON), "utf8")) {
+        writeFileSync(join(ROOT, DOCS_JSON), docsJson);
+        console.log(`wrote ${DOCS_JSON}`);
+      }
+    }
+  }
+
+  // ---- localized code pages (chrome dictionary + prose cache; never touch docs.json)
+  const dryRun = process.argv.includes("--dry-run");
+  const translateProse = fillTranslations
+    ? async (english: string, lang: string) => {
+        const { translateProseString } = await import("../i18n/translate-i18n.ts");
+        return translateProseString(english, lang);
+      }
+    : null;
+
+  // Full run (!only) always writes catalog. With --only/--paths, only when the
+  // filter explicitly names the catalog indexes (see partitionOnlyArg).
+  const writeCatalog = !only || writeCatalogFromOnly;
+
+  for (const lang of localeLangs) {
+    let ctx = createLocaleCtx(lang, { fillMode: !!fillTranslations });
+    const targets = selectedPages;
+
+    const collectCatalogPending = () => {
+      if (!writeCatalog) return;
+      withLocaleCtx(ctx, () => {
+        renderModelsIndex(pages, providersText !== null);
+        if (providersText !== null) renderProvidersPage(coverage);
+      });
+    };
+
+    if (fillTranslations && translateProse) {
+      // Collect missing prose by rendering once in fill mode.
+      for (const p of targets) {
+        withLocaleCtx(ctx, () => p.render());
+      }
+      collectCatalogPending();
+      if (ctx.pending.size) {
+        const { filled } = await fillProseCache(lang, ctx.pending, translateProse);
+        console.log(`[${lang}] filled ${filled} prose cache entr${filled === 1 ? "y" : "ies"}`);
+      }
+      ctx = createLocaleCtx(lang, { fillMode: false });
+    }
+
+    let wrote = 0;
+    // Dry-run lists targets only: no prose-cache render, no network, no writes.
+    if (dryRun) {
+      for (const p of targets) {
+        console.log(`  would write ${localePagePath(`${p.page}.mdx`, lang)}`);
+        wrote++;
+      }
+      if (writeCatalog) {
+        console.log(`  would write ${localePagePath(`${MODELS_DIR}.mdx`, lang)}`);
+        wrote++;
+        if (providersText !== null) {
+          console.log(`  would write ${localePagePath(`${PROVIDERS_PAGE}.mdx`, lang)}`);
+          wrote++;
+        }
+      }
+      console.log(`[${lang}] dry-run: ${wrote} page(s)`);
+      continue;
+    }
+
+    const emit = (enRel: string, englishMdx: string, localizedRaw: string) => {
+      const text = withTranslationMeta(localizedRaw, englishMdx, enRel);
+      const out = join(ROOT, localePagePath(enRel, lang));
+      if (doValidate) problems.push(...validate(text, relative(ROOT, out)));
+      if (check) {
+        if (!existsSync(out)) missing.push(relative(ROOT, out));
+        else if (readFileSync(out, "utf8") !== text) stale.push(relative(ROOT, out));
+      } else {
+        mkdirSync(dirname(out), { recursive: true });
+        writeFileSync(out, text);
+        wrote++;
+      }
+    };
+
+    for (const p of targets) {
+      let localized: string;
+      try {
+        localized = withLocaleCtx(ctx, () => p.render());
+      } catch (e) {
+        problems.push(`${lang}/${p.page}.mdx: ${(e as Error).message}`);
+        continue;
+      }
+      emit(`${p.page}.mdx`, p.text, localized);
+    }
+
+    if (writeCatalog) {
+      try {
+        const indexEn = indexText;
+        const indexLoc = withLocaleCtx(ctx, () => renderModelsIndex(pages, providersText !== null));
+        emit(`${MODELS_DIR}.mdx`, indexEn, indexLoc);
+      } catch (e) {
+        problems.push(`${lang}/${MODELS_DIR}.mdx: ${(e as Error).message}`);
+      }
+      if (providersText !== null) {
+        try {
+          const provLoc = withLocaleCtx(ctx, () => renderProvidersPage(coverage));
+          emit(`${PROVIDERS_PAGE}.mdx`, providersText, provLoc);
+        } catch (e) {
+          problems.push(`${lang}/${PROVIDERS_PAGE}.mdx: ${(e as Error).message}`);
+        }
+      }
+    }
+
+    // Prune locale orphans whose English model left the catalog.
+    if (!only && !dryRun) {
+      const wantedLocale = new Set(pages.map((p) => join(ROOT, localePagePath(`${p.page}.mdx`, lang))));
+      const localeOrphans = [
+        ...new Bun.Glob(`${lang}/${MODELS_DIR}/*/*/code.mdx`).scanSync({ cwd: ROOT }),
+      ]
+        .filter((rel) => !wantedLocale.has(join(ROOT, rel)))
+        .sort();
+      for (const rel of localeOrphans) {
+        if (prune && !check) {
+          rmSync(join(ROOT, dirname(rel)), { recursive: true, force: true });
+          console.log(`pruned ${rel}`);
+        } else if (check) {
+          problems.push(`${rel}: no matching English model page (rerun with --prune --lang ${lang} to delete it)`);
+        }
+      }
+    }
+
     if (check) {
-      if (!existsSync(p.out)) missing.push(relative(ROOT, p.out));
-      else if (readFileSync(p.out, "utf8") !== p.text) stale.push(relative(ROOT, p.out));
+      console.log(`[${lang}] ${targets.length} code page(s) checked${writeCatalog ? " (+ catalog)" : ""}`);
     } else {
-      mkdirSync(dirname(p.out), { recursive: true });
-      writeFileSync(p.out, p.text);
+      console.log(`[${lang}] wrote ${wrote} page(s)`);
     }
-  }
-
-  // ---- catalog landing page
-  //
-  // A model with no published modality renders `—` in the index. That is a
-  // warning, not a failure: the sync that first carries the extensions can land
-  // after this generator does, and a document may predate them.
-  if (check) {
-    const unknown = pages.filter((p) => !p.input || !p.output).map((p) => p.model);
-    if (unknown.length) {
-      console.warn(`warning: ${unknown.length} model(s) publish no x-comfy-router-input/output-modalities, shown as \u2014 in ${MODELS_DIR}.mdx:\n  ${unknown.join("\n  ")}`);
-    }
-  }
-  const indexOut = join(ROOT, `${MODELS_DIR}.mdx`);
-  const indexText = renderModelsIndex(pages, providersText !== null);
-  if (check) {
-    if (!existsSync(indexOut)) missing.push(relative(ROOT, indexOut));
-    else if (readFileSync(indexOut, "utf8") !== indexText) stale.push(relative(ROOT, indexOut));
-  } else {
-    writeFileSync(indexOut, indexText);
-  }
-
-  // ---- serving-provider index
-  if (providersText !== null) {
-    if (check) {
-      if (!existsSync(providersOut)) missing.push(relative(ROOT, providersOut));
-      else if (readFileSync(providersOut, "utf8") !== providersText) stale.push(relative(ROOT, providersOut));
-    } else {
-      mkdirSync(dirname(providersOut), { recursive: true });
-      writeFileSync(providersOut, providersText);
-    }
-  }
-
-  // A model that leaves the catalog leaves its schema and, without this, its page:
-  // a dead page still in the sidebar, documenting a model that now answers 404.
-  // An alt-provider alias page leaves the same way, but its URL redirects to the
-  // native model's page: that model is still live, just documented elsewhere now.
-  const wanted = new Set(pages.map((p) => p.out));
-  const aliasDestination = new Map<string, string>();
-  for (const a of aliases) {
-    // `aliases` holds only the ones whose native model has a page; the loop above
-    // kept the rest, so this lookup cannot miss.
-    aliasDestination.set(`${pageDir(a.model)}/code`, pageUrl(pageByModel.get(a.aliasOf)!.page));
-  }
-  const pruned: PrunedPage[] = [];
-  const orphans = [...new Bun.Glob(`${MODELS_DIR}/*/*/code.mdx`).scanSync({ cwd: ROOT })]
-    .filter((rel) => !wanted.has(join(ROOT, rel)))
-    .sort();
-  for (const rel of orphans) {
-    const page = rel.replace(/\.mdx$/, "");
-    const destination = aliasDestination.get(page);
-    if (prune && !check) {
-      rmSync(join(ROOT, dirname(rel)), { recursive: true, force: true });
-      pruned.push(destination ? { page, destination } : page);
-      console.log(`pruned ${rel} (redirect for ${pageUrl(page)} to ${destination ?? MODELS_INDEX_URL} kept in ${DOCS_JSON})`);
-    } else {
-      problems.push(
-        destination
-          ? `${rel}: now an alt-provider alias of another model, documented on that model's page (rerun with --prune to delete it and redirect ${pageUrl(page)} to ${destination})`
-          : `${rel}: no code.yaml spec and no router-schemas document (rerun with --prune to delete it)`
-      );
-    }
-  }
-  // The Providers page follows the same rule: it exists only while some model has
-  // a leg, so a catalog that loses the last one loses the page and keeps the URL.
-  if (providersText === null && existsSync(providersOut)) {
-    if (prune && !check) {
-      rmSync(providersOut, { force: true });
-      pruned.push(PROVIDERS_PAGE);
-      console.log(`pruned ${relative(ROOT, providersOut)} (redirect for ${PROVIDERS_URL} kept in ${DOCS_JSON})`);
-    } else {
-      problems.push(`${relative(ROOT, providersOut)}: no model publishes an alternate serving provider (rerun with --prune to delete it)`);
-    }
-  }
-
-  // ---- sidebar
-  let docsJson: string;
-  try {
-    docsJson = renderDocsJson(modelsNav(pages.map(({ model, page }) => ({ model, page })), providersText !== null), {
-      live: [...pages.map((p) => p.page), PRICING_PAGE, ...(providersText !== null ? [PROVIDERS_PAGE] : [])],
-      pruned,
-    });
-  } catch (e) {
-    problems.push((e as Error).message);
-    docsJson = readFileSync(join(ROOT, DOCS_JSON), "utf8");
-  }
-  if (check) {
-    if (docsJson !== readFileSync(join(ROOT, DOCS_JSON), "utf8")) stale.push(DOCS_JSON);
-  } else if (docsJson !== readFileSync(join(ROOT, DOCS_JSON), "utf8")) {
-    writeFileSync(join(ROOT, DOCS_JSON), docsJson);
-    console.log(`wrote ${DOCS_JSON}`);
   }
 
   if (missing.length) {
@@ -2158,6 +2648,9 @@ if (import.meta.main) {
   if (problems.length) console.error(problems.join("\n"));
   if (missing.length || stale.length || problems.length) process.exit(1);
   const derivedCount = pages.length - specCount;
-  if (check) console.log(`${pages.length} code page(s) fresh (${specCount} curated, ${derivedCount} derived)`);
-  else console.log(`wrote ${pages.length} code page(s) (${specCount} curated, ${derivedCount} derived)`);
+  if (runEnglish) {
+    if (check) console.log(`${only ? selectedPages.length : pages.length} code page(s) fresh (${specCount} curated, ${derivedCount} derived)`);
+    else if (!only) console.log(`wrote ${pages.length} code page(s) (${specCount} curated, ${derivedCount} derived)`);
+    else console.log(`wrote ${selectedPages.length} English code page(s) (--only)`);
+  }
 }

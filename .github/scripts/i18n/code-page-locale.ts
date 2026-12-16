@@ -1,0 +1,290 @@
+/**
+ * Active locale context for `gen-code-pages.ts` when rendering non-English
+ * Router model code pages. English generation leaves this unset so existing
+ * string literals stay on the hot path and remain byte-identical.
+ */
+import { createHash } from "node:crypto";
+import {
+  type CodePageChromeExt,
+  fill,
+  getChrome,
+  translationLocaleCodes,
+} from "./code-page-chrome.ts";
+import {
+  type ProseCache,
+  loadProseCache,
+  lookupProse,
+  MissingProseCacheError,
+  proseCacheKey,
+  saveProseCache,
+} from "./code-page-prose.ts";
+import {
+  aggregateDocumentHash,
+  documentBlockHashes,
+  parseDocument,
+} from "./chunked-translate.ts";
+
+export type LocaleRenderCtx = {
+  lang: string;
+  chrome: CodePageChromeExt;
+  cache: ProseCache;
+  /** When true, missing cache entries are recorded instead of throwing. */
+  fillMode: boolean;
+  /** English strings seen during a fill pass that are not yet cached. */
+  pending: Set<string>;
+};
+
+let active: LocaleRenderCtx | null = null;
+
+export function getLocaleCtx(): LocaleRenderCtx | null {
+  return active;
+}
+
+export function isLocalized(): boolean {
+  return active !== null && active.lang !== "en";
+}
+
+export function withLocaleCtx<T>(ctx: LocaleRenderCtx | null, fn: () => T): T {
+  const prev = active;
+  active = ctx;
+  try {
+    return fn();
+  } finally {
+    active = prev;
+  }
+}
+
+export function createLocaleCtx(
+  lang: string,
+  opts: { fillMode?: boolean; cache?: ProseCache; root?: string } = {}
+): LocaleRenderCtx {
+  if (lang === "en") {
+    throw new Error("createLocaleCtx is for non-English locales; English uses the default path");
+  }
+  return {
+    lang,
+    chrome: getChrome(lang),
+    cache: opts.cache ?? loadProseCache(lang, opts.root),
+    fillMode: opts.fillMode ?? false,
+    pending: new Set(),
+  };
+}
+
+export function chrome(): CodePageChromeExt {
+  if (!active) return getChrome("en");
+  return active.chrome;
+}
+
+/** Translate free prose via the committed cache (or record a fill miss). */
+export function prose(english: string): string {
+  if (!active || active.lang === "en") return english;
+  if (!english || !english.trim()) return english;
+  try {
+    return lookupProse(active.cache, active.lang, english);
+  } catch (e) {
+    if (e instanceof MissingProseCacheError && active.fillMode) {
+      active.pending.add(english);
+      return english; // placeholder during collection; fill pass rewrites
+    }
+    throw e;
+  }
+}
+
+/** Internal docs link, e.g. `/development/comfy-router/queue` → `/es/...` when localized. */
+export function docsHref(path: string): string {
+  const normalized = path.startsWith("/") ? path : `/${path}`;
+  if (!isLocalized() || !active) return normalized;
+  return `/${active.lang}${normalized}`;
+}
+
+export function markdownLink(text: string, path: string): string {
+  return `[${text}](${docsHref(path)})`;
+}
+
+export function footerImportPath(): string {
+  if (!isLocalized() || !active) return "/snippets/comfy-router/model-code-footer.mdx";
+  return `/snippets/${active.lang}/comfy-router/model-code-footer.mdx`;
+}
+
+export function boldLabel(label: string): string {
+  const c = chrome();
+  return `**${label}${c.labelColon}**`;
+}
+
+export function modelIdLine(model: string): string {
+  return `${boldLabel(chrome().modelIdLabel)} \`${model}\``;
+}
+
+export function endpointLine(endpoint: string): string {
+  return `${boldLabel(chrome().endpointLabel)} \`POST ${endpoint}\``;
+}
+
+export function modalityWord(m: string): string {
+  const map = chrome().modalities as Record<string, string>;
+  return map[m] ?? m.charAt(0).toUpperCase() + m.slice(1);
+}
+
+export function formatQueuedOnlyWarning(
+  models: string[],
+  routes: string,
+  sync: string,
+  withSnippets: boolean
+): string {
+  const c = chrome();
+  const subject = models.length > 1 ? c.queuedOnlySubjectMany : c.queuedOnlySubjectOne;
+  const queueLink = markdownLink(c.queueLinkText, "/development/comfy-router/queue");
+  const body = fill(c.queuedOnlyBody, {
+    routes,
+    sync,
+    snippetsClause: withSnippets ? c.queuedOnlySnippetsClause : "",
+    queueLink,
+  });
+  // EN subject is a fragment ("This model is"); other locales use a full sentence.
+  const sep = /[.。！？!?]$/.test(subject.trim()) ? " " : " ";
+  return `\n<Warning>\n${subject}${sep}${body}\n</Warning>\n`;
+}
+
+export function localePagePath(enRel: string, lang: string): string {
+  return `${lang}/${enRel}`;
+}
+
+/** Frontmatter translation meta matching existing localized code pages. */
+export function translationMeta(enMdx: string, enRel: string): string {
+  const doc = parseDocument(enMdx, "heading_sections");
+  const blockHashes = documentBlockHashes(doc.blocks);
+  const sourceHash = aggregateDocumentHash(blockHashes);
+  const lines = [
+    `translationSourceHash: ${sourceHash}`,
+    `translationFrom: ${enRel}`,
+    "translationBlockHashes:",
+  ];
+  for (const [label, hash] of Object.entries(blockHashes)) {
+    lines.push(`  ${JSON.stringify(label)}: ${hash}`);
+  }
+  // Match existing pages: unquoted labels when safe (Quick start, Schema, …)
+  // Re-emit with bare keys for simple labels.
+  const pretty = [
+    `translationSourceHash: ${sourceHash}`,
+    `translationFrom: ${enRel}`,
+    "translationBlockHashes:",
+  ];
+  for (const [label, hash] of Object.entries(blockHashes)) {
+    const key = /^[A-Za-z_][\w ]*$/.test(label) ? label : JSON.stringify(label);
+    // Existing pages use quoted keys only for _intro-style; actually they use:
+    //   "_intro": 19d2820d
+    //   "Quick start": b0d4613d
+    pretty.push(`  ${JSON.stringify(label)}: ${hash}`);
+  }
+  return pretty.join("\n");
+}
+
+/** sha256 first 8 hex of English source content (legacy whole-file hash). */
+export function sourceHash8(en: string): string {
+  return createHash("sha256").update(en).digest("hex").slice(0, 8);
+}
+
+export function parseLangArg(argv: string[]): string[] {
+  const allCodes = ["en", ...translationLocaleCodes()];
+  const idx = argv.indexOf("--lang");
+  if (idx === -1) return ["en"];
+  const raw = argv[idx + 1];
+  if (!raw || raw.startsWith("--")) {
+    throw new Error("--lang requires a value (csv of locale codes, or `all`)");
+  }
+  // `all` means every configured translation locale (not English).
+  if (raw === "all") return translationLocaleCodes();
+  const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  for (const p of parts) {
+    if (p !== "en" && !translationLocaleCodes().includes(p) && !getChromeSafe(p)) {
+      throw new Error(`Unknown locale for --lang: ${p}`);
+    }
+  }
+  return parts;
+}
+
+function getChromeSafe(lang: string): boolean {
+  try {
+    getChrome(lang);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Tokens that mean the catalog indexes, not a model page filter. */
+export const CATALOG_ONLY_TOKENS = new Set([
+  "models",
+  "models.mdx",
+  "development/comfy-router/models",
+  "development/comfy-router/models.mdx",
+  "providers",
+  "providers.mdx",
+  "development/comfy-router/providers",
+  "development/comfy-router/providers.mdx",
+]);
+
+export function isCatalogOnlyToken(token: string): boolean {
+  return CATALOG_ONLY_TOKENS.has(token);
+}
+
+export function parseOnlyArg(argv: string[]): Set<string> | null {
+  const idxOnly = argv.indexOf("--only");
+  const idxPaths = argv.indexOf("--paths");
+  const idx = idxPaths !== -1 ? idxPaths : idxOnly;
+  if (idx === -1) return null;
+  const flag = idxPaths !== -1 ? "--paths" : "--only";
+  const raw = argv[idx + 1];
+  if (!raw || raw.startsWith("--")) throw new Error(`${flag} requires a csv of English paths or model ids`);
+  return new Set(
+    raw.split(",").map((s) =>
+      s
+        .trim()
+        .replace(/^\.\//, "")
+        .replace(/\.mdx$/, "")
+        .replace(/^development\/comfy-router\/models\//, "")
+        .replace(/\/code$/, "")
+    ).filter(Boolean)
+  );
+}
+
+/**
+ * Split `--only`/`--paths` into model-page filters vs catalog-index intent.
+ * Catalog tokens must not go through {@link pageMatchesOnly}: a token like
+ * `development/comfy-router/models` would otherwise match every model page.
+ */
+export function partitionOnlyArg(only: Set<string> | null): {
+  modelOnly: Set<string> | null;
+  writeCatalog: boolean;
+} {
+  if (!only) return { modelOnly: null, writeCatalog: true };
+  const modelOnly = new Set<string>();
+  let catalog = false;
+  for (const token of only) {
+    if (isCatalogOnlyToken(token)) catalog = true;
+    else modelOnly.add(token);
+  }
+  return {
+    // Empty set = no model pages (catalog-only request). null = all pages.
+    modelOnly: modelOnly.size > 0 ? modelOnly : new Set(),
+    writeCatalog: catalog,
+  };
+}
+
+export function pageMatchesOnly(page: string, model: string, only: Set<string> | null): boolean {
+  if (!only) return true;
+  if (only.size === 0) return false;
+  // Match at path / model-id boundaries only. Never use substring `includes`:
+  // token `google/gemini` must not match `google/gemini-4-neon`.
+  const pageBase = page.replace(/\/code$/, "");
+  for (const token of only) {
+    if (isCatalogOnlyToken(token)) continue;
+    if (model === token) return true;
+    if (!token.includes("/") && model.endsWith(`/${token}`)) return true;
+    if (pageBase === token || pageBase.endsWith(`/${token}`)) return true;
+    if (pageBase === `development/comfy-router/models/${token}`) return true;
+  }
+  return false;
+}
+
+export { fill, proseCacheKey, saveProseCache, loadProseCache, MissingProseCacheError };
+export type { ProseCache };

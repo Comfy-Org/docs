@@ -25,11 +25,58 @@ import {
   renderDerivedPage,
   renderDocsJson,
   renderModelsIndex,
+  renderPage,
   renderProvidersPage,
   servingProvidersSection,
+  type Spec,
 } from "./gen-code-pages.ts";
+import {
+  createLocaleCtx,
+  pageMatchesOnly,
+  parseOnlyArg,
+  partitionOnlyArg,
+  withLocaleCtx,
+} from "../i18n/code-page-locale.ts";
+import { proseCacheKey, type ProseCache } from "../i18n/code-page-prose.ts";
 
 const ROOT = join(import.meta.dir, "../../..");
+
+/** Assert generated MDX has no welded ParamField/Tab markup and balanced tags. */
+function assertNoWeldedMarkup(mdx: string) {
+  for (const line of mdx.split("\n")) {
+    expect(line).not.toMatch(/<\/[A-Z][A-Za-z0-9]*>\S/);
+    expect(line).not.toMatch(/<\/Tab><Tab/);
+    // Doubled closing paren after a markdown link (common weld from bad templates).
+    expect(line).not.toMatch(/\]\([^)\n]+\)\)/);
+    if (/^<(ParamField|ResponseField)\b/.test(line.trim())) {
+      expect(line.trim().endsWith(">")).toBe(true);
+      expect(line.trim()).toMatch(/>$/);
+      // Opening tag line must not carry prose after `>`
+      expect(line.trim()).toMatch(/^<(ParamField|ResponseField)\b[^>]*>$/);
+    }
+  }
+  for (const tag of ["ParamField", "ResponseField", "Tab", "Tabs", "Note", "Warning"]) {
+    const open = [...mdx.matchAll(new RegExp(`<${tag}\\b`, "g"))].length;
+    const close = [...mdx.matchAll(new RegExp(`</${tag}>`, "g"))].length;
+    expect(close).toBe(open);
+  }
+}
+
+function cacheFromPairs(lang: string, pairs: [string, string][]): ProseCache {
+  const cache: ProseCache = {};
+  for (const [en, tr] of pairs) cache[proseCacheKey(lang, en)] = tr;
+  return cache;
+}
+
+/** Collect every English prose string a locale render needs, then seed a fake cache (offline). */
+function seedProseCacheFromRender(lang: string, render: () => void): ProseCache {
+  const collect = createLocaleCtx(lang, { cache: {}, fillMode: true });
+  withLocaleCtx(collect, render);
+  return cacheFromPairs(
+    lang,
+    [...collect.pending].map((en) => [en, `${lang.toUpperCase()}:${en}`] as [string, string])
+  );
+}
 
 /**
  * A miniature of `ElevenLabsAudioResult`: the component declares
@@ -1012,5 +1059,94 @@ describe("queued-only models", () => {
       expect(page).toContain(queuedOnlyNotice([model]));
       expect(page).toContain(`**Endpoint:** \`POST https://api.comfy.org/v2/models/${model}/requests\``);
     }
+  });
+});
+
+describe("locale-aware code page generation", () => {
+  test("--only/--paths matches model ids at path boundaries, not substrings", () => {
+    const only = parseOnlyArg([
+      "--only",
+      "hi3d/embroidery,google/gemini,development/comfy-router/models.mdx",
+    ]);
+    const { modelOnly, writeCatalog } = partitionOnlyArg(only);
+    expect(writeCatalog).toBe(true);
+    expect([...modelOnly!]).toEqual(["hi3d/embroidery", "google/gemini"]);
+    expect(
+      pageMatchesOnly(
+        "development/comfy-router/models/google/gemini/code",
+        "vertexai/gemini-3.1-pro-preview",
+        modelOnly
+      )
+    ).toBe(true);
+    expect(
+      pageMatchesOnly(
+        "development/comfy-router/models/google/gemini-4-neon/code",
+        "vertexai/gemini-4-neon",
+        modelOnly
+      )
+    ).toBe(false);
+    expect(
+      pageMatchesOnly(
+        "development/comfy-router/models/hi3d/embroidery/code",
+        "hi3d/embroidery",
+        modelOnly
+      )
+    ).toBe(true);
+  });
+
+  test("English --check path stays fresh at 354 (smoke via committed pages)", () => {
+    // Full CLI check is the gate; this asserts the embroidery English page still
+    // matches a fresh render so locale changes did not drift the default path.
+    const model = "hi3d/embroidery";
+    const rendered = renderDerivedPage(model, loadModelSchema(model)!);
+    const committed = readFileSync(
+      join(ROOT, "development/comfy-router/models/hi3d/embroidery/code.mdx"),
+      "utf8"
+    );
+    expect(rendered).toBe(committed);
+  });
+
+  test("a locale render has no welded markup and balanced tags", () => {
+    // Derived page: seed the prose cache from a fillMode collect pass (offline, no network).
+    const model = "hi3d/embroidery";
+    const schema = loadModelSchema(model)!;
+    const renderDerived = () => renderDerivedPage(model, schema);
+    const derivedCache = seedProseCacheFromRender("es", renderDerived);
+    expect(Object.keys(derivedCache).length).toBeGreaterThan(0);
+    const derived = withLocaleCtx(createLocaleCtx("es", { cache: derivedCache, fillMode: false }), renderDerived);
+    expect(derived).toContain("## Inicio rápido");
+    expect(derived).toContain("**ID del modelo:**");
+    expect(derived).toContain("**Entrada:**");
+    expect(derived).toContain("/snippets/es/comfy-router/model-code-footer.mdx");
+    expect(derived).toContain("/es/development/comfy-router/queue");
+    assertNoWeldedMarkup(derived);
+
+    // Curated page: same weld rules on a code.yaml-backed render.
+    const curatedRel = "development/comfy-router/models/google/gemini/code.yaml";
+    const curatedSpec = Bun.YAML.parse(readFileSync(join(ROOT, curatedRel), "utf8")) as Spec;
+    const curatedDir = "development/comfy-router/models/google/gemini";
+    const renderCurated = () => renderPage(curatedSpec, curatedDir);
+    const curatedCache = seedProseCacheFromRender("es", renderCurated);
+    expect(Object.keys(curatedCache).length).toBeGreaterThan(0);
+    const curated = withLocaleCtx(createLocaleCtx("es", { cache: curatedCache, fillMode: false }), renderCurated);
+    expect(curated).toContain("## Inicio rápido");
+    expect(curated).toContain("/snippets/es/comfy-router/model-code-footer.mdx");
+    assertNoWeldedMarkup(curated);
+  });
+
+  test("missing prose cache entry fails offline with a named error", () => {
+    const model = "hi3d/embroidery";
+    const ctx = createLocaleCtx("es", { cache: {}, fillMode: false });
+    expect(() => withLocaleCtx(ctx, () => renderDerivedPage(model, loadModelSchema(model)!))).toThrow(
+      /Missing prose cache entry for locale "es"/
+    );
+  });
+
+  test("fillMode records pending strings instead of throwing", () => {
+    const model = "hi3d/embroidery";
+    const ctx = createLocaleCtx("es", { cache: cacheFromPairs("es", []), fillMode: true });
+    withLocaleCtx(ctx, () => renderDerivedPage(model, loadModelSchema(model)!));
+    expect(ctx.pending.size).toBeGreaterThan(0);
+    expect([...ctx.pending].some((s) => /thread colors/i.test(s))).toBe(true);
   });
 });

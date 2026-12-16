@@ -979,6 +979,13 @@ async function translateFile(
 ): Promise<{ mismatches: string[]; status: "translated" | "skipped" | "up-to-date" | "failed"; blocksTranslated?: number }> {
   const { enPath, targetPath, enRel } = makeMapping(lang, relPath, snippetsMode);
 
+  if (!snippetsMode && isGeneratedRouterOwnedPath(relPath)) {
+    console.log(
+      `  skip generated Router page ${lang.code}/${relPath} (use npm run translate:router)`
+    );
+    return { mismatches: [], status: "skipped" };
+  }
+
   const enContent = await readFileOr(enPath);
   if (!enContent) {
     return { mismatches: [], status: "skipped" };
@@ -1416,6 +1423,7 @@ async function main() {
   const force = args.includes("--force") || repairTruncated;
   const snippetsOnly = args.includes("--snippets") || args.includes("--snippets-only");
   const pagesOnly = args.includes("--pages-only") || args.includes("--no-snippets");
+  const noRouter = args.includes("--no-router");
   const selectedLangs = parseLangArg(args);
   let fileArgs = args.filter(
     (a, i) => !a.startsWith("--") && args[i - 1] !== "--lang"
@@ -1518,6 +1526,30 @@ async function main() {
     }
   }
 
+  // Dedicated Router flow after pages/snippets: chrome + prose cache, no MDX rewrite.
+  // Skip when --no-router, snippets-only, or the user named only non-Router paths.
+  const routerPaths = fileArgs.filter((f) => isGeneratedRouterOwnedPath(f));
+  const runRouter =
+    !noRouter && !snippetsOnly && (fileArgs.length === 0 || routerPaths.length > 0);
+  if (runRouter) {
+    console.log("");
+    const routerArgs = [
+      join(ROOT, ".github/scripts/i18n/translate-router.ts"),
+      "--lang",
+      selectedLangs.map((l) => l.code).join(","),
+      ...(dryRun ? ["--dry-run"] : []),
+      ...(force ? ["--force"] : []),
+      ...(routerPaths.length ? ["--paths", routerPaths.join(",")] : []),
+    ];
+    const proc = Bun.spawn(["bun", ...routerArgs], {
+      stdout: "inherit",
+      stderr: "inherit",
+      env: process.env,
+    });
+    const code = await proc.exited;
+    if (code !== 0) totalFailed += 1;
+  }
+
   if (dryRun) {
     if (runDocsJsonAfter) {
       console.log("");
@@ -1565,7 +1597,46 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+/**
+ * Translate a free prose string for the code-page prose cache.
+ * Reuses the same API + glossary/instructions path as block translation.
+ */
+export async function translateProseString(
+  english: string,
+  langCode: string
+): Promise<string> {
+  const lang = config.languages.find((l) => l.code === langCode);
+  if (!lang) throw new Error(`Unknown language code: ${langCode}`);
+  if (!API_KEY) {
+    throw new Error(
+      "No API key. Set TRANSLATE_API_KEY or DEEPSEEK_API_KEY (load .env.local before --fill-translations)."
+    );
+  }
+  const result = await translateBlockContent(english, "", lang, `code-page-prose:${langCode}`);
+  return result.content.trim();
+}
+
+/** Router model code pages owned by the dedicated Router i18n flow. */
+export function isGeneratedRouterCodePage(relPath: string): boolean {
+  return isGeneratedRouterOwnedPath(relPath);
+}
+
+/**
+ * Paths the Router flow owns (chrome + prose cache). The generic translator skips these.
+ * Snippets under `snippets/comfy-router/` stay on the generic snippet phase.
+ */
+export function isGeneratedRouterOwnedPath(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (normalized === "development/comfy-router/models.mdx") return true;
+  if (normalized === "development/comfy-router/providers.mdx") return true;
+  return /(^|\/)development\/comfy-router\/models\/[^/]+\/[^/]+\/code\.mdx$/.test(
+    normalized
+  );
+}
+
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
