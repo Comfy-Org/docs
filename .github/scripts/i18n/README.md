@@ -152,6 +152,26 @@ pnpm translate:router:dry-run        # list Router targets; no writes; no networ
 pnpm translate:router:check          # offline Router locale freshness
 ```
 
+## URL boundaries in translations
+
+Run `pnpm translate:check-links` to scan localized Markdown and MDX pages and
+snippets. The Link Validation workflow runs the same read-only check. It uses
+English URLs to detect attached text, including full-width punctuation and
+Korean particles. It does not request external sites.
+
+Run `pnpm translate:fix-links` to delimit affected bare URLs with Markdown
+link syntax. For example, `https://example.org/login에` becomes
+`[https://example.org/login](https://example.org/login)에`. Review the diff.
+When the destination is ambiguous or inside an existing link, the command
+reports the file and line and exits nonzero. Check the English source before
+fixing those cases manually.
+
+New translations check HTTP and HTTPS destinations before writing a page,
+snippet, section or Router prose cache entry. Changed, added or missing URLs
+fail validation. A failed section remains pending for the next run. The check
+skips frontmatter, code examples, comments and JSX tags. Existing internal
+path localization and anchor repair run separately.
+
 ## Router flow
 
 Router **model code pages** and the catalog indexes are not LLM-translated as MDX.

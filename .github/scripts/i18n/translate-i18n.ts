@@ -44,6 +44,7 @@
  *   TRANSLATE_CONCURRENCY     - Parallel requests (default: 5)
  */
 
+import { checkLinkBoundaries, protectProseUrls } from "./link-boundaries.ts";
 import { readdir, readFile, writeFile, mkdir } from "fs/promises";
 import { createHash } from "crypto";
 import { join, dirname, relative } from "path";
@@ -456,6 +457,7 @@ function buildTranslationInstructions(lang: LangConfig): string {
     `Translate the English source into ${lang.name}.`,
     "The English source is authoritative — always follow it for meaning.",
     "If a current translation is provided, use it as context: preserve wording where the English is unchanged; only update sections that differ from the English.",
+    "Keep external URLs unchanged. Preserve Markdown link destinations and translate only their labels. Keep punctuation and particles outside URLs.",
     "Preserve ALL MDX/JSX syntax exactly: component tags, import statements, code blocks, URLs, frontmatter YAML structure.",
     "Preserve every inline code span and numeric value exactly as written. They may contain model IDs, prices, API fields, or version numbers.",
     "For Markdown headings, preserve custom anchor syntax like {#workflow-id} exactly. Never convert it to visible inline code such as (`workflow_id`). The {#...} anchor must remain outside the translated heading text.",
@@ -896,13 +898,15 @@ async function translateChunkedFile(
       `${relPath}#${blockTag}`
     );
 
-    let translatedBlock = cleanModelOutput(blockResult.content);
-    translatedBlock = localizeMdxPaths(translatedBlock, lang, config.languages);
+    const links = checkLinkBoundaries(enBlock.content, cleanModelOutput(blockResult.content), true);
+    const linkError = links.issues.find((issue) => !issue.fixable);
+    if (linkError) console.error(`    [${blockTag}:${linkError.line}] ${linkError.message}`);
+    let translatedBlock = localizeMdxPaths(links.text, lang, config.languages);
     if (strategy === "update_blocks") {
       translatedBlock = syncUpdateBlockDescription(translatedBlock, enBlock, lang.code);
     }
 
-    const valid = validateTranslatedBlock(strategy, enBlock, translatedBlock, {
+    const valid = !linkError && validateTranslatedBlock(strategy, enBlock, translatedBlock, {
       finishReason: blockResult.finishReason,
     });
 
@@ -1060,7 +1064,7 @@ async function translateFile(
       : await translateWithLLM(enContent, existingContent, lang, relPath);
 
   let output = sanitizeMdxFrontmatter(cleanModelOutput(result.content));
-  output = localizeMdxPaths(output, lang, config.languages);
+  output = localizeMdxPaths(protectProseUrls(enContent, output), lang, config.languages);
 
   // Non-chunked pages used to be written without structural validation. A
   // model response could therefore be accepted after being cut short even

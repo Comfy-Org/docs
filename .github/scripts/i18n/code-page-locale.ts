@@ -3,6 +3,7 @@
  * Router model code pages. English generation leaves this unset so existing
  * string literals stay on the hot path and remain byte-identical.
  */
+import { protectProseUrls } from "./link-boundaries.ts";
 import { collectAnchors, suggestAnchorFix } from "./fix-anchor-slugs.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -16,7 +17,6 @@ import {
   type ProseCache,
   loadProseCache,
   lookupProse,
-  protectProseUrls,
   MissingProseCacheError,
   proseCacheEntryNeedsRepair,
   proseCacheKey,

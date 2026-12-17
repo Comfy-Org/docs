@@ -1,3 +1,4 @@
+import { protectProseUrls } from "./link-boundaries.ts";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +13,6 @@ import {
   PROSE_CHUNK_MAX_CHARS,
   proseCacheEntryNeedsRepair,
   proseCacheKey,
-  protectProseUrls,
   proseTranslationLooksBad,
   saveProseCache,
   splitProseForTranslation,
