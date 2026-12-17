@@ -2,15 +2,16 @@
 title: "Usar Comfy Router con LiteLLM"
 sidebarTitle: "LiteLLM"
 description: "Coloca Comfy Router detrás de LiteLLM Proxy como endpoint pass-through y lee el costo exacto en USD de cada ejecución del encabezado x-litellm-response-cost."
-translationSourceHash: c1513832
+translationSourceHash: 91956356
 translationFrom: development/comfy-router/litellm.mdx
 translationBlockHashes:
   "_intro": 1ddb0d0a
   "Configure the pass-through": 380c3ae3
-  "How spend is recorded": 897945b8
+  "How spend is recorded": ecc81ba2
   "Queued delivery": 46044c93
   "Notes": 50e3cf6b
 ---
+
 
 
 
@@ -85,7 +86,7 @@ Router informa en dólares estadounidenses cuánto costó una ejecución, en el 
 
 ## Cómo se registra el gasto
 
-Una ejecución que reporta un costo lleva estos encabezados de respuesta: en la respuesta de la ejecución cuando es síncrona y en la recogida del resultado cuando está en cola:
+Una ejecución que reporta un costo lleva estos encabezados de respuesta, en la respuesta de la ejecución cuando es síncrona y en la recogida del resultado cuando está en cola:
 
 ```http
 X-Comfy-Credits-Used: 12.5
@@ -93,7 +94,7 @@ X-Litellm-Response-Cost: 0.0592417062
 X-Litellm-Total-Tokens: 0
 ```
 
-`X-Comfy-Credits-Used` es el precio de la ejecución en créditos de Comfy, redondeado a dos decimales. `X-Litellm-Response-Cost` es ese mismo precio convertido a USD a partir del importe en créditos sin redondear, así que dividir los créditos mostrados entre la tasa de conversión puede diferir de él en las últimas cifras. Los nombres de encabezado no distinguen mayúsculas de minúsculas, así que LiteLLM lo lee como `x-litellm-response-cost`. LiteLLM lo registra exactamente como se envía y lo usa en lugar de tu `cost_per_request`. `x-litellm-total-tokens` siempre es `0`, porque las ejecuciones de medios no se miden en tokens.
+`X-Comfy-Credits-Used` es el precio de la ejecución en créditos de Comfy, redondeado a dos decimales (hasta seis para un cargo inferior a 0.005 créditos). `X-Litellm-Response-Cost` es ese mismo precio convertido a USD a partir del importe en créditos sin redondear, así que dividir los créditos mostrados entre la tasa de conversión puede diferir de él en las últimas cifras. Los nombres de encabezado no distinguen mayúsculas de minúsculas, así que LiteLLM lo lee como `x-litellm-response-cost`. LiteLLM lo registra exactamente como se envía y lo usa en lugar de tu `cost_per_request`. `x-litellm-total-tokens` siempre es `0`, porque las ejecuciones de medios no se miden en tokens.
 
 Igual que con `X-Comfy-Credits-Used`, el encabezado reporta un precio y no un cargo liquidado. Concilia con la [facturación del espacio de trabajo](https://platform.comfy.org/settings/billing), no con los totales de LiteLLM.
 
@@ -107,9 +108,9 @@ Algunas ejecuciones no llevan `x-litellm-response-cost`. En la mayoría de estos
 
 Un caso es distinto: una respuesta de error. Una respuesta síncrona de `content_policy_violation` de un modelo cuyo `billing.charges_on_policy_rejection` es `yes` puede llevar `X-Comfy-Credits-Used` con el uso que Comfy registró para la generación rechazada; ni siquiera entonces lleva `x-litellm-response-cost`, porque un error no es un resultado que LiteLLM deba contabilizar.
 
-También está ausente cuando Router reproduce un resultado almacenado para un reintento con la misma `Idempotency-Key` (enviada a través del proxy como `x-pass-Idempotency-Key`). Ese reintento no se cobra de nuevo, así que la reproducción no reporta por segunda vez el costo exacto de la ejecución. Por la misma razón, solo una recogida del resultado de una ejecución en cola lo lleva, la primera después de que se registre el precio de la ejecución; recoger el mismo resultado otra vez sigue devolviendo `X-Comfy-Credits-Used`, pero no `x-litellm-response-cost`.
+Cuando Router reproduce un resultado almacenado para un reintento con la misma `Idempotency-Key` (enviada a través del proxy como `x-pass-Idempotency-Key`), la respuesta lleva `Idempotent-Replayed: true` y repite el `X-Comfy-Credits-Used` original, pero no `x-litellm-response-cost`: ese reintento no se cobra de nuevo, y de lo contrario LiteLLM registraría el único cargo una vez por cada reintento. Por la misma razón, solo una recogida del resultado de una ejecución en cola lo lleva, la primera después de que se registre el precio de la ejecución; recoger el mismo resultado otra vez sigue devolviendo `X-Comfy-Credits-Used`, pero no `x-litellm-response-cost`.
 
-Cuando el encabezado falta, LiteLLM recurre al `cost_per_request` del endpoint. Eso se aplica a todos los casos anteriores. Por tanto, las respuestas de error, las ejecuciones facturadas a tu propia clave de proveedor y las reproducciones idempotentes se registran con tu estimación. La mayoría de ellas no se cobraron a tus créditos, pero no todas: un rechazo por políticas de contenido que lleva `X-Comfy-Credits-Used` sí tenía precio, así que lee su costo en ese encabezado, y algunos otros fallos, como una generación que Router no pudo devolverte, pueden facturarse sin reportar un costo. Concilia con los registros de uso de tu espacio de trabajo. Defínelo con una estimación razonable de tu ejecución típica en lugar de `0`, para que una ejecución que no reporta un costo no aparezca como gratuita en tus informes de gasto, y cuenta con que esas filas empujen los totales de LiteLLM por encima de tu factura de Comfy. Una ejecución con precio que realmente no costó nada reporta `x-litellm-response-cost: 0`, que LiteLLM registra como cero.
+Cuando el encabezado falta, LiteLLM recurre al `cost_per_request` del endpoint. Eso se aplica a todos los casos anteriores. Por tanto, las respuestas de error, las ejecuciones facturadas a tu propia clave de proveedor y las reproducciones idempotentes se registran según tu estimación (la cifra real de una reproducción es la de su original, en `X-Comfy-Credits-Used`). La mayoría de ellas no se cobraron a tus créditos, pero no todas: un rechazo por políticas de contenido que lleva `X-Comfy-Credits-Used` sí tenía precio, así que lee su costo en ese encabezado, y algunos otros fallos, como una generación que Router no pudo devolverte, pueden facturarse sin reportar un costo. Concilia con los registros de uso de tu espacio de trabajo. Defínelo con una estimación razonable de tu ejecución típica en lugar de `0`, para que una ejecución que no reporta un costo no aparezca como gratuita en tus informes de gasto, y cuenta con que esas filas empujen los totales de LiteLLM por encima de tu factura de Comfy. Una ejecución que tenía precio y que realmente no costó nada reporta `x-litellm-response-cost: 0`, que LiteLLM registra como cero.
 
 ## Entrega en cola
 

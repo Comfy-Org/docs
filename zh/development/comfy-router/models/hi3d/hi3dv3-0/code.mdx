@@ -1,0 +1,253 @@
+---
+title: "将 Hi3dv3.0 与 Comfy Router 搭配使用"
+description: "通过 Comfy Router 调用 hi3d/hi3dv3.0：端点、请求结构以及 Router 返回的响应。"
+sidebarTitle: "Hi3dv3.0"
+translationSourceHash: 747b6c2b
+translationFrom: development/comfy-router/models/hi3d/hi3dv3-0/code.mdx
+translationBlockHashes:
+  "_intro": 27f07638
+  "Quick start": 870f0dce
+  "Schema": 540ff386
+  "Examples": 83cf5784
+---
+{/* 已生成文件。由 `pnpm code-pages:gen` 从 router-schemas/hi3d/hi3dv3.0.json 生成。 */}
+
+import RouterCodeFooter from "/snippets/zh/comfy-router/model-code-footer.mdx";
+
+`hi3d/hi3dv3.0` 的 API 参考，由 Comfy Router 提供，来源于 Hi3d。
+
+**输入：** 图像、3D · **输出：** 3D
+
+<Warning>
+此模型仅支持排队模式。请将请求提交到 `POST https://api.comfy.org/v2/models/hi3d/hi3dv3.0/requests` 并轮询结果，如下方代码片段所示。同步路由（`POST /v2/models/hi3d/hi3dv3.0`）会返回 `403` / `not_enabled`。[队列投递](/zh/development/comfy-router/queue) 介绍了状态查询、取消和结果收集。
+</Warning>
+
+## 快速开始
+
+在 [你的 Comfy 工作区](https://platform.comfy.org/profile/api-keys?onboarding=router)中创建一个密钥，并将其导出为 `COMFY_API_KEY`。Python 和 TypeScript 代码片段使用 Comfy SDK（`pip install comfy-sdk` 和 `npm install @comfyorg/sdk`）；cURL 代码片段是通过原始 HTTP 发起的同一调用。
+
+**模型 ID：** `hi3d/hi3dv3.0`
+
+**端点：** `POST https://api.comfy.org/v2/models/hi3d/hi3dv3.0/requests`
+
+运行一旦被接受，Router 就会返回 `201` 和一个 `request_id`；结果就绪后可随时从本进程或另一个进程中收集。
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# 从环境变量中读取 COMFY_API_KEY。
+# 每次 submit() 调用都会生成自己的 Idempotency-Key，并在自动重试时复用它。
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "hi3d/hi3dv3.0",
+            {
+                "format": "2",
+                "images": "https://example.invalid/hi3d/chair.png",
+                "request_type": "3",
+                "resolution": "2048quality",
+            },
+        )
+        print("request_id:", handle.request_id)  # 配合模型 ID，就是另一个进程所需的全部信息
+
+        # 轮询直到请求完成，每次按服务器指定的 Retry-After 等待。
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # 提供商自己的载荷，与 models.run() 返回的值相同。
+        # 失败或已取消的请求会在这里抛出类型化的 Router 错误。
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 从环境变量中读取 COMFY_API_KEY。
+// 每次 submit() 调用都会生成自己的 Idempotency-Key，并在自动重试时复用它。
+const handle = await comfy.models.submit("hi3d/hi3dv3.0", {
+  format: "2",
+  images: "https://example.invalid/hi3d/chair.png",
+  request_type: "3",
+  resolution: "2048quality",
+});
+console.log("requestId:", handle.requestId); // 配合模型 ID，就是另一个进程所需的全部信息
+
+// 轮询直到请求完成，每次按服务器指定的 Retry-After 等待。
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// 与 models.run() 返回的结果相同。失败或已取消的请求会在这里被拒绝。
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. 提交。Router 返回 201，并附带 request_id、status_url、response_url 和 cancel_url。
+curl https://api.comfy.org/v2/models/hi3d/hi3dv3.0/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"format\": \"2\", \"images\": \"https://example.invalid/hi3d/chair.png\", \"request_type\": \"3\", \"resolution\": \"2048quality\"}"
+
+# 2. 轮询直到状态为 COMPLETED，每次按响应中给出的 Retry-After 秒数等待。
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/hi3d/hi3dv3.0/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 收集。返回 200 及模型的原生输出；仍在运行时返回 202 及状态响应体。
+curl https://api.comfy.org/v2/models/hi3d/hi3dv3.0/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+
+## Schema
+
+### 输入
+
+<ParamField body="face" type="integer">
+  输出模型的面数。
+</ParamField>
+
+<ParamField body="format" type="string">
+  输出格式。1 为 obj（默认），2 为 glb，3 为 stl，4 为 fbx，5 为 usdz，6 为 3mf。
+
+  可能值：`1`、`2`、`3`、`4`、`5`、`6`
+</ParamField>
+
+<ParamField body="images" type="string">
+  单张图像，可以是 Router 代调用者获取的 https URL，也可以是内联携带字节的 `data:image/<format>;base64,<payload>` URI。接受的图像类型为 png、webp 和 jpeg，该集合是在解析时强制执行的，而不是留给提供商：svg、gif、avif 或 tiff 会在这里被拒绝，并指明你发送的图像，而不是在两跳之外变成合作伙伴错误。
+优先使用 URL 形式。base64 载荷大约膨胀 4/3，而整个请求体上限为 100 MiB，因此内联形式的上限约为 75 MB 的来源图像；URL 完全绕开了这一点。本描述末尾说明的单张图像和单次请求的媒体上限比请求体上限更严格，因此对于任何实际大小的图像，你会先遇到这些上限。
+该 URL 必须在不带你的凭据的情况下可解析。Router 在服务器端获取它，并且不会随请求发送任何调用者凭据，因此支持的格式是预签名 URL（签名位于查询字符串中）。像 `/api/assets/{id}/content` 这样的需认证端点会向 Router 返回 401 而不是图像；请你自己请求该 URL，并传递它重定向到的签名 URL。
+获取操作被限制在一组命名的主机上，而不是开放互联网，并且同一列表会重新应用于每一个重定向跳转以及你发送的 URL：因此，位于任何其他主机上的 URL，或者重定向到列表之外的主机，都会在联系任何提供商之前被拒绝。目前该列表仅包含 Comfy 自己的资产交付：Comfy 资产桶下的签名 `storage.googleapis.com` URL，这正是 `/api/assets/{id}/content` 重定向你前往的形式。合作伙伴 CDN 或普通 https 主机不在列表中。
+有两项放宽正在推出，且目前默认都处于关闭状态。它们位于同一个切换之后并一起启用，因此请将下面的所有内容视为即将推出的功能，而不是现在就可以构建依赖的东西：在依赖任何一项之前请先询问。
+第一项是 `POST /customers/storage` 为你的上传签名的桶。在该推出到达你的环境之前，来自该端点的上传 URL 会在这里被拒绝，即使该桶是 Comfy 自己的且主机也是同一个：因此“上传到 Comfy，然后传递 URL”目前行不通，可行的形式是 `/api/assets/{id}/content` 重定向到的签名 URL。
+第二项是按账户启用，而不是同时对所有人启用，因为这些主机背后的桶是你的而不是我们的：即使上面的切换已打开，未启用第三方入站媒体的账户也会被拒绝，并且会明确这样告知，而不是告知主机不受支持。请让你的 Comfy 联系人为此账户启用该功能。它还会额外允许以下第三方对象存储主机，其中桶属于你，Router 不对其主张所有权：Cloudflare R2（`<account>.r2.cloudflarestorage.com`、`pub-<hash>.r2.dev`）、Amazon S3（`s3.amazonaws.com` 和 `s3.<region>.amazonaws.com`，采用路径样式或带 `<bucket>.` 前缀的形式）、Azure Blob Storage（`<account>.blob.core.windows.net`）以及阿里云 OSS（`<bucket>.oss-<region>.aliyuncs.com`，包括 `oss-accelerate` 端点）。这些特指对象存储端点：同一提供商域名下的通用端点，例如阿里云函数计算触发器，不在列表中，会被拒绝。
+匹配的是主机名形式，而不是提供商：因此上面提到某个提供商，并不意味着该提供商能签发的每个 URL 都会被接受，而且有三个近似项值得直接说明，因为调用者确实可能带着它们中的任何一个到来。R2 的自定义域名（`cdn.example.com`）不被接受：Cloudflare 将 `pub-<hash>.r2.dev` 记录为限速的调试主机名，并建议生产流量改用自定义域名；但自定义域名的主机名中没有任何标识表明它是 R2，因此 Router 无法将其与任何其他主机区分开来并会拒绝它：请对 `<account>.r2.cloudflarestorage.com` 端点进行预签名，或使用 `pub-<hash>.r2.dev` 形式。S3 的 IPv6 双栈端点（`s3.dualstack.<region>.amazonaws.com`）也不被接受；请使用普通的区域端点。Azure Blob 的备用 DNS 区域（`<account>.z<N>.blob.storage.azure.net`）同样不被接受；请使用 `<account>.blob.core.windows.net`。你收到的拒绝信息中会列出这些相同的形式，因此你不必来这里阅读它们。
+上面的 `<account>` 和 `pub-<hash>` 占位符展示了你通常会使用的形式；它们不是层级限制。匹配基于对象存储域名后缀，因此同一命名空间下更深的名称（`a.b.pub-<hash>.r2.dev`）也会被接受。但这并不会放宽命名空间本身：后缀仍然必须是列出之一。
+下面的示例仅展示形状：真实值还会携带签名查询参数，这里故意省略了它们，因为已发布的示例会永远留在规范中，而真实的签名既是泄露的凭据，又是会失效的链接。
+每张图像上限为 25 MiB，一次请求的图像总计上限为 64 MiB。有两个例外。在 ideogram/ideogram-4-5 Precise Edit（发送 `image` 的调用）且 `context_window` 可用时，每张图像最多可达 50 MB（50,000,000 字节）和 67,108,864 像素，一次请求的图像总计最多 128 MiB。在 OpenAI gpt-image 编辑中，每张图像、遮罩或标记最多可达 50 MB（50,000,000 字节），一次请求的图像总计最多 170 MiB；该总量取决于部署的内存预算，拒绝信息会指明所适用的限制。
+</ParamField>
+
+<ParamField body="mesh_url" type="string">
+  待贴图 GLB 的公开 http(s) URL。仅与 request_type 2 一起使用。
+</ParamField>
+
+<ParamField body="multi_images" type="string[]">
+  最多四个视图，按前、后、左、右的顺序排列。设置 multi_images_bit 与之对应。
+</ParamField>
+
+<ParamField body="multi_images_bit" type="string">
+  四个 0 或 1 字符，用于标记 multi_images 中包含哪些视图，按前、后、左、右的顺序排列。
+</ParamField>
+
+<ParamField body="pbr" type="string" default="&quot;1&quot;">
+  1 会添加 PBR 贴图，额外花费 5 积分；0 则不添加。仅与 request_type 2 和 3 一起使用。默认为 1。
+
+  可选值：`0`、`1`
+</ParamField>
+
+<ParamField body="request_type" type="string" required>
+  1 为几何体，2 为对 mesh_url 中的 GLB 贴图，3 为几何体加贴图。
+
+  可选值：`1`、`2`、`3`
+</ParamField>
+
+<ParamField body="resolution" type="string" default="&quot;2048quality&quot;">
+  质量档位，决定 request_type 1 和 3 的价格。默认为 2048quality。
+
+  可选值：`2048flash`、`2048quality`、`2048master`
+</ParamField>
+
+<ParamField body="rmbg" type="string">
+  1 会去除输入背景，0 则保留。默认为 1。
+
+  可选值：`0`、`1`
+</ParamField>
+
+<ParamField body="shading" type="number">
+  去光照强度，取值范围为 0.0 到 1.0。
+
+  范围：`0` 到 `1`
+</ParamField>
+
+本页由 Router 在 `GET /v2/models/hi3d/hi3dv3.0/openapi.json` 提供的 schema 生成，该文档与 Router 在请求到达提供商之前用于校验调用的文档是同一份。
+
+### 输出
+
+<ResponseField name="code" type="integer">
+  Hi3D 结果代码。200 表示成功。
+</ResponseField>
+
+<ResponseField name="data" type="object">
+   
+</ResponseField>
+
+<ResponseField name="data.cover_url" type="string">
+  预览图像网址。有效期为 1 小时。
+</ResponseField>
+
+<ResponseField name="data.credits_consumed" type="number">
+  该任务使用的 Hi3D 积分。
+
+  格式：`double`
+</ResponseField>
+
+<ResponseField name="data.id" type="string">
+  结果 id。
+</ResponseField>
+
+<ResponseField name="data.state" type="string">
+  created、queueing、processing、success 或 failed。
+</ResponseField>
+
+<ResponseField name="data.task_id" type="string">
+   
+</ResponseField>
+
+<ResponseField name="data.url" type="string">
+  结果文件网址。有效期为 1 小时。
+</ResponseField>
+
+<ResponseField name="msg" type="string">
+   
+</ResponseField>
+
+## 示例
+
+### 输入
+
+```json
+{
+  "format": "2",
+  "images": "https://example.invalid/hi3d/chair.png",
+  "request_type": "3",
+  "resolution": "2048quality"
+}
+```
+
+### 输出
+
+```json
+{
+  "code": 200,
+  "data": {
+    "cover_url": "https://example.invalid/hi3d/cover.png",
+    "id": "1001",
+    "state": "success",
+    "task_id": "8f2c1d0e-4b6a-4c55-9a77-1f0e2d3c4b5a",
+    "url": "https://example.invalid/hi3d/output.glb"
+  },
+  "msg": "success"
+}
+```
+
+
+<RouterCodeFooter />

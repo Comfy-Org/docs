@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   isOpaqueBody,
@@ -9,10 +9,13 @@ import {
   modalityLine,
   MODEL_NOTICES,
   modelNotices,
+  MODEL_LINK_NOTES,
+  modelLinkNotes,
   modelPageRedirects,
   modelsNav,
   opaqueOutputExample,
   outputContent,
+  catalogSummary,
   outputSchemaFields,
   providerCoverage,
   providerRelationRows,
@@ -845,6 +848,24 @@ describe("renderModelsIndex: modality columns and Find by output", () => {
     expect(bare).not.toContain("AccordionGroup");
   });
 
+  test("the intro states the unique-model total and the per-output counts above the existing intro", () => {
+    const summary =
+      "Comfy Router serves 3 models, all listed on this page. By output: 1 video, 1 image, 1 audio. " +
+      "A model with more than one output, such as video with audio, counts once in the total and once under each of its outputs. " +
+      "1 model publishes no output modality and is not counted by output.";
+    expect(index).toContain(`\n\n${summary}\n\nEvery model below`);
+  });
+
+  test("catalogSummary counts each model ID once, keeps 3D upper case, and drops the overlap note when no model has two outputs", () => {
+    const single = [
+      { model: "a/one", page: "p/a", title: "A", output: ["image"] },
+      { model: "a/one", page: "p/a2", title: "A again", output: ["image"] },
+      { model: "b/two", page: "p/b", title: "B", output: ["3d"] },
+    ];
+    expect(catalogSummary(single)).toBe("Comfy Router serves 2 models, all listed on this page. By output: 1 image, 1 3D.");
+    expect(catalogSummary([{ model: OLD, page: OLD_PAGE, title: "MiniMax Old" }])).toBe("Comfy Router serves 1 model, listed on this page.");
+  });
+
   test("the description names the modality columns", () => {
     expect(index).toContain('description: "Every model available through Comfy Router, grouped by provider, with the input and output modality of each."');
   });
@@ -887,6 +908,39 @@ describe("per-model notices", () => {
   test("a model without an entry renders nothing, and a repeated notice renders once per page", () => {
     expect(modelNotices(["xai/grok-imagine-image-2.0"])).toBe("");
     expect(modelNotices(["xai/grok-imagine-image-quality", "xai/grok-imagine-image-quality"]).match(/<Warning>/g)).toHaveLength(1);
+  });
+});
+
+describe("per-model link notes", () => {
+  const ROOT = join(import.meta.dir, "../../..");
+  const KLING = "kling/kling-4.0";
+  const PASSTHROUGH = "development/comfy-router/native-passthrough.mdx";
+
+  test("a note renders nothing while its linked page is absent", () => {
+    expect(modelLinkNotes([KLING], () => false)).toBe("");
+  });
+
+  test("a note whose linked page exists renders as an informational <Note>", () => {
+    const out = modelLinkNotes([KLING], () => true);
+    expect(out).toContain("<Note>");
+    expect(out).toContain("](/development/comfy-router/native-passthrough)");
+    expect(out).not.toContain("<Warning>");
+  });
+
+  test("a model without an entry renders nothing, and a repeated model renders once", () => {
+    expect(modelLinkNotes(["kling/kling-4.0-flash"], () => true)).toBe("");
+    expect(modelLinkNotes([KLING, KLING], () => true).match(/<Note>/g)).toHaveLength(1);
+  });
+
+  test("every entry links the page it is gated on", () => {
+    for (const notes of Object.values(MODEL_LINK_NOTES)) {
+      for (const note of notes) expect(note.body).toContain(`](/${note.page.replace(/\.mdx$/, "")})`);
+    }
+  });
+
+  test("the Kling 4.0 page carries the note exactly when the pass-through page is in the repo", () => {
+    const page = renderDerivedPage(KLING, loadModelSchema(KLING)!);
+    expect(page.includes("](/development/comfy-router/native-passthrough)")).toBe(existsSync(join(ROOT, PASSTHROUGH)));
   });
 });
 

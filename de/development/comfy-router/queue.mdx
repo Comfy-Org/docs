@@ -2,7 +2,7 @@
 title: "Comfy Router-Anfragen in die Warteschlange stellen"
 sidebarTitle: "Anfragen in Warteschlange"
 description: "Comfy Router-Lauf absenden, Status abfragen und später über Warteschlangen-Routen oder Python- und TypeScript-SDKs abrufen oder abbrechen."
-translationSourceHash: 1cb97acd
+translationSourceHash: 8ded9cb3
 translationFrom: development/comfy-router/queue.mdx
 translationBlockHashes:
   "_intro": bb9adff0
@@ -10,11 +10,12 @@ translationBlockHashes:
   "Queue routes": e666df87
   "Submit and collect a request": 8e776a91
   "Queue response shapes": 5d24692b
-  "Save outputs to your workspace": fd6ac22c
+  "Save outputs to your workspace": 457a3264
   "Idempotency and billing": 13db3c04
   "Queue error responses": 20a13cff
   "Next": af716b3d
 ---
+
 
 `POST /v2/models/{provider}/{model}` hält die Verbindung, bis das Modell fertig ist. Die Zustellung über die Warteschlange verwendet dieselbe Modell-ID und denselben nativen Request-Body, gibt aber bereits zurück, sobald Router den Lauf angenommen hat. Sie erhalten sofort eine `request_id` und holen das Ergebnis ab, sobald es bereit ist, aus demselben oder einem anderen Prozess.
 
@@ -54,7 +55,7 @@ Beide IDs werden überall benötigt, weil beide die Anfrage adressieren: Die Rou
 
 `status` ist einer von `IN_QUEUE`, `IN_PROGRESS` oder `COMPLETED`. Es gibt keinen separaten Status für Fehlgeschlagen oder Abgebrochen: Eine Anfrage, die nicht erfolgreich war, ist `COMPLETED` und trägt einen `error_type`. Verzweigen Sie daher anhand des Vorhandenseins dieses Felds und nicht anhand eines vierten Statuswerts. Die SDKs übernehmen das für Sie: `get()` wirft einen Fehler oder weist mit dem typisierten Router-Fehler ab, statt den Fehlschlag als Ergebnis zurückzugeben.
 
-Es gibt keine Fortschrittsereignisse, Webhooks oder Prioritätsstufen: Über die Status-Route verfolgen Sie eine Anfrage. Die [API-Referenz](/de/development/comfy-router/reference#endpoints) enthält den vollständigen Vertrag für jede Route.
+Es gibt keine Fortschrittsereignisse, Webhooks oder Prioritätsstufen: Über die Status-Route verfolgen Sie eine Anfrage. Die [API-Referenz](/de/development/comfy-router/reference#endpunkte) enthält den vollständigen Vertrag für jede Route.
 
 ## Anfrage einreichen und Ergebnis abholen
 
@@ -219,7 +220,6 @@ async with AsyncComfy() as client:
 
 Eine Anfrage, die ohne Erfolg beendet wurde, wird als `COMPLETED` mit einem `error_type` gemeldet. `get()` und `subscribe()` machen daraus den typisierten Router-Fehler des jeweiligen Bereichs: die Klassen in `comfy_sdk.router_exceptions` in Python und `routerErrors.*` in TypeScript. Der Event-Iterator löst in diesem Fall keinen Fehler aus, denn er ist eine Sicht auf den Fortschritt der Warteschlange: Ein Abschluss mit `error_type` wird als letzte Beobachtung ausgegeben, und `get()` ist die Stelle, die das Ergebnis abholt. Ein `403` `not_enabled` beim Einreichen kommt als `NotEnabled` an und ist terminal, daher wiederholen die SDKs ihn nicht.
 
-
 ## Antwortformen der Warteschlange
 
 **Absenden, `201`.** `status` ist zu diesem Zeitpunkt immer `IN_QUEUE`. Die drei URLs sind absolut und werden mit demselben Schlüssel wie beim Absenden authentifiziert.
@@ -281,21 +281,30 @@ curl "$BASE/requests?persist_outputs=true" \
 
 Verwenden Sie dasselbe `$BASE` wie unter [Anfrage einreichen und Ergebnis abholen](#anfrage-einreichen-und-ergebnis-abholen): `https://api.comfy.org/v2/models/{provider}/{model}`. Der Request-Body bleibt unverändert.
 
-Nach einem erfolgreichen Lauf kopiert Router jede generierte Mediendatei in die Assets dieses Workspace. Die Dateien heißen `output-1.jpg`, `output-2.png` und so weiter. Die Nummer ist die Position der Ausgabe, und die Dateiendung entspricht der jeweiligen Datei. Jedes Asset trägt das Tag `source:router-api` und Metadaten von `router` (`model`, `request_id` und `output_index`), damit Sie es wieder der Anfrage zuordnen können. Die Dateien werden wie andere Ausgabe-Assets des Workspace aufbewahrt; sie laufen nicht mit den 24-Stunden-Ergebnis-Links ab.
+Nach einem erfolgreichen Lauf kopiert Router jede generierte Mediendatei in die Assets dieses Workspace. Die Dateien heißen `output-1.jpg`, `output-2.png` und so weiter. Die Nummer ist die Position der Ausgabe, und die Dateiendung passt zur jeweiligen Datei. Jedes Asset trägt das Tag `source:router-api` und `router`-Metadaten (`model`, `request_id` und `output_index`), damit Sie es wieder der Anfrage zuordnen können. Die Dateien werden wie andere Ausgabe-Assets des Workspace aufbewahrt; sie laufen nicht mit den 24-Stunden-Ergebnis-Links ab.
 
-Die Generierung wird genauso abgerechnet wie ein Lauf in der Warteschlange ohne dieses Flag. Das Speichern erfolgt, nachdem die Anfrage bereits abgeschlossen und abgerechnet ist, ein fehlgeschlagenes Speichern ändert daher weder die Abbuchung noch den Status der Anfrage oder das Ergebnis, das Sie abholen. Die Status- und Ergebnisantworten enthalten weder Asset-IDs noch einen Speicherstatus. Suchen Sie die Dateien unter den Assets des Workspace. Holen Sie das Ergebnis zügig ab, wenn Sie die kurzlebigen Links noch benötigen.
+Um die gespeicherten Dateien aufzulisten, filtern Sie die Assets des Workspace mit der Comfy-Cloud-Assets-API nach diesem Tag und verwenden Sie denselben API-Schlüssel:
 
-Das Speichern gilt für Läufe in der Warteschlange, deren abgeschlossene Ausgabe eine generierte Medien-URL enthält. Einige Modelle lassen sich so nicht speichern, etwa solche, die nur Inline-Bytes zurückgeben. Lässt sich ein Lauf nicht speichern, wird die Generierung trotzdem abgeschlossen und kann wie gewohnt abgeholt werden. Pro Anfrage werden höchstens 16 Dateien gespeichert, und jede Datei kann bis zu 512 MiB groß sein.
+```bash
+curl "https://cloud.comfy.org/api/assets?include_tags=source:router-api" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Die Auflistung gibt standardmäßig 20 Assets pro Seite zurück, neueste zuerst. Wenn die Antwort `has_more: true` enthält, fordern Sie die nächste Seite an, indem Sie `offset` hinzufügen (zum Beispiel `&offset=20`, dann `&offset=40`), bis `has_more` `false` ist. Sie können die Seitengröße mit `limit` erhöhen, bis zu 500. Offset-Seiten sind keine Momentaufnahme: Wird ein Asset gelöscht, während Sie durch die Seiten blättern, verschiebt sich eine spätere Seite und kann eines überspringen. Listen Sie erneut von Anfang an, wenn Sie jedes Asset benötigen.
+
+Die Generierung wird genauso abgerechnet wie ein Lauf in der Warteschlange ohne dieses Flag. Das Speichern erfolgt, nachdem die Anfrage bereits abgeschlossen und abgerechnet wurde; ein fehlgeschlagenes Speichern ändert daher weder die Abbuchung noch den Status der Anfrage oder das Ergebnis, das Sie abholen. Die Status- und Ergebnisantworten enthalten weder Asset-IDs noch einen Speicherstatus, daher kann das Speichern noch in Bearbeitung sein, nachdem die Anfrage `COMPLETED` meldet. Ordnen Sie die Assets dieser Anfrage über die `request_id` in ihren `router`-Metadaten zu, da die Auflistung auch Dateien von früheren Anfragen enthält. Wenn direkt nach dem Abholen des Ergebnisses kein Asset die `request_id` dieser Anfrage trägt, warten Sie und listen Sie erneut, bevor Sie annehmen, dass das Speichern fehlgeschlagen ist. Holen Sie das Ergebnis zügig ab, wenn Sie die kurzlebigen Links noch benötigen.
+
+Das Speichern gilt für Läufe in der Warteschlange, deren abgeschlossene Ausgabe eine generierte Medien-URL enthält. Einige Modelle lassen sich so nicht speichern, etwa solche, die nur Inline-Bytes zurückgeben. Lässt sich ein Lauf nicht speichern, wird die Generierung trotzdem abgeschlossen, und das Ergebnis kann wie gewohnt abgeholt werden. Pro Anfrage werden höchstens 16 Dateien gespeichert, und jede Datei kann bis zu 512 MiB groß sein.
 
 Weggelassen oder `false` (der Standard): Es wird nichts gespeichert. Akzeptiert werden nur `true` und `false`; jeder andere Wert wird mit `400` und `error_type: invalid_input` abgelehnt. Die synchrone Route unterstützt die Option nicht: `persist_outputs=true` bei `POST /v2/models/{provider}/{model}` wird mit `400` und `error_type: invalid_input` abgelehnt. Verwenden Sie das Absenden in die Warteschlange.
 
-Ein Workspace, in dem die Null-Datenaufbewahrung (Zero Data Retention) aktiviert ist, kann niemals Ausgaben speichern und wird mit `403` und `error_type: persist_outputs_forbidden` abgelehnt. Es wird nichts in die Warteschlange gestellt und nichts berechnet. Senden Sie erneut ohne `persist_outputs`, um die Anfrage ohne Speichern auszuführen, oder fragen Sie einen Workspace-Administrator nach der Aufbewahrungseinstellung des Workspace. Lässt sich die Aufbewahrungseinstellung des Workspace noch nicht bestätigen, wird das Absenden mit `503` und `error_type: service_unavailable` abgelehnt; versuchen Sie es mit Backoff erneut.
+Ein Workspace, in dem die Null-Datenaufbewahrung (Zero Data Retention) aktiviert ist, kann niemals Ausgaben speichern, und das Absenden wird mit `403` und `error_type: persist_outputs_forbidden` abgelehnt. Es wird nichts in die Warteschlange gestellt und nichts abgerechnet. Senden Sie erneut ohne `persist_outputs`, um die Anfrage ohne Speichern auszuführen, oder fragen Sie einen Workspace-Administrator nach der Aufbewahrungseinstellung des Workspace. Lässt sich die Aufbewahrungseinstellung des Workspace noch nicht bestätigen, wird das Absenden mit `503` und `error_type: service_unavailable` abgelehnt; versuchen Sie es mit Backoff erneut.
 
 Ein erneutes Absenden mit demselben `Idempotency-Key` muss denselben Wert für `persist_outputs` senden wie das Original, sonst wird es mit `409` abgelehnt.
 
 Die `submit()`-Helfer der Python- und TypeScript-SDKs nehmen diese Option nicht an. Senden Sie sie als Query-Parameter beim Absenden in die Warteschlange, wie im curl-Beispiel oben.
 
-Die [API-Referenz](/de/development/comfy-router/reference#endpoints) dokumentiert den Parameter beim Absenden in die Warteschlange.
+Die [API-Referenz](/de/development/comfy-router/reference#endpunkte) dokumentiert den Parameter beim Absenden in die Warteschlange.
 
 ## Idempotenz und Abrechnung
 
@@ -324,4 +333,4 @@ Jede Fehlerantwort enthält `X-Comfy-Request-Id`. Geben Sie diese an, wenn Sie d
 ## Nächstes
 
 - [Fehler und erneute Versuche](/de/development/comfy-router/errors): Fehlerantworten lesen und ohne zweite Abbuchung erneut versuchen.
-- [API-Referenz](/de/development/comfy-router/reference#endpoints): der vollständige Vertrag für jede Route der Warteschlange.
+- [API-Referenz](/de/development/comfy-router/reference#endpunkte): der vollständige Vertrag für jede Route der Warteschlange.
