@@ -3,6 +3,7 @@
  * Router model code pages. English generation leaves this unset so existing
  * string literals stay on the hot path and remain byte-identical.
  */
+import { collectAnchors, suggestAnchorFix } from "./fix-anchor-slugs.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import {
@@ -87,7 +88,9 @@ export function prose(english: string): string {
     if (active.fillMode && proseCacheEntryNeedsRepair(active.lang, english, hit)) {
       active.pending.add(english);
     }
-    return hit;
+    return hit.replace(/\]\((\/(?:development|tutorials)\/[^\s)]+)\)/g,
+      (_, path) => `](${docsHref(path)})`
+    );
   } catch (e) {
     if (e instanceof MissingProseCacheError && active.fillMode) {
       active.pending.add(english);
@@ -97,11 +100,32 @@ export function prose(english: string): string {
   }
 }
 
+// These guides have different heading counts across locales, so positional
+// anchor matching alone cannot resolve older translations.
+const guideAnchors: Record<string, Record<string, string>> = {
+  "/development/comfy-router/queue#idempotency-and-billing": {
+    ja: "冪等性と課金", zh: "幂等性与计费", ko: "멱등성-및-과금",
+    es: "idempotencia-y-facturación", de: "idempotenz-und-abrechnung", ru: "идемпотентность-и-выставление-счетов",
+  },
+  "/development/comfy-router/limitations#request-bodies-are-capped": {
+    ja: "リクエストボディの上限", zh: "请求正文设有上限", ko: "요청-본문-크기-상한",
+    es: "los-cuerpos-de-las-solicitudes-tienen-un-límite",
+  },
+};
+
 /** Internal docs link, e.g. `/development/comfy-router/queue` → `/es/...` when localized. */
 export function docsHref(path: string): string {
   const normalized = path.startsWith("/") ? path : `/${path}`;
   if (!isLocalized() || !active) return normalized;
-  return `/${active.lang}${normalized}`;
+  const [page, anchor] = normalized.split("#");
+  const target = `${active.lang}${page}`;
+  if (!anchor) return `/${target}`;
+  const mapped = guideAnchors[normalized]?.[active.lang];
+  const file = `${target}.mdx`;
+  const slug = mapped && collectAnchors(file).includes(mapped)
+    ? mapped
+    : suggestAnchorFix(file, anchor) ?? anchor;
+  return `/${target}#${slug}`;
 }
 
 export function markdownLink(text: string, path: string): string {
@@ -261,19 +285,23 @@ export function parseOnlyArg(argv: string[]): Set<string> | null {
  */
 export function partitionOnlyArg(only: Set<string> | null): {
   modelOnly: Set<string> | null;
-  writeCatalog: boolean;
+  writeModels: boolean;
+  writeProviders: boolean;
 } {
-  if (!only) return { modelOnly: null, writeCatalog: true };
+  if (!only) return { modelOnly: null, writeModels: true, writeProviders: true };
   const modelOnly = new Set<string>();
-  let catalog = false;
+  let writeModels = false;
+  let writeProviders = false;
   for (const token of only) {
-    if (isCatalogOnlyToken(token)) catalog = true;
-    else modelOnly.add(token);
+    if (!isCatalogOnlyToken(token)) modelOnly.add(token);
+    else if (token.replace(/\.mdx$/, "").endsWith("providers")) writeProviders = true;
+    else writeModels = true;
   }
   return {
     // Empty set = no model pages (catalog-only request). null = all pages.
     modelOnly: modelOnly.size > 0 ? modelOnly : new Set(),
-    writeCatalog: catalog,
+    writeModels,
+    writeProviders,
   };
 }
 

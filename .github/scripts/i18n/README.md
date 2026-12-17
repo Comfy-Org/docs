@@ -185,10 +185,12 @@ Fixed labels (Quick start, Model ID, tab titles, catalog table headers, …) liv
 ### Prose cache
 
 Free strings (schema field descriptions, curated `description` / `summary` / `intro`,
-catalog summary paragraphs, …) are looked up in
+snippet comments and result notes) are looked up in
 `.github/scripts/i18n/cache/code-pages.<lang>.json`. Keys are the first 16 hex chars of
-`sha256(lang + "\\0" + englishString)`. Offline render throws `MissingProseCacheError`
-on a miss.
+`sha256(lang + "\\0" + englishString)`. An offline update skips pages with missing translations and lists them at the end.
+Use `--check-cache` to fail on missing entries without comparing generated files.
+Use `--check` to verify both the cache and the files on disk. Both checks run offline.
+The catalog summary uses localized templates so changing counts never needs a translation.
 
 ```bash
 # Fill missing entries for selected pages (needs .env.local API keys; never commit secrets)
@@ -199,6 +201,8 @@ pnpm translate:router -- --lang es,de,ru --fill-translations \
 ```
 
 `--fill-translations` is the only Router-flow flag that hits the network.
+It saves successful entries and exits nonzero if a request fails or a selected page still lacks a translation.
+Dry runs and checks never fill entries, even when the flag is present.
 
 ### Commands
 
@@ -207,6 +211,7 @@ pnpm translate:router                              # all translation-config loca
 pnpm translate:router -- --lang es,de,ru           # subset
 pnpm translate:router -- --paths hi3d/embroidery   # model ids or English paths
 pnpm translate:router:dry-run                      # no writes
+pnpm translate:router:check-cache                  # verify all cache entries offline
 pnpm translate:router:check                        # exit 1 if stale/missing
 pnpm translate -- --no-router                      # generic pass only
 ```

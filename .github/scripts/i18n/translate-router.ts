@@ -69,6 +69,7 @@ async function main(): Promise<void> {
 
   --lang <csv>           locales (default: all in translation-config.json)
   --dry-run              list targets; no writes; no network
+  --check-cache          verify offline rendering without comparing files
   --check                offline freshness; exit 1 if stale/missing
   --force                rewrite even when on-disk text matches
   --paths <csv>          limit to English paths / model ids
@@ -82,11 +83,11 @@ Not owned: Router guide pages + snippets/comfy-router/* (generic translator)
   }
 
   const forwarded = forwardArgv(argv);
-  void hasFlag(argv, "--force");
 
   console.log(
     `translate-router → code-pages --lang ${forwarded[forwarded.indexOf("--lang") + 1]}` +
       `${hasFlag(argv, "--dry-run") ? " --dry-run" : ""}` +
+      `${hasFlag(argv, "--check-cache") ? " --check-cache" : ""}` +
       `${hasFlag(argv, "--check") ? " --check" : ""}` +
       `${hasFlag(argv, "--fill-translations") ? " --fill-translations" : ""}`
   );

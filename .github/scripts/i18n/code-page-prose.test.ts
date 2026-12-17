@@ -247,3 +247,9 @@ describe("code-page-prose cache", () => {
     }
   });
 });
+
+test("fenced examples do not turn surrounding prose into code literals", () => {
+  const source = "```json\n{}\n```\nUse `size`.";
+  expect(backtickLiteralsChanged(source, source.replace("Use", "使用"))).toBeNull();
+  expect(backtickLiteralsChanged(source, source.replace("size", "尺寸"))).toContain("size");
+});

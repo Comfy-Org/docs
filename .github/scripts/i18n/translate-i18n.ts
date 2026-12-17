@@ -1556,7 +1556,10 @@ async function main() {
       env: process.env,
     });
     const code = await proc.exited;
-    if (code !== 0) totalFailed += 1;
+    if (code !== 0) {
+      totalFailed += 1;
+      process.exitCode = code;
+    }
   }
 
   if (dryRun) {

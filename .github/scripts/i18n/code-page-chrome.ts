@@ -145,7 +145,11 @@ export type CodePageChrome = {
   notPublishedNote: string;
 
   // ---- catalog index (models.mdx) + serving providers (providers.mdx)
-  // Long catalog summary paragraphs use the prose cache when localized.
+  // Counts change with every catalog update. Keep them out of the prose cache.
+  catalogTotal: string;
+  catalogOutputs: string;
+  catalogOverlap: string;
+  catalogUnknown: string;
   modelsTitle: string;
   modelsSidebar: string;
   modelsDescription: string;
@@ -282,6 +286,10 @@ const EN: CodePageChrome = {
     "_Fields follow {possessive} published API specification and are checked against it in CI. Router's own schema for this model is not published yet, so requests are forwarded to the provider unvalidated._",
   notPublishedNote:
     "Router has not published an authored input schema for this model yet: `GET {route}/{model}/openapi.json` returns an open object with `x-comfy-input-schema-authored: false`. The fields below follow the provider's own API documentation and are not yet validated server side.",
+  catalogTotal: "Total models on this page: {total}.",
+  catalogOutputs: "By output: {counts}.",
+  catalogOverlap: "Models with multiple outputs count once in the total and once per output.",
+  catalogUnknown: "Models without a published output modality, excluded from output counts: {unknown}.",
   modelsTitle: "Comfy Router models",
   modelsSidebar: "All models",
   modelsDescription:
@@ -453,6 +461,10 @@ const ES: CodePageChrome = {
     "_Los campos siguen la especificación de API publicada de {possessive} y se comprueban contra ella en CI. El esquema propio de Router para este modelo aún no está publicado, así que las solicitudes se reenvían al proveedor sin validar._",
   notPublishedNote:
     "Router aún no ha publicado un esquema de entrada autorado para este modelo: `GET {route}/{model}/openapi.json` devuelve un objeto abierto con `x-comfy-input-schema-authored: false`. Los campos de abajo siguen la documentación de API del proveedor y aún no se validan en el servidor.",
+  catalogTotal: "Total de modelos en esta página: {total}.",
+  catalogOutputs: "Por salida: {counts}.",
+  catalogOverlap: "Los modelos con varias salidas se cuentan una vez en el total y una vez por cada salida.",
+  catalogUnknown: "Modelos sin modalidad de salida publicada, excluidos del recuento por salida: {unknown}.",
   modelsTitle: "Modelos de Comfy Router",
   modelsSidebar: "Todos los modelos",
   modelsDescription: "Todos los modelos disponibles en Comfy Router, agrupados por proveedor, con su modalidad de entrada y salida.",
@@ -572,6 +584,10 @@ const DE: CodePageChrome = {
     "_Die Felder folgen der veröffentlichten API-Spezifikation von {possessive} und werden in CI dagegen geprüft. Routers eigenes Schema für dieses Modell ist noch nicht veröffentlicht, daher werden Anfragen ungeprüft an den Anbieter weitergeleitet._",
   notPublishedNote:
     "Router hat für dieses Modell noch kein autorisiertes Eingabe-Schema veröffentlicht: `GET {route}/{model}/openapi.json` gibt ein offenes Objekt mit `x-comfy-input-schema-authored: false` zurück. Die Felder unten folgen der API-Dokumentation des Anbieters und werden serverseitig noch nicht validiert.",
+  catalogTotal: "Modelle auf dieser Seite insgesamt: {total}.",
+  catalogOutputs: "Nach Ausgabe: {counts}.",
+  catalogOverlap: "Modelle mit mehreren Ausgaben zählen insgesamt einmal und pro Ausgabe jeweils einmal.",
+  catalogUnknown: "Modelle ohne veröffentlichte Ausgabemodalität, die in der Aufschlüsselung fehlen: {unknown}.",
   modelsTitle: "Comfy Router-Modelle",
   modelsSidebar: "Alle Modelle",
   modelsDescription: "Alle über Comfy Router verfügbaren Modelle, nach Anbieter gruppiert, mit Eingabe- und Ausgabemodalität.",
@@ -697,6 +713,10 @@ const RU: CodePageChrome = {
     "_Поля следуют опубликованной спецификации API {possessive} и проверяются по ней в CI. Собственная схема Router для этой модели ещё не опубликована, поэтому запросы пересылаются провайдеру без проверки._",
   notPublishedNote:
     "Router ещё не опубликовал авторскую схему входа для этой модели: `GET {route}/{model}/openapi.json` возвращает открытый объект с `x-comfy-input-schema-authored: false`. Поля ниже следуют документации API провайдера и пока не проверяются на сервере.",
+  catalogTotal: "Всего моделей на странице: {total}.",
+  catalogOutputs: "По типам вывода: {counts}.",
+  catalogOverlap: "Модели с несколькими типами вывода учитываются один раз в общем числе и по одному разу для каждого типа.",
+  catalogUnknown: "Моделей без указанного типа вывода, исключённых из разбивки: {unknown}.",
   modelsTitle: "Модели Comfy Router",
   modelsSidebar: "Все модели",
   modelsDescription: "Все модели Comfy Router по провайдерам с указанием модальностей входа и выхода.",
@@ -822,6 +842,10 @@ const JA: CodePageChrome = {
     "_フィールドは {possessive} が公開している API 仕様に従い、CI でそれに対して検証されます。このモデル向けの Router 独自のスキーマはまだ公開されていないため、リクエストは検証なしでプロバイダーに転送されます。_",
   notPublishedNote:
     "Router はまだこのモデルのオーサリング済み入力スキーマを公開していません: `GET {route}/{model}/openapi.json` は `x-comfy-input-schema-authored: false` の開いたオブジェクトを返します。以下のフィールドはプロバイダー自身の API ドキュメントに従い、サーバー側ではまだ検証されません。",
+  catalogTotal: "このページのモデル総数は {total} 件です。",
+  catalogOutputs: "出力別の内訳は {counts} です。",
+  catalogOverlap: "複数の出力を持つモデルは、総数では1回、出力別では各出力に1回ずつ数えます。",
+  catalogUnknown: "出力の種類が未公開で内訳に含まれないモデルは {unknown} 件です。",
   modelsTitle: "Comfy Router モデル",
   modelsSidebar: "すべてのモデル",
   modelsDescription: "Comfy Router で利用できるすべてのモデルを、各モデルの入力と出力のモダリティとあわせて、プロバイダー別にまとめています。",
@@ -936,6 +960,10 @@ const ZH: CodePageChrome = {
     "_字段遵循 {possessive} 已发布的 API 规范，并在 CI 中对照该规范检查。Router 尚未发布此模型自己的 Schema，因此请求会未经校验地转发给提供商。_",
   notPublishedNote:
     "Router 尚未为此模型发布已编写的输入 Schema：`GET {route}/{model}/openapi.json` 返回带有 `x-comfy-input-schema-authored: false` 的开放对象。下方字段遵循提供商自己的 API 文档，尚未在服务器侧校验。",
+  catalogTotal: "本页共列出 {total} 个模型。",
+  catalogOutputs: "按输出类型统计，{counts}。",
+  catalogOverlap: "有多种输出的模型在总数中只计一次，在每种输出类型下各计一次。",
+  catalogUnknown: "另有 {unknown} 个模型未公布输出类型，不计入分类统计。",
   modelsTitle: "Comfy Router 模型",
   modelsSidebar: "所有模型",
   modelsDescription: "Comfy Router 提供的全部模型，按提供方分组，并列出每个模型的输入和输出模态。",
@@ -1061,6 +1089,10 @@ const KO: CodePageChrome = {
     "_필드는 {possessive}가 게시한 API 사양을 따르며 CI에서 이에 대해 검사됩니다. 이 모델에 대한 Router 자체 스키마는 아직 게시되지 않았으므로 요청은 검증 없이 공급자에게 전달됩니다._",
   notPublishedNote:
     "Router가 아직 이 모델의 작성된 입력 스키마를 게시하지 않았습니다: `GET {route}/{model}/openapi.json`은 `x-comfy-input-schema-authored: false`인 열린 객체를 반환합니다. 아래 필드는 공급자 자체 API 문서를 따르며 아직 서버 측에서 검증되지 않습니다.",
+  catalogTotal: "이 페이지에는 총 {total}개의 모델이 있습니다.",
+  catalogOutputs: "출력별 모델 수는 {counts}입니다.",
+  catalogOverlap: "출력이 여러 개인 모델은 전체에서 한 번, 각 출력 유형에서 한 번씩 집계됩니다.",
+  catalogUnknown: "출력 유형을 공개하지 않아 유형별 집계에서 제외된 모델은 {unknown}개입니다.",
   modelsTitle: "Comfy Router 모델",
   modelsSidebar: "모든 모델",
   modelsDescription: "Comfy Router에서 사용할 수 있는 모든 모델을 제공자별로 정리하고, 각 모델의 입력 및 출력 모달리티를 함께 표시합니다.",

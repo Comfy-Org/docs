@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -38,6 +38,7 @@ import {
   localePageNeedsRender,
   pageMatchesOnly,
   parseOnlyArg,
+  prose,
   partitionOnlyArg,
   readTranslationSourceHash,
   withLocaleCtx,
@@ -1078,8 +1079,9 @@ describe("locale-aware code page generation", () => {
       "--only",
       "hi3d/embroidery,google/gemini,development/comfy-router/models.mdx",
     ]);
-    const { modelOnly, writeCatalog } = partitionOnlyArg(only);
-    expect(writeCatalog).toBe(true);
+    const { modelOnly, writeModels, writeProviders } = partitionOnlyArg(only);
+    expect(writeModels).toBe(true);
+    expect(writeProviders).toBe(false);
     expect([...modelOnly!]).toEqual(["hi3d/embroidery", "google/gemini"]);
     expect(
       pageMatchesOnly(
@@ -1243,36 +1245,69 @@ describe("locale-aware code page generation", () => {
     }
   });
 
-  test("locale update-only CLI: missing cache skips (exit 0); --check fails; dry-run skips fill", () => {
-    const gen = join(ROOT, ".github/scripts/snippets/gen-code-pages.ts");
-    // nano-banana-pro has a deliberately uncached backtick-drift string across locales.
-    const only = "google/nano-banana-pro";
-    const skip = Bun.spawnSync(
-      ["bun", gen, "--lang", "ja", "--only", only],
-      { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
-    );
-    expect(skip.exitCode).toBe(0);
-    const skipOut = `${skip.stdout.toString()}${skip.stderr.toString()}`;
-    expect(skipOut).toMatch(/skip ja\/.*nano-banana-pro|missing prose cache/i);
+  test("catalog counts and modality changes need no translations", () => {
+    const ctx = createLocaleCtx("zh", { cache: {} });
+    const page = { model: "a", page: "a", title: "A", output: ["video", "audio"] };
+    const summary = withLocaleCtx(ctx, () => catalogSummary([page, { ...page, model: "b" }]));
+    expect(summary).toContain("2 个模型");
+    expect(summary).toContain("视频 (2)");
+  });
 
-    const check = Bun.spawnSync(
-      ["bun", gen, "--lang", "ja", "--only", only, "--check"],
-      { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
-    );
-    expect(check.exitCode).toBe(1);
+  test("localized prose follows translated anchors and leaves external URLs alone", () => {
+    const source = "note";
+    const cache = { [proseCacheKey("zh", source)]: "[队列](/development/comfy-router/queue#idempotency-and-billing) [API](https://example.org)" };
+    const text = withLocaleCtx(createLocaleCtx("zh", { cache }), () => prose(source));
+    expect(text).toContain("/zh/development/comfy-router/queue#幂等性与计费");
+    expect(text).toContain("https://example.org");
+  });
 
-    // --dry-run with --fill-translations must not create/update a ja cache file.
-    const cachePath = join(ROOT, ".github/scripts/i18n/cache/code-pages.ja.json");
-    const existed = existsSync(cachePath);
-    const before = existed ? readFileSync(cachePath) : null;
-    const dry = Bun.spawnSync(
-      ["bun", gen, "--lang", "ja", "--only", only, "--fill-translations", "--dry-run"],
-      { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
-    );
-    expect(dry.exitCode).toBe(0);
-    expect(dry.stdout.toString() + dry.stderr.toString()).toMatch(/dry-run|skip|missing prose cache/i);
-    if (!existed) expect(existsSync(cachePath)).toBe(false);
-    else expect(Buffer.compare(readFileSync(cachePath), before!)).toBe(0);
+  test("generated snippets translate both whole-line and trailing comments", () => {
+    const ctx = createLocaleCtx("zh");
+    const model = "hi3d/embroidery";
+    const text = withLocaleCtx(ctx, () => renderDerivedPage(model, loadModelSchema(model)!));
+    expect(text).toContain("# 从环境变量中读取 COMFY_API_KEY。");
+    expect(text).toContain("// 加上模型 ID，就是另一个进程所需的全部信息");
+    expect(text).not.toContain("with the model ID, all another process needs");
+  });
+
+  test("catalog path selection is symmetric", () => {
+    for (const index of ["models", "providers"]) {
+      const only = parseOnlyArg(["--paths", `development/comfy-router/${index}.mdx`]);
+      expect(partitionOnlyArg(only)).toEqual({
+        modelOnly: new Set(), writeModels: index === "models", writeProviders: index === "providers",
+      });
+    }
+  });
+
+  test("missing cache skips offline, fails checks and explicit fills, and dry-run never writes", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "router-cli-"));
+    try {
+      for (const dir of [".github/scripts/i18n", ".github/scripts/snippets"]) {
+        cpSync(join(ROOT, dir), join(cwd, dir), { recursive: true });
+      }
+      const spec = "development/comfy-router/models/google/nano-banana-pro/code.yaml";
+      cpSync(join(ROOT, spec), join(cwd, spec));
+      const schema = "router-schemas/hi3d/embroidery.json";
+      cpSync(join(ROOT, schema), join(cwd, schema));
+      saveProseCache("ja", {}, cwd);
+      const run = (...flags: string[]) => Bun.spawnSync(
+        ["bun", ".github/scripts/snippets/gen-code-pages.ts", "--lang", "ja", "--only", "hi3d/embroidery", ...flags],
+        { cwd, env: { PATH: process.env.PATH }, stdout: "pipe", stderr: "pipe" }
+      );
+      const skip = run();
+      expect(skip.exitCode, skip.stderr.toString()).toBe(0);
+      expect(skip.stderr.toString()).toContain("missing prose cache");
+      expect(run("--check-cache").exitCode).toBe(1);
+      expect(run("--check").exitCode).toBe(1);
+      const failed = run("--fill-translations");
+      expect(failed.exitCode).toBe(1);
+      expect(failed.stderr.toString()).toContain("No API key");
+      expect(run("--fill-translations", "--dry-run").exitCode).toBe(0);
+      expect(loadProseCache("ja", cwd)).toEqual({});
+      expect(existsSync(join(cwd, "ja"))).toBe(false);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   test("locale freshness uses rendered content: cache drift fails --check", () => {

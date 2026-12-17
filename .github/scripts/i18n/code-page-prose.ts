@@ -107,7 +107,8 @@ export function hasDanglingTail(text: string): boolean {
 
 /** Every backticked literal in English must appear unchanged in the translation. */
 export function backtickLiteralsChanged(english: string, translated: string): string | null {
-  const re = /`([^`]+)`/g;
+  // A closing fence must not pair with the next inline code span.
+  const re = /(?<!`)`([^`]+)`(?!`)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(english))) {
     const lit = m[1]!;
