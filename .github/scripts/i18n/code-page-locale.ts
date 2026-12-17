@@ -31,8 +31,8 @@ export type LocaleRenderCtx = {
   lang: string;
   chrome: CodePageChromeExt;
   cache: ProseCache;
-  /** When true, missing cache entries are recorded instead of throwing. */
-  fillMode: boolean;
+  /** Automatic runs collect misses only. Explicit repairs also recheck cached text. */
+  fillMode: boolean | "missing";
   /** English strings seen during a fill pass that are not yet cached. */
   pending: Set<string>;
 };
@@ -59,7 +59,7 @@ export function withLocaleCtx<T>(ctx: LocaleRenderCtx | null, fn: () => T): T {
 
 export function createLocaleCtx(
   lang: string,
-  opts: { fillMode?: boolean; cache?: ProseCache; root?: string } = {}
+  opts: { fillMode?: LocaleRenderCtx["fillMode"]; cache?: ProseCache; root?: string } = {}
 ): LocaleRenderCtx {
   if (lang === "en") {
     throw new Error("createLocaleCtx is for non-English locales; English uses the default path");
@@ -85,7 +85,7 @@ export function prose(english: string): string {
   try {
     const hit = lookupProse(active.cache, active.lang, english);
     // During --fill-translations, also queue existing bad entries for repair.
-    if (active.fillMode && proseCacheEntryNeedsRepair(active.lang, english, hit)) {
+    if (active.fillMode === true && proseCacheEntryNeedsRepair(active.lang, english, hit)) {
       active.pending.add(english);
     }
     return hit.replace(/\]\((\/(?:development|tutorials)\/[^\s)]+)\)/g,

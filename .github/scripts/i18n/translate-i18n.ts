@@ -25,10 +25,10 @@
  *   npm run translate:sync-docs-json -- --lang ko    # sync docs.json paths only (labels preserved)
  *   npm run translate:sync-docs-json -- --translate-nav-labels  # also translate new English nav labels
  *
- * docs.json is NOT synced after translate by default. Path/label navigation sync
+ * Only the Router model group syncs on a full translation. Site-wide navigation sync
  * is a separate concern (new pages, renames, casing). Use
  * `pnpm translate:sync-docs-json` or pass `--with-docs-json` when the EN nav tree
- * actually changed. `--no-sync-docs-json` is kept as a no-op for older scripts.
+ * actually changed. `--no-sync-docs-json` skips Router navigation too.
  *
  * Requires Bun: https://bun.sh
  *
@@ -1231,7 +1231,8 @@ async function runTranslatePhase(options: {
 
   console.log(`\n=== ${phaseLabel} ===`);
 
-  const files = await collectEnglishFiles(snippetsMode, fileArgs);
+  const files = (await collectEnglishFiles(snippetsMode, fileArgs))
+    .filter((path) => snippetsMode || !isGeneratedRouterOwnedPath(path));
   if (files.length === 0) {
     console.log(`No ${phaseLabel} files to process.`);
     return { translatedJobs: [], failed: 0 };
@@ -1476,7 +1477,7 @@ async function main() {
     return;
   }
 
-  if (!API_KEY) {
+  if (!dryRun && !API_KEY) {
     console.error(
       "No API key. Set TRANSLATE_API_KEY or DEEPSEEK_API_KEY in .env.local"
     );
@@ -1547,6 +1548,7 @@ async function main() {
       "--lang",
       selectedLangs.map((l) => l.code).join(","),
       ...(dryRun ? ["--dry-run"] : []),
+      ...(skipDocsJsonSync || runDocsJsonAfter ? ["--no-sync-docs-json"] : []),
       ...(force ? ["--force"] : []),
       ...(forwardPaths.length ? ["--paths", forwardPaths.join(",")] : []),
     ];
@@ -1556,12 +1558,10 @@ async function main() {
       env: process.env,
     });
     const code = await proc.exited;
-    if (code !== 0) {
-      totalFailed += 1;
-      process.exitCode = code;
-    }
+    if (code !== 0) totalFailed += 1;
   }
 
+  if (totalFailed > 0) process.exitCode = 1;
   if (dryRun) {
     if (runDocsJsonAfter) {
       console.log("");

@@ -2297,7 +2297,8 @@ async function runCodePagesCli() {
   const check = cacheOnly || process.argv.includes("--check");
   const doValidate = process.argv.includes("--validate");
   const prune = process.argv.includes("--prune");
-  const fillTranslations = !check && process.argv.includes("--fill-translations");
+  const repairCache = process.argv.includes("--fill-translations");
+  const fillTranslations = !check && (repairCache || process.argv.includes("--fill-missing"));
   const force = process.argv.includes("--force");
   const dryRun = process.argv.includes("--dry-run");
   const langs = parseLangArg(process.argv);
@@ -2612,7 +2613,7 @@ async function runCodePagesCli() {
   // ---- localized code pages (chrome dictionary + prose cache; never touch docs.json)
   // Freshness = byte-identical rendered content (chrome + prose cache + template).
   // translationSourceHash is still written for other scripts, but is not the only signal.
-  // Without --fill-translations, missing prose cache → skip (exit 0) with a summary.
+  // Offline updates report cache gaps without making API calls.
   // --check fails on any content difference or missing page/cache. --dry-run never fills.
   const translateProse =
     fillTranslations && !dryRun
@@ -2634,8 +2635,7 @@ async function runCodePagesCli() {
     let skipped = 0;
 
     if (fillTranslations && translateProse && !dryRun) {
-      // Collect from every selected page: miss + invalid existing entries → pending.
-      const fillCtx = createLocaleCtx(lang, { fillMode: true });
+      const fillCtx = createLocaleCtx(lang, { fillMode: repairCache ? true : "missing" });
       for (const p of targets) {
         withLocaleCtx(fillCtx, () => p.render());
       }
@@ -2700,12 +2700,12 @@ async function runCodePagesCli() {
     const handleMissingCache = (label: string, pageHint?: string) => {
       if (!softMissingCache) {
         problems.push(
-          `${label}: missing prose cache (run npm run translate:router -- --fill-translations --lang ${lang}${pageHint ? ` --paths ${pageHint}` : ""})`
+          `${label}: missing prose cache (run pnpm translate:router --lang ${lang}${pageHint ? ` --paths ${pageHint}` : ""})`
         );
         return;
       }
       console.warn(
-        `skip ${label}: missing prose cache (run npm run translate:router -- --fill-translations --lang ${lang}${pageHint ? ` --paths ${pageHint}` : ""})`
+        `skip ${label}: missing prose cache (run pnpm translate:router --lang ${lang}${pageHint ? ` --paths ${pageHint}` : ""})`
       );
       skippedMissingCache.push(label);
       skipped++;
@@ -2808,7 +2808,7 @@ async function runCodePagesCli() {
   if (skippedMissingCache.length) {
     console.warn(
       `\nSkipped ${skippedMissingCache.length} page(s)/locale(s) for missing prose cache:\n  ${skippedMissingCache.join("\n  ")}\n` +
-        `Fill with: npm run translate:router -- --fill-translations --lang <loc> --paths <...>`
+        `Fill with: pnpm translate:router --lang <loc> --paths <...>`
     );
   }
 

@@ -184,30 +184,28 @@ Fixed labels (Quick start, Model ID, tab titles, catalog table headers, …) liv
 
 ### Prose cache
 
-Free strings (schema field descriptions, curated `description` / `summary` / `intro`,
-snippet comments and result notes) are looked up in
-`.github/scripts/i18n/cache/code-pages.<lang>.json`. Keys are the first 16 hex chars of
-`sha256(lang + "\\0" + englishString)`. An offline update skips pages with missing translations and lists them at the end.
-Use `--check-cache` to fail on missing entries without comparing generated files.
-Use `--check` to verify both the cache and the files on disk. Both checks run offline.
-The catalog summary uses localized templates so changing counts never needs a translation.
+Run `pnpm translate` with the translation API configured in the environment or
+`.env.local`. The Router phase collects new descriptions, result notes and code
+comments, translates each missing string once per language, and renders the pages.
+For Router pages alone, run `pnpm translate:router`. Both commands reuse cached
+translations, including when you force a page rewrite.
 
-```bash
-# Fill missing entries for selected pages (needs .env.local API keys; never commit secrets)
-set -a; . .env.local; set +a
-pnpm translate:router -- --lang es,de,ru --fill-translations \
-  --paths hi3d/embroidery,google/gemini
-# Full catalog for those langs also needs a run without --paths (still --fill-translations)
-```
+Each successful translation is saved to
+`.github/scripts/i18n/cache/code-pages.<lang>.json`. Keys use the first 16 hex
+characters of SHA-256 over the language code, a NUL byte and the English text.
+If a translation fails, the command exits nonzero. Rerun the same command to
+resume. Commit the updated caches alongside the generated pages.
 
-`--fill-translations` is the only Router-flow flag that hits the network.
-It saves successful entries and exits nonzero if a request fails or a selected page still lacks a translation.
-Dry runs and checks never fill entries, even when the flag is present.
+The catalog uses localized templates for counts. Changing a count requires no
+translation. Use `--fill-translations` on the Router command only when you also
+want to retry suspect existing translations. Dry runs and checks never call the
+translation API. An explicit `--offline` update reports and skips uncached pages.
 
 ### Commands
 
 ```bash
-pnpm translate:router                              # all translation-config locales
+pnpm translate:router                              # auto-fill and render all locales
+pnpm translate:router -- --offline                 # render from cache only
 pnpm translate:router -- --lang es,de,ru           # subset
 pnpm translate:router -- --paths hi3d/embroidery   # model ids or English paths
 pnpm translate:router:dry-run                      # no writes
@@ -216,11 +214,11 @@ pnpm translate:router:check                        # exit 1 if stale/missing
 pnpm translate -- --no-router                      # generic pass only
 ```
 
-**`docs.json` is not rewritten by `pnpm translate` by default.** Nav sync used to run
-after every page translate and would also normalize EN path casing against on-disk
-MDX filenames, so a changelog-only run could produce a large unrelated `docs.json`
-diff. When you add, move, or rename pages in the English nav, run
-`pnpm translate:sync-docs-json` (or `pnpm translate -- --with-docs-json`) separately.
+A successful full Router update mirrors the English model group in `docs.json`
+for the selected languages, preserving existing translated labels. Targeted
+page runs leave navigation unchanged. Use `--no-sync-docs-json` to opt out.
+For site-wide navigation changes, use `pnpm translate:sync-docs-json` or
+`pnpm translate -- --with-docs-json`.
 
 Quality controls during/after a run write to `.github/i18n-logs/translate/`
 (gitignored): semantic mismatches reported by the model, and a truncation scan
