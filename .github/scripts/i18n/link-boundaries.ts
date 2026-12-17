@@ -3,31 +3,25 @@
 type Url = { start: number; end: number; value: string; bare: boolean };
 export type LinkIssue = { line: number; message: string; fixable: boolean };
 
-// Skip literal MDX contexts before looking for prose URLs. Consume complete
-// links so a URL used as the label isn't counted as a second destination.
+// Inline code can span soft line breaks, but cannot cross a paragraph,
+// heading or fenced block. Only a matching backtick run closes the span.
 const tokens = new RegExp([
   /^[ \t]*(?<backticks>`{3,})(?!`)[^\n]*\n[\s\S]*?^[ \t]*\k<backticks>`*[ \t]*\r?$/,
   /^[ \t]*(?<tildes>~{3,})(?!~)[^\n]*\n[\s\S]*?^[ \t]*\k<tildes>~*[ \t]*\r?$/,
   /<!--[\s\S]*?-->|\{\/\*[\s\S]*?\*\/\}/,
-  /(?<!`)(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)/,
+  /(?<!`)(?<ticks>`+)(?!`)(?:[^\n]|\n(?![ \t]*(?:\r?\n|`{3,}|~{3,}|#{1,6}[ \t])))*?(?<!`)\k<ticks>(?!`)/,
+  /(?<boundary>^(?<!\r)[ \t]*(?:\r?\n|#{1,6}[ \t]))/,
   /<(?<angle>https?:\/\/[^\s<>]+)>/,
   /<\/?[A-Za-z][\w.:-]*(?:\s+(?:"[^"]*"|'[^']*'|[^"'<>])*)?\/?>/,
   /^[ \t]*\[[^\]\n]+\]:[ \t]*(?<ref>https?:\/\/\S+)/,
-  /(?<label>\[)/,
+  /\\[\\[\]]/,
+  /(?<open>\[)|(?<close>\])/,
   /(?<bare>https?:\/\/(?:(?!(?<![=/])https?:\/\/)[^\s<>`"'()\[\]]|\([^()\s]*\))+)/,
 ].map((pattern) => pattern.source).join("|"), "gm");
 
-// Read the entire label before looking at the destination. A URL in the
-// label or optional title is display text, even for a relative or mailto link.
-function inlineLink(text: string, start: number) {
-  let depth = 1;
-  let pos = start + 1;
-  for (; pos < text.length && depth; pos++) {
-    if (text[pos] === "\\") pos++;
-    else if (text[pos] === "[") depth++;
-    else if (text[pos] === "]") depth--;
-    else if (text[pos] === "\n" && text[pos + 1] === "\n") return;
-  }
+// Parse the destination and optional title only after a balanced label.
+function inlineLinkTail(text: string, pos: number) {
+  let depth = 0;
   if (text[pos] !== "(") return;
   pos++;
   while (/\s/.test(text[pos] ?? "")) pos++;
@@ -60,12 +54,27 @@ function urls(text: string): Url[] {
   const found: Url[] = [];
   const scanner = new RegExp(tokens);
   scanner.lastIndex = start;
+  // Track open labels rather than jumping over them. A linked image has two
+  // destinations, but a bare URL used as display text is not a destination.
+  const labels: number[] = [];
   let match;
   while ((match = scanner.exec(text))) {
-    const { angle, label, ref, bare } = match.groups!;
-    if (label) {
-      const link = inlineLink(text, match.index);
+    const { angle, open, close, ref, bare, boundary, backticks, tildes } = match.groups!;
+    if (boundary !== undefined || backticks || tildes) {
+      labels.length = 0;
+      continue;
+    }
+    if (open) {
+      labels.push(found.length);
+      continue;
+    }
+    if (close) {
+      const first = labels.pop();
+      if (first === undefined) continue;
+      const link = inlineLinkTail(text, scanner.lastIndex);
       if (!link) continue;
+      const nested = found.splice(first);
+      for (const item of nested) if (!item.bare) found.push(item);
       scanner.lastIndex = link.end;
       if (/^https?:\/\//.test(link.destination)) {
         found.push({ start: match.index, end: link.end, value: link.destination, bare: false });

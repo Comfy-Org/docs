@@ -172,3 +172,32 @@ test("an ordinary run retries only the rejected section after a forced refresh",
     rmSync(cwd, { recursive: true, force: true });
   }
 }, 15000);
+
+test("linked images validate the image and outer destinations independently", () => {
+  const image = "https://example.org/preview.png";
+  for (const destination of [url, "/guide"]) {
+    const label = `![Flux [dev]](${image} "preview")`;
+    const source = `[${label}](${destination})`;
+    expect(protectProseUrls(source, source)).toBe(source);
+    expect(() => protectProseUrls(source, source.replace(image, image + "?wrong"))).toThrow();
+    expect(() => protectProseUrls(source, source.replace(label, "preview"))).toThrow();
+    expect(() => protectProseUrls(source, source.replace(label, label.repeat(2)))).toThrow();
+    expect(checkLinkBoundaries(source, source.replace(image, image + "。")).issues[0]?.fixable).toBe(false);
+  }
+  const both = `[![preview](${image})](${url})`;
+  expect(() => protectProseUrls(both, both.replace(url, url + "/other"))).toThrow();
+  const display = `[${url} and \`![code](${image})\`](/guide)`;
+  expect(protectProseUrls(display, display)).toBe(display);
+});
+
+test("unmatched backticks cannot hide a URL in a later block", () => {
+  for (const boundary of ["\n\n", "\r\n \t\r\n", "\n~~~js\ncode\n~~~\n", "\n```js\ncode\n```\n", "\n## Heading\n"]) {
+    const text = "`unmatched" + boundary + "Visit " + url + " then `code`.";
+    expect(() => protectProseUrls(text, text.replace(url, url + "/other"))).toThrow();
+    const audit = checkLinkBoundaries(text, text.replace(url, url + "에"));
+    expect(audit.issues).toHaveLength(1);
+    expect(audit.text).toBe(text.replace(url, linked + "에"));
+  }
+  const soft = "``example\n" + url + " and `code``` end``";
+  expect(protectProseUrls(soft, soft)).toBe(soft);
+});
