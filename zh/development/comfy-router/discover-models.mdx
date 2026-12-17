@@ -1,23 +1,34 @@
 ---
 title: "发现 Comfy Router 模型"
 sidebarTitle: "发现模型"
-description: "使用 GET /v2/models 列出 Comfy Router 目录，通过游标分页浏览，并按 ID 获取单个模型的条目。"
-translationSourceHash: d6c39790
+description: "列出 Comfy Router 目录，翻页浏览，按提供商过滤模型，并检查模型接收哪些输入和输出。"
+translationSourceHash: 7bfbcee8
 translationFrom: development/comfy-router/discover-models.mdx
+translationBlockHashes:
+  "_intro": e7150a1f
+  "List the catalog": ece562d0
+  "Page through the catalog": a28abf69
+  "Filter by provider": 41e7bbfe
+  "Find models by input and output": 332c5554
+  "Read one model": 5bb0fa16
+  "Next": e30e7487
 ---
+Comfy Router 以各自的 ID 运行每个模型，例如 FLUX 2 Pro 的 ID 为 `bfl/flux-2-pro`，而 `GET /v2/models` 会列出你可以运行的模型。每个目录条目包含模型的 ID 和计费信息，而不包含其价格或它所接收与返回的媒体。你通过列出目录来找到 ID，自行过滤条目，并从模型的 schema 中读取其输入与输出。
 
-每个 Router 模型都由形如 `{provider}/{model}` 的 ID 标识。使用目录找到该 ID，然后调用 `POST /v2/models/{provider}/{model}`。
+## 列出模型目录
 
-## 发现目录 {#discover-the-catalog}
+在使用 `POST /v2/models/{provider}/{model}` 调用模型之前，你需要先获取模型的 ID。列出模型目录不会运行任何模型，也不会消耗积分。
 
-使用与生成时相同的 API 密钥列出模型：
+这些示例会将你的 Comfy API 密钥放在 `X-API-Key` 请求头中发送，该密钥从 `COMFY_API_KEY` 环境变量读取。[Comfy Router 快速入门](/development/comfy-router/quickstart) 介绍了如何创建密钥并设置该变量。该变量仅在当前终端会话中有效。
 
-```bash
-curl -H "X-API-Key: $COMFY_API_KEY" \
-  "https://api.comfy.org/v2/models?limit=50"
-```
+- 运行以下指令列出前 50 个模型：
 
-简略的目录响应：
+  ```bash
+  curl -H "X-API-Key: $COMFY_API_KEY" \
+    "https://api.comfy.org/v2/models?limit=50"
+  ```
+
+`200` 会返回模型目录的一页。以下示例展示一个条目：
 
 ```json
 {
@@ -35,30 +46,212 @@ curl -H "X-API-Key: $COMFY_API_KEY" \
 }
 ```
 
-在调用路径中使用 `id`。`billing` 对象包含的是计费事实，而非价格。在依赖它之前，请先阅读[策略拒绝计费](/zh/development/comfy-router/billing#模型计费事实)。
+如果返回 `401`，且 `X-Comfy-Error-Type` 请求头中包含 `unauthorized`，说明 Router 不接受该密钥。请检查 `COMFY_API_KEY` 是否包含完整的密钥。
 
-### 分页 {#pagination}
+每个条目包含以下字段：
 
-- 当 `has_more` 为 `true` 时，将返回的 `next_cursor` 作为 `cursor` 传入。当 `has_more` 为 `false` 时停止，即使之前的某一页比请求的数量更短。
-- 将游标视为不透明的值。对取值进行 URL 编码，例如使用 cURL 的 `--get --data-urlencode "cursor=$NEXT_CURSOR"`；不要计算偏移量，也不要修改游标。
-- `limit` 默认为 20，上限为 100。超过上限的值会被截断；零和负数会选择默认值。响应会报告实际使用的 limit。
-- 无效的游标会返回 `400` / `invalid_input`。它不会静默地重新开始列表。
-- 游标在目录更新后可能仍然有效，但遍历并不是快照：在当前位置之前新增的模型可能不会出现在该次遍历中。
+- **`id`**：模型 ID，即用 `/` 连接起来的 `provider` 和 `model`。用在 `POST /v2/models/{provider}/{model}` 的路径中。
+- **`provider`** 和 **`model`**：ID 中的两个路径段，因此无需拆分 `id` 即可构建路径。
+- **`billing`**：调用模型之前可查看的计费信息，而不是价格。`charges_on_policy_rejection` 字段为 `yes`、`no` 或 `unknown`。它说明当模型基于内容政策原因拒绝某次调用时，Router 是否会对该调用收费。
+  - [检查策略拒绝是否收费](/development/comfy-router/billing#check-whether-a-policy-refusal-is-charged) 解释了每个值的含义。
+  - 各模型的单价请见 [router.comfy.org/pricing](https://router.comfy.org/pricing/)。
+- **`schema_etag`**：模型 schema 文档当前的 `ETag`。将其与上次看到的值进行比较，即可在不获取所有 schema 的情况下了解哪些模型的 schema 发生了变化。如果该字段不存在，请获取该模型的 schema 以取得其当前标签。
+- **`realtime`**：仅出现在实时模型上。`POST /v2/models/{provider}/{model}` 不会运行实时模型，而是返回 `model_not_found`。请改为在 `realtime` 字段中的 `connect_url` 处打开会话。
 
-`503` / `service_unavailable` 是临时性的。请通过退避策略重试；不要将其视为空目录。SDK 的运行方法会直接调用所选模型。
+## 分页浏览目录
 
-## 读取单个模型 {#read-one-model}
+每页最多包含 100 个模型。要查看整个目录，请持续获取页面，直到 Router 表示没有下一页为止。每页都会告知你是否还有下一页以及如何获取下一页：
 
-当你已知模型 ID 时，直接获取目录条目：
+- **`limit`**：默认值为 `20`。Router 会将高于 `100` 的值按 `100` 处理，对于 `0` 或负值则使用默认值。响应中的 `limit` 是 Router 实际提供的页面大小，因此请使用该数字进行分页。
+- **`has_more`**：只要它为 `true` 就继续获取。当它为 `false` 时停止，即使之前的页面包含的模型少于 `limit`。
+- **`next_cursor`**：仅当 `has_more` 为 `true` 时出现。将其原样作为 `cursor` 查询参数传回。它不是偏移量或模型 ID，因此不要自行构建或修改它。
 
-```bash
-curl -H "X-API-Key: $COMFY_API_KEY" \
-  https://api.comfy.org/v2/models/bfl/flux-2-pro
+下面的每个标签页都包含一个完整的循环，每次遍历目录中的 100 个模型，并收集所有条目。选择你使用的语言。cURL 标签页是一个需要 `jq` 的 Bash 脚本。运行方法如下：
+
+1. 将脚本保存为 `list-models.sh`。
+2. 运行 `bash list-models.sh`。
+
+该脚本会将每个条目写入 `models.jsonl` 的一行。
+
+<CodeGroup>
+```python Python
+import json
+import os
+import urllib.parse
+import urllib.request
+
+BASE_URL = "https://api.comfy.org/v2/models"
+API_KEY = os.environ["COMFY_API_KEY"]
+
+
+def list_models():
+    models = []
+    cursor = None
+    while True:
+        params = {"limit": 100}
+        if cursor is not None:
+            params["cursor"] = cursor
+        request = urllib.request.Request(
+            f"{BASE_URL}?{urllib.parse.urlencode(params)}",
+            headers={"X-API-Key": API_KEY},
+        )
+        with urllib.request.urlopen(request) as response:
+            page = json.load(response)
+        models.extend(page["data"])
+        if not page["has_more"]:
+            return models
+        cursor = page["next_cursor"]
+
+
+models = list_models()
+for entry in models:
+    print(entry["id"])
+print(f"{len(models)} models")
 ```
 
-模型详情端点可以避免遍历整个目录。使用 [API 参考](/zh/development/comfy-router/reference) 查看完整的条目字段。
+```typescript TypeScript
+const BASE_URL = "https://api.comfy.org/v2/models";
+const apiKey = process.env.COMFY_API_KEY;
+if (!apiKey) throw new Error("Set COMFY_API_KEY first.");
 
-## 后续步骤 {#next}
+interface ModelEntry {
+  id: string;
+  provider: string;
+  model: string;
+  billing: { charges_on_policy_rejection: string };
+  schema_etag?: string;
+  realtime?: { connect_url: string; method: string };
+}
 
-- [Schema 与结果](/zh/development/comfy-router/schemas)：在调用模型之前，先阅读其输入和输出 schema。
-- [全部模型](/zh/development/comfy-router/models)：浏览目录，每个模型都附带一个可用的请求。
+interface ModelPage {
+  data: ModelEntry[];
+  has_more: boolean;
+  next_cursor?: string;
+  limit: number;
+}
+
+async function listModels(): Promise<ModelEntry[]> {
+  const models: ModelEntry[] = [];
+  let cursor: string | undefined;
+  while (true) {
+    const url = new URL(BASE_URL);
+    url.searchParams.set("limit", "100");
+    if (cursor) url.searchParams.set("cursor", cursor);
+    const response = await fetch(url, { headers: { "X-API-Key": apiKey! } });
+    if (!response.ok) {
+      throw new Error(
+        `GET /v2/models: ${response.status} ${response.headers.get("X-Comfy-Error-Type")}`,
+      );
+    }
+    const page = (await response.json()) as ModelPage;
+    models.push(...page.data);
+    if (!page.has_more) return models;
+    cursor = page.next_cursor;
+  }
+}
+
+listModels().then((models) => {
+  for (const entry of models) console.log(entry.id);
+  console.log(`${models.length} models`);
+});
+```
+
+```bash cURL
+#!/usr/bin/env bash
+cursor=""
+: > models.jsonl
+while true; do
+  args=(--get --data-urlencode "limit=100")
+  if [ -n "$cursor" ]; then
+    args+=(--data-urlencode "cursor=$cursor")
+  fi
+  page=$(curl -sS --fail-with-body -H "X-API-Key: $COMFY_API_KEY" \
+    "${args[@]}" https://api.comfy.org/v2/models) || { echo "$page" >&2; exit 1; }
+  jq -c '.data[]' <<< "$page" >> models.jsonl
+  if [ "$(jq -r '.has_more' <<< "$page")" != "true" ]; then
+    break
+  fi
+  cursor=$(jq -r '.next_cursor' <<< "$page")
+done
+wc -l < models.jsonl
+```
+</CodeGroup>
+
+当循环正常工作时，它会打印每个模型 ID，然后打印收集到的模型数量。如果请求失败，循环会停止并显示状态。请处理以下响应：
+
+- **`400` 且 `invalid_input`**：Router 无法使用游标。请在不带游标的情况下重新开始遍历。Router 不会自行重新开始列表。
+- **`429` 且 `rate_limited`**：你发送了过多请求。等待 `Retry-After` 响应头中指定的秒数，然后再次发送相同的请求。
+- **`503` 且 `service_unavailable`**：Router 目前无法响应。稍等片刻后重试相同的请求，不要将该响应视为空目录。
+
+一次遍历并不是目录的快照。目录发生变化时，游标仍然有效，但在遍历位置之前新增的模型要到下一次遍历时才会出现。
+
+<Tip>
+  每页都带有 `ETag` 响应头。要重新读取已获取的页面，请在 `If-None-Match` 中发送该值。页面未发生变化时，Router 会返回 `304` 且不包含响应体。
+</Tip>
+
+## 按提供商筛选
+
+`GET /v2/models` 仅接受 `cursor` 和 `limit`：它没有可按提供商、输入或输出过滤的参数。要列出一个提供商的模型，请使用上面的循环收集目录，并保留 `provider` 匹配的条目。下面的每个标签页都列出了匹配循环收集到的条目中的 `bfl` 模型。请选择你在循环中使用的语言。
+
+<CodeGroup>
+```python Python
+bfl_models = [entry["id"] for entry in models if entry["provider"] == "bfl"]
+print(bfl_models)
+```
+
+```typescript TypeScript
+listModels().then((models) => {
+  const bflModels = models.filter((entry) => entry.provider === "bfl").map((entry) => entry.id);
+  console.log(bflModels);
+});
+```
+
+```bash cURL
+jq -r 'select(.provider == "bfl") | .id' models.jsonl
+```
+</CodeGroup>
+
+## 按输入和输出查找模型
+
+目录不会说明模型接受或返回哪种媒体。每个模型的 schema 文档都在其根级包含这些信息：
+
+- **`x-comfy-router-input-modalities`**：模型接受的媒体类型，例如 `["text", "image"]`。要了解模型接受哪些媒体，请读取此列表，而不是请求 schema：请求 schema 可能与其他同级模型共用，因此其中允许的媒体可能被此模型忽略。
+- **`x-comfy-router-output-modalities`**：模型返回的媒体类型。第一个值是主输出，之后的任何值都是次要输出，例如视频模型的音轨（`["video", "audio"]`）。
+
+每个值均为 `text`、`image`、`video`、`audio` 或 `3d`。
+
+- 运行以下指令以读取 FLUX 2 Pro 的输入和输出：
+
+  ```bash
+  curl -s -H "X-API-Key: $COMFY_API_KEY" \
+    https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json \
+    | jq -c '{input: ."x-comfy-router-input-modalities", output: ."x-comfy-router-output-modalities"}'
+  ```
+
+该指令会打印这两个列表：
+
+```json
+{"input":["text","image"],"output":["image"]}
+```
+
+要找出所有可生成视频的模型而不必逐个获取模型的 schema，请打开 [Comfy Router 模型](/development/comfy-router/models#find-by-output) 页面上的 **按输出查找**。其提供商表格列出了每个模型的输入和输出。[Comfy Router 模型 schema 与结果](/development/comfy-router/schemas) 说明了 schema 文档的其余部分。
+
+## 读取一个模型 {#read-one-model}
+
+当你已经知道模型的 ID 时，可以直接获取其条目，而无需遍历整个目录。返回结果包含与该模型的目录条目相同的字段。
+
+- 运行以下指令读取 FLUX 2 Pro 的条目：
+
+  ```bash
+  curl -H "X-API-Key: $COMFY_API_KEY" \
+    https://api.comfy.org/v2/models/bfl/flux-2-pro
+  ```
+
+如果 Router 不认识某个 ID，会返回 `404` 并附带 `error_type: model_not_found`，其 `detail` 字段可以提示与你发送的 ID 相近的模型 ID。
+
+## Next
+
+找到模型 ID 后，请阅读其 Schema 并浏览目录的其余部分：
+
+- [Comfy Router 模型 Schema 与结果](/development/comfy-router/schemas)：在调用模型之前，先阅读其输入和输出 Schema。
+- [Comfy Router 模型](/development/comfy-router/models)：按输出和提供商浏览所有模型，每个模型都附有一个可用的请求示例。

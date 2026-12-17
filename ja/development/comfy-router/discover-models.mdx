@@ -1,23 +1,34 @@
 ---
 title: "Comfy Router モデルを検出する"
 sidebarTitle: "モデルを検出"
-description: "GET /v2/models で Comfy Router のカタログを一覧表示し、カーソルでページを送り、モデルのエントリを ID で 1 件取得します。"
-translationSourceHash: d6c39790
+description: "Comfy Router のカタログを一覧表示してページを送り、プロバイダーでモデルをフィルタし、モデルが受け付ける入力と出力を確認します。"
+translationSourceHash: 7bfbcee8
 translationFrom: development/comfy-router/discover-models.mdx
+translationBlockHashes:
+  "_intro": e7150a1f
+  "List the catalog": ece562d0
+  "Page through the catalog": a28abf69
+  "Filter by provider": 41e7bbfe
+  "Find models by input and output": 332c5554
+  "Read one model": 5bb0fa16
+  "Next": e30e7487
 ---
+Comfy Router は各モデルを独自の ID で実行します。たとえば FLUX 2 Pro の場合は `bfl/flux-2-pro` です。また、`GET /v2/models` は実行できるモデルの一覧を返します。カタログの各エントリには、モデルの ID と課金に関する情報が含まれますが、価格や、受け取るメディアと返すメディアは含まれません。ID を見つけるためにカタログを一覧し、エントリは自分でフィルタし、モデルの入力と出力はそのスキーマから読み取ります。
 
-すべての Router モデルは `{provider}/{model}` 形式の ID で指定します。カタログを使ってその ID を見つけ、`POST /v2/models/{provider}/{model}` を呼び出します。
+## カタログを一覧表示する
 
-## カタログを検出する
+`POST /v2/models/{provider}/{model}` でモデルを呼び出す前に、モデルのIDが必要です。カタログを一覧表示しても、モデルは実行されず、クレジットも消費されません。
 
-生成に使用したのと同じ APIキーでモデルを一覧表示します:
+これらの例では、`COMFY_API_KEY` 環境変数から読み取った Comfy APIキーを `X-API-Key` ヘッダーで送信します。[Comfy Router クイックスタート](/development/comfy-router/quickstart) で、キーの作成方法と変数の設定方法を確認できます。この変数は現在のターミナルセッションでのみ有効です。
 
-```bash
-curl -H "X-API-Key: $COMFY_API_KEY" \
-  "https://api.comfy.org/v2/models?limit=50"
-```
+- 最初の50個のモデルを一覧表示するには、次のコマンドを実行します:
 
-カタログレスポンスの抜粋:
+  ```bash
+  curl -H "X-API-Key: $COMFY_API_KEY" \
+    "https://api.comfy.org/v2/models?limit=50"
+  ```
+
+`200` はカタログの1ページを返します。この例では1つのエントリを示します:
 
 ```json
 {
@@ -35,30 +46,212 @@ curl -H "X-API-Key: $COMFY_API_KEY" \
 }
 ```
 
-呼び出しパスには `id` を使用します。`billing` オブジェクトには課金に関する事実が含まれており、価格ではありません。これに依存する前に [ポリシー拒否時の課金](/ja/development/comfy-router/billing#モデル課金に関する事実) をお読みください。
+`X-Comfy-Error-Type` ヘッダーに `unauthorized` が含まれる `401` は、Router がキーを受け入れないことを意味します。`COMFY_API_KEY` にキー全体が設定されていることを確認してください。
 
-### ページネーション
+各エントリには次のフィールドがあります:
 
-- `has_more` が `true` の場合は、返された `next_cursor` を `cursor` として渡します。前のページが要求より短かった場合でも、`has_more` が `false` になったら停止します。
-- カーソルは不透明な値として扱います。たとえば cURL の `--get --data-urlencode "cursor=$NEXT_CURSOR"` のように値を URL エンコードしてください。オフセットを計算したりカーソルを変更したりしないでください。
-- `limit` のデフォルトは 20 で、上限は 100 です。上限を超える値は上限値に丸められます。ゼロおよびネガティブな値はデフォルトを選択します。レスポンスには実際に使用された limit が報告されます。
-- 無効なカーソルは `400` / `invalid_input` を返します。リストを暗黙的に再起動することはありません。
-- カーソルはカタログの更新をまたいでも有効なままの場合がありますが、走査はスナップショットではありません。現在位置より前に追加されたモデルが、その走査に現れないことがあります。
+- **`id`**: モデルID。`provider` と `model` を `/` で結合したものです。`POST /v2/models/{provider}/{model}` のパスで使用します。
+- **`provider`** と **`model`**: IDの2つのパスセグメントです。`id` を分割せずにパスを組み立てられます。
+- **`billing`**: モデルを呼び出す前に確認できる課金情報であり、価格ではありません。`charges_on_policy_rejection` フィールドは `yes`、`no`、または `unknown` です。モデルがコンテンツポリシー上の理由で拒否した呼び出しに対して Router が課金するかどうかを示します。
+  - [ポリシー拒否が課金されるか確認する](/development/comfy-router/billing#check-whether-a-policy-refusal-is-charged) では、各値について説明しています。
+  - モデルごとの価格は [router.comfy.org/pricing](https://router.comfy.org/pricing/) にあります。
+- **`schema_etag`**: モデルのスキーマドキュメントの現在の `ETag` です。前回確認した値と比較すると、すべてのスキーマを取得しなくても、どのモデルのスキーマが変更されたかを把握できます。存在しない場合は、モデルのスキーマを取得して現在のタグを確認してください。
+- **`realtime`**: リアルタイムモデルにのみ存在します。`POST /v2/models/{provider}/{model}` はリアルタイムモデルを実行せず、`model_not_found` を返します。代わりに、`realtime` フィールドの `connect_url` でセッションを開いてください。
 
-`503` / `service_unavailable` は一時的なものです。バックオフしながら再試行してください。空のカタログとして扱わないでください。SDK の run メソッドは選択済みのモデルを直接呼び出します。
+## カタログをページ送りで取得する
 
-## 1 つのモデルを読み取る
+1ページに含まれるモデルは最大100件です。カタログ全体を取得するには、Router がこれ以上ページがないと示すまでページを取得します。各ページには、次のページがあるかどうかと、その取得方法が含まれています：
 
-モデル ID がわかっている場合は、カタログのエントリを直接取得します:
+- **`limit`**: デフォルトは `20` です。`100` を超える値は `100` として扱われ、`0` または負の値にはデフォルトが使われます。レスポンスの `limit` は Router が実際に返したページサイズなので、その数値でページ送りしてください。
+- **`has_more`**: `true` の間は取得を続けます。`false` になったら、たとえ以前のページのモデル数が `limit` より少なかったとしても停止します。
+- **`next_cursor`**: `has_more` が `true` のときだけ含まれます。値を変更せず、そのまま `cursor` クエリパラメータとして渡します。オフセットやモデルIDではないため、自分で作成したり編集したりしないでください。
 
-```bash
-curl -H "X-API-Key: $COMFY_API_KEY" \
-  https://api.comfy.org/v2/models/bfl/flux-2-pro
+以下の各タブは、カタログをモデル100件ずつたどってすべてのエントリを収集する完全なループです。使用する言語を選んでください。cURL タブは `jq` が必要な Bash スクリプトです。実行するには：
+
+1. スクリプトを `list-models.sh` として保存します。
+2. `bash list-models.sh` を実行します。
+
+スクリプトは各エントリを1行ずつ `models.jsonl` に書き込みます。
+
+<CodeGroup>
+```python Python
+import json
+import os
+import urllib.parse
+import urllib.request
+
+BASE_URL = "https://api.comfy.org/v2/models"
+API_KEY = os.environ["COMFY_API_KEY"]
+
+
+def list_models():
+    models = []
+    cursor = None
+    while True:
+        params = {"limit": 100}
+        if cursor is not None:
+            params["cursor"] = cursor
+        request = urllib.request.Request(
+            f"{BASE_URL}?{urllib.parse.urlencode(params)}",
+            headers={"X-API-Key": API_KEY},
+        )
+        with urllib.request.urlopen(request) as response:
+            page = json.load(response)
+        models.extend(page["data"])
+        if not page["has_more"]:
+            return models
+        cursor = page["next_cursor"]
+
+
+models = list_models()
+for entry in models:
+    print(entry["id"])
+print(f"{len(models)} models")
 ```
 
-モデル詳細エンドポイントを使えば、カタログ全体を走査せずに済みます。エントリの完全なフィールドについては [API リファレンス](/ja/development/comfy-router/reference) を参照してください。
+```typescript TypeScript
+const BASE_URL = "https://api.comfy.org/v2/models";
+const apiKey = process.env.COMFY_API_KEY;
+if (!apiKey) throw new Error("Set COMFY_API_KEY first.");
 
-## 次のステップ
+interface ModelEntry {
+  id: string;
+  provider: string;
+  model: string;
+  billing: { charges_on_policy_rejection: string };
+  schema_etag?: string;
+  realtime?: { connect_url: string; method: string };
+}
 
-- [スキーマと結果](/ja/development/comfy-router/schemas): モデルを呼び出す前に、そのモデルの入力と出力のスキーマを確認します。
-- [すべてのモデル](/ja/development/comfy-router/models): 各モデルで実際に動作するリクエストとともにカタログをブラウズします。
+interface ModelPage {
+  data: ModelEntry[];
+  has_more: boolean;
+  next_cursor?: string;
+  limit: number;
+}
+
+async function listModels(): Promise<ModelEntry[]> {
+  const models: ModelEntry[] = [];
+  let cursor: string | undefined;
+  while (true) {
+    const url = new URL(BASE_URL);
+    url.searchParams.set("limit", "100");
+    if (cursor) url.searchParams.set("cursor", cursor);
+    const response = await fetch(url, { headers: { "X-API-Key": apiKey! } });
+    if (!response.ok) {
+      throw new Error(
+        `GET /v2/models: ${response.status} ${response.headers.get("X-Comfy-Error-Type")}`,
+      );
+    }
+    const page = (await response.json()) as ModelPage;
+    models.push(...page.data);
+    if (!page.has_more) return models;
+    cursor = page.next_cursor;
+  }
+}
+
+listModels().then((models) => {
+  for (const entry of models) console.log(entry.id);
+  console.log(`${models.length} models`);
+});
+```
+
+```bash cURL
+#!/usr/bin/env bash
+cursor=""
+: > models.jsonl
+while true; do
+  args=(--get --data-urlencode "limit=100")
+  if [ -n "$cursor" ]; then
+    args+=(--data-urlencode "cursor=$cursor")
+  fi
+  page=$(curl -sS --fail-with-body -H "X-API-Key: $COMFY_API_KEY" \
+    "${args[@]}" https://api.comfy.org/v2/models) || { echo "$page" >&2; exit 1; }
+  jq -c '.data[]' <<< "$page" >> models.jsonl
+  if [ "$(jq -r '.has_more' <<< "$page")" != "true" ]; then
+    break
+  fi
+  cursor=$(jq -r '.next_cursor' <<< "$page")
+done
+wc -l < models.jsonl
+```
+</CodeGroup>
+
+ループが正常に動作すると、各モデルIDを出力し、その後に収集したモデル数を表示します。リクエストが失敗すると、ループは停止してステータスを表示します。これらの応答を処理してください：
+
+- **`400` と `invalid_input`**: Router がカーソルを使用できません。カーソルなしで最初からたどり直してください。Router が自動的にリストをやり直すことはありません。
+- **`429` と `rate_limited`**: リクエストを送りすぎました。`Retry-After` ヘッダーに記載された秒数だけ待ってから、同じリクエストを再送してください。
+- **`503` と `service_unavailable`**: Router は現在応答できません。少し待ってから同じリクエストを再試行してください。応答を空のカタログとして扱わないでください。
+
+走査はカタログのスナップショットではありません。カタログが変更されてもカーソルは有効なままですが、走査中の現在位置より前に追加されたモデルは、次回の走査まで表示されません。
+
+<Tip>
+  各ページには `ETag` ヘッダーが付きます。すでに取得したページを再読み込みするには、その値を `If-None-Match` で送信します。ページが変更されていない間は、Router が本文なしで `304` を返します。
+</Tip>
+
+## プロバイダーでフィルタ
+
+`GET /v2/models` は `cursor` と `limit` のみを受け取り、プロバイダー、入力、出力でフィルタするパラメータはありません。1つのプロバイダーのモデルを一覧表示するには、上記のループでカタログを収集し、`provider` が一致するエントリを残します。下の各タブには、一致するループが収集したエントリから `bfl` モデルを一覧表示しています。ループで使用した言語を選択してください。
+
+<CodeGroup>
+```python Python
+bfl_models = [entry["id"] for entry in models if entry["provider"] == "bfl"]
+print(bfl_models)
+```
+
+```typescript TypeScript
+listModels().then((models) => {
+  const bflModels = models.filter((entry) => entry.provider === "bfl").map((entry) => entry.id);
+  console.log(bflModels);
+});
+```
+
+```bash cURL
+jq -r 'select(.provider == "bfl") | .id' models.jsonl
+```
+</CodeGroup>
+
+## 入力と出力でモデルを探す
+
+カタログには、モデルがどのメディアを受け取り、どのメディアを返すかが記載されていません。各モデルのスキーマドキュメントは、その情報をルートに保持しています：
+
+- **`x-comfy-router-input-modalities`**: モデルが受け入れるメディアの種類（例：`["text", "image"]`）。モデルが何を受け入れるかを知るには、リクエストスキーマではなくこのリストを読んでください。リクエストスキーマは兄弟モデルと共有されることがあり、このモデルが無視するメディアを含む場合があります。
+- **`x-comfy-router-output-modalities`**: モデルが返すメディアの種類。最初の値がメインの出力で、後続の値は副次的な出力です（例：ビデオモデルのサウンドトラック（`["video", "audio"]`））。
+
+各値は `text`、`image`、`video`、`audio`、`3d` のいずれかです。
+
+- FLUX 2 Pro の入力と出力を読み取るには、次のコマンドを実行します：
+
+  ```bash
+  curl -s -H "X-API-Key: $COMFY_API_KEY" \
+    https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json \
+    | jq -c '{input: ."x-comfy-router-input-modalities", output: ."x-comfy-router-output-modalities"}'
+  ```
+
+このコマンドは 2 つのリストを出力します：
+
+```json
+{"input":["text","image"],"output":["image"]}
+```
+
+各モデルのスキーマを取得せずに、ビデオを生成するすべてのモデルを見つけるには、[Comfy Router のモデル](/development/comfy-router/models#find-by-output)ページの **出力で探す** を開きます。プロバイダーの表には、各モデルの入力と出力が一覧表示されています。[Comfy Router のモデルスキーマと結果](/development/comfy-router/schemas)では、スキーマドキュメントの残りの部分について説明しています。
+
+## モデルを1つ取得する
+
+モデルの ID がすでに分かっている場合は、カタログをたどらずにそのエントリを取得できます。レスポンスには、そのモデルのカタログエントリと同じフィールドが含まれます。
+
+- 次のコマンドを実行して、FLUX 2 Pro のエントリを取得します。
+
+  ```bash
+  curl -H "X-API-Key: $COMFY_API_KEY" \
+    https://api.comfy.org/v2/models/bfl/flux-2-pro
+  ```
+
+Router が認識しない ID を指定すると `404` と `error_type: model_not_found` が返され、その `detail` には、送信した ID に近いモデル ID が提示されることがあります。
+
+## 次へ
+
+モデル ID を見つけた後は、そのスキーマを確認し、カタログの残りをブラウズします。
+
+- [Comfy Router のモデルスキーマと結果](/development/comfy-router/schemas): モデルを呼び出す前に、入力と出力のスキーマを確認します。
+- [Comfy Router のモデル](/development/comfy-router/models): 出力とプロバイダー別にすべてのモデルをブラウズします。各モデルには動作するリクエスト例があります。

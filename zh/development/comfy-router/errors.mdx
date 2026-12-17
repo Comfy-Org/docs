@@ -2,27 +2,31 @@
 title: "Comfy Router 错误与重试"
 sidebarTitle: "错误与重试"
 description: "了解 Comfy Router 的错误响应与验证详情，使用相同的 Idempotency-Key 重试，并在超时之后恢复。"
-translationSourceHash: c139ced2
+translationSourceHash: ff370716
 translationFrom: development/comfy-router/errors.mdx
 translationBlockHashes:
-  "_intro": c6490339
-  "Read errors defensively": 65a4930f
-  "Validation errors": 24eacd50
-  "Retry safely": e9469646
-  "Retry outcomes": fee9ba06
-  "Timeouts and collection": cb83f8f6
-  "Next": 2ae95bd4
+  "_intro": 8a3c6a26
+  "Read an error response": 9946c264
+  "Decide whether to retry": 101d8978
+  "Fix authentication and access errors": a9b2226a
+  "Handle content policy refusals": f60675cf
+  "Fix validation errors": 44c6673c
+  "Retry safely": 8c4ebf0f
+  "Set your client timeout and recover after a timeout": 9de7ca48
+  "Handle rate and concurrency limits": 649bca07
+  "Next": 6b763cc3
 ---
 
-一次失败的 Router 调用会携带其 HTTP 状态码、`X-Comfy-Error-Type` 中的错误分类，以及 `X-Comfy-Request-Id` 中的请求 ID。在决定是否重试之前，请保留这三项，并保留你发送的 `Idempotency-Key`。
+当 Router 调用失败时，响应会告诉你失败的原因以及重试能否成功：HTTP 状态码、`X-Comfy-Error-Type` 响应头中的错误分类，以及 `X-Comfy-Request-Id` 中的请求 ID。重试还可能启动并计费第二次生成，因此如何重试与是否重试同样重要。请先阅读错误信息，查看下表中的错误分类，然后仅当该分类表明重试可能有帮助时，才使用相同的 `Idempotency-Key` 重试。
 
-## 防御性地读取错误
+## 读取错误响应
 
-失败的请求可能返回代理的 HTML 错误页面、被截断的 JSON 或纯文本。不要让 JSON 解析错误掩盖 HTTP 状态码或请求 ID。这些辅助函数在 Python 中使用 `httpx.Response`，在 TypeScript 中使用 Fetch `Response`；对于常规 SDK 调用，SDK 已经暴露了错误字段。
+每个 Router 错误都在 `X-Comfy-Error-Type` 中携带其错误类别，并在 `X-Comfy-Request-Id` 中携带其请求 ID。大多数错误都有一个 JSON 正文，其中包含 `detail` 字符串和相同的 `error_type`。`422` 则改为包含 `detail[]` 数组，正文中没有 `error_type`，因此请从响应头读取错误类别。请保留请求 ID：在联系支持时一并提供。
+
+失败的请求可能返回代理的 HTML 错误页面、被截断的 JSON 或纯文本。不要让 JSON 解析错误掩盖 HTTP 状态或请求 ID。这些辅助函数以防御性方式读取原始 HTTP 响应。每个标签页都是同一辅助函数的不同语言实现，请选择你使用的语言。
 
 <CodeGroup>
-
-```python
+```python Python
 def read_router_error(response):
     body = None
     if response.headers.get("content-type", "").startswith("application/json"):
@@ -41,7 +45,7 @@ def read_router_error(response):
     }
 ```
 
-```typescript
+```typescript TypeScript
 async function readRouterError(response: Response) {
   let body: unknown;
   try {
@@ -63,97 +67,205 @@ async function readRouterError(response: Response) {
 }
 ```
 
-```swift
-// 添加到你的 Package.swift：
-//   .package(url: "https://github.com/Comfy-Org/comfy-swift-sdk.git", from: "0.5.0")
-import ComfySwiftSDK
-
-// SDK 会为你防御性地读取响应：Router 失败会以 ComfyError.router 抛出，
-// 其中已经提取了 HTTP 状态码、请求 ID、错误分类以及任何逐字段的
-// 验证详情，即使响应体是 HTML 错误页面或被截断的 JSON。
-// 可在任何 client.models 调用中捕获它。
-struct RouterErrorInfo {
-    let status: Int
-    let requestId: String?
-    let errorType: String
-    let message: String
-    let validation: [RouterValidationErrorDetail]
-}
-
-// `client.models.run` 是 `async throws`，因此未指定类型的 `catch` 会绑定 `Error`。
-// 这里接收 `Error`，这样捕获到的值就能直接传入。
-func readRouterError(_ error: Error) -> RouterErrorInfo? {
-    guard let comfyError = error as? ComfyError,
-          case .router(let router) = comfyError else { return nil }
-    return RouterErrorInfo(
-        status: router.httpStatus,
-        requestId: router.requestId,
-        errorType: router.errorType.rawValue,
-        message: router.detail,
-        validation: router.validationErrors
-    )
-}
-```
-
 </CodeGroup>
 
-## 验证错误
+Router 可以新增错误类别。在决定如何处理时，将无法识别的类别视为 `internal_error`，并在日志中保留原始值。
 
-Router `422` 表示在调用提供商之前验证失败，且不会计费。其响应体包含一个 `detail[]` 数组，每个被拒绝的字段对应一个条目。错误类别位于 `X-Comfy-Error-Type` 中，而不在响应体里。例如：
+## 判断是否重试
+
+每个分类都会告诉你同一请求之后是否可能成功。请在 `X-Comfy-Error-Type` 中找到对应分类，然后按照该行操作。“同一密钥”是指你在失败调用中发送的 `Idempotency-Key`。
+
+| 分类 | 状态码 | 是否重试？ | 处理方式 |
+| --- | --- | --- | --- |
+| `invalid_input` | `400`、`413`、`422` 或 `409` | 否 | 修复请求。遇到 `409` 时，请阅读[同键重试的结果](#retry-outcomes)。 |
+| `content_policy_violation` | `400` | 不能使用相同的输入重试 | 更改提示词或输入。请参阅[内容策略拒绝](#处理内容政策拒绝)。 |
+| `unauthorized` | `401` | 否 | 发送有效的 Comfy API 密钥。请参阅[身份验证错误](#修复认证和访问错误)。 |
+| `byok_credential_rejected` | `401` | 否 | 修复为此提供商存储的提供商密钥。 |
+| `insufficient_credits` | `402` | 添加积分之后 | 添加积分，然后再次发送同一密钥。 |
+| `budget_exceeded` | `402` | 预算重置或提高之后 | 等待 `budget.resets_at` 中的重置时间，或提高预算。 |
+| `forbidden` | `403` | 否 | 你的账户或工作区可能无法使用此模型或提供商。 |
+| `not_enabled` | `403` | 否 | 阅读 `detail` 了解原因。 |
+| `persist_outputs_forbidden` | `403` | 否 | 在不使用 `persist_outputs` 的情况下重新提交。 |
+| `model_not_found` | `404` | 否 | 修复模型 ID。`detail` 最多会建议三个模型，或给出已退役模型的替代模型名称。 |
+| `request_not_found` | `404` | 否 | 检查 `request_id` 和 URL 中的模型。 |
+| `cancelled` | `409` | 否 | 提交新请求。 |
+| `result_expired` | `410` | 否 | 提交新请求。 |
+| `concurrency_limit_exceeded` | `429` 或 `409` | 是 | 收到 `429` 时，在你的一次调用完成后重试。收到 `409` 时，等待 `Retry-After` 后发送同一密钥。 |
+| `rate_limited` | `429` | 是 | 等待 `Retry-After` 秒。 |
+| `queue_backlog_full` | `429` | 是 | 在你的一些排队请求完成后重新提交。 |
+| `internal_error` | `500` | 是 | 使用同一密钥重试。保留请求 ID 以便联系支持。 |
+| `provider_error` | `502` | 阅读 `detail` | 如果带有 `Retry-After`，请在等待之后发送同一密钥以获取生成结果。 |
+| `no_output` | `502` | 是 | `detail` 会说明应发送同一密钥还是新密钥。 |
+| `budget_check_unavailable` | `503` | 是 | 等待 `Retry-After`，然后发送相同的请求。 |
+| `service_unavailable` | `503` | 是 | 使用退避策略重试，或在存在 `Retry-After` 时于该时间之后重试。 |
+| `deadline_exceeded` | `504` | 是 | 发送相同的请求和密钥。请参阅[超时](#设置客户端超时并在超时后恢复)。 |
+| `provider_timeout` | `504` | 是 | 提供商超时。使用同一密钥重试。 |
+| `queue_timeout` | `504` | 否 | 排队请求从未开始。提交新请求。 |
+
+这些分类意味着同一请求每次都会以相同方式失败，因此不要原样重试：
+
+- **修复请求**：`invalid_input`、`model_not_found` 和 `request_not_found`。更正请求体或 ID，然后再次发送同一密钥。Router 在调用提供商之前抛出的拒绝会释放该密钥，因此更正后的请求会执行。
+- **修复凭据**：`unauthorized`、`byok_credential_rejected` 和 `forbidden`。
+- **更改设置**：`not_enabled` 和 `persist_outputs_forbidden` 取决于你的账户、模型或路由，而不是时机。
+- **为工作区充值**：`insufficient_credits` 和 `budget_exceeded` 只有在工作区再次拥有积分或预算时才会清除。[计费](/development/comfy-router/billing) 介绍了如何添加积分。
+- **重新开始**：`cancelled`、`result_expired` 和 `queue_timeout` 会永久结束排队请求。新请求就是新的一次运行。
+- **更改输入**：`content_policy_violation` 会再次拒绝相同的输入，除非 `detail` 表明提供商拒绝了生成的输出。
+
+这些分类可能会自行清除，因此可以重试：
+
+- **等待指定时间**：`rate_limited`、`budget_check_unavailable`，以及带有 `Retry-After` 的 `503`。在 `Retry-After` 秒后再次发送请求。
+- **等待自己的工作完成**：`429` 上的 `concurrency_limit_exceeded` 会在你的一个进行中调用完成后清除，`queue_backlog_full` 会在排队请求完成时清除。
+- **获取正在运行的生成结果**：`deadline_exceeded`、`409` 上的 `concurrency_limit_exceeded`，以及带有 `Retry-After` 的 `provider_error`。在 `Retry-After` 之后使用同一密钥发送相同的请求。
+- **使用退避策略重试**：`service_unavailable`、`provider_timeout`、`internal_error` 和 `no_output`。
+
+失败调用是否计费取决于它的结束方式，而不是取决于你是否重试。重试之前，请检查[失败调用是否计费](/development/comfy-router/billing#check-whether-a-failed-call-was-charged)。
+
+### 区分共享同一状态码的分类
+
+多个状态码由不止一个分类共享，而你对每个分类的处理方式不同。请阅读 `X-Comfy-Error-Type`，而不要只看状态码：
+
+| 状态码 | 分类 | 含义 | 处理方式 |
+| --- | --- | --- | --- |
+| `401` | `unauthorized` | Router 未接受你的 Comfy 凭据。 | 修复 Comfy API 密钥。 |
+| `401` | `byok_credential_rejected` | 提供商拒绝了你自己的提供商密钥。 | 修复为该提供商存储的密钥。 |
+| `403` | `forbidden` | 你的凭据无权使用此模型或提供商。 | 不要重试。选择其他模型或提供商。 |
+| `403` | `not_enabled` | Router、模型或该选项未针对此调用启用。 | 不要重试。阅读 `detail`。 |
+| `409` | `concurrency_limit_exceeded` | 此密钥的原始调用仍在运行。 | 等待 `Retry-After`，然后发送同一密钥。 |
+| `409` | `invalid_input` | 该密钥无法处理此请求。 | 使用新密钥，或阅读 `detail`。 |
+| `429` | `concurrency_limit_exceeded` | 你持有的进行中容量已达到允许的上限。 | 在你的某个调用完成后重试。 || `429` | `rate_limited` | 你的请求额度已用尽，或提供商对此次调用进行了限流。 | 等待 `Retry-After`。 |
+| `502` | `provider_error` | 无法将提供商的应答读取为结果。 | 若有 `Retry-After`，等待之后发送相同的键。 |
+| `502` | `no_output` | 模型已完成但未生成图像。 | 重试。`detail` 会指明应使用哪个键。 |
+| `504` | `deadline_exceeded` | Router 在自身时间限制处停止等待。 | 发送相同的请求和键。 |
+| `504` | `provider_timeout` | 提供商超时。 | 使用相同的键重试。 |
+| `504` | `queue_timeout` | 排队的请求等待过久仍未开始。 | 提交新的请求。 |
+
+对于 `400`、`422` 或 `504`，`X-Comfy-Upstream-Status` 会告知你是哪一方作出的应答。当 `X-Comfy-Upstream-Status` 存在时，其值就是提供商自己的状态，因此是提供商拒绝了此次调用或超时。当该响应头缺失时，则表示 Router 自行作出了应答。
+
+## 修复认证和访问错误
+
+Router 在调用提供商之前会先检查你的凭证，因此出现认证错误意味着没有任何任务运行，也没有产生任何扣费。你可以通过使用 `GET /v2/models` 列出目录来免费确认密钥，该操作不消耗积分：
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" https://api.comfy.org/v2/models \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+当 Router 接受该密钥时，它输出 `200`；不被接受时输出 `401`。
+
+`401` 分为以下两类：
+
+- **`unauthorized`**：请求没有携带 Comfy 凭证，或者 Router 未接受该凭证。请检查 `COMFY_API_KEY` 是否包含完整密钥，以及你是否以 `X-API-Key` 或 `Authorization: Bearer` 的形式发送。发送了 `Idempotency-Key` 但没有有效凭证的请求也会得到此错误。
+- **`byok_credential_rejected`**：该调用使用你自己的提供商密钥运行，而提供商拒绝了它。再次发送同一个密钥仍会以同样的方式失败。请检查为该提供商存储的密钥。提供商自身的状态（`401` 或 `403`）位于 `X-Comfy-Upstream-Status` 中，其响应体不会包含在内。
+
+`403` 表示 Router 知道你是谁，但不会运行此次调用。请先读取 `X-Comfy-Error-Type`，再读取 `detail`：
+
+- **`forbidden`**：你的账户或工作区无权进行此次调用。不要重试。`detail` 会说明原因：
+  - “Partner node access is disabled for this account.” 表示该账户被禁止进行合作伙伴调用。
+  - “This workspace's partner-provider policy does not allow this provider.” 表示该工作区屏蔽了此提供商。
+- **`not_enabled`**：Router 或该模型尚未为此调用开启。在同步路由上，`detail` 会说明适用哪个原因：Router 已关闭、你在 `model_provider` 中指定的提供商未对你开启、该模型仅通过[队列投递](/development/comfy-router/queue)运行，或者 Router 尚无法运行该模型。不要重试，也不要将其视为故障。
+- **`persist_outputs_forbidden`**：排队提交请求在数据保留期为零的工作区中保存输出。请参见[保存输出](/development/comfy-router/save-outputs)。
+
+## 处理内容政策拒绝
+
+当你的提示词或参考媒体违反提供商的政策，或提供商拒绝模型已生成的输出时，提供商会以内容政策为由拒绝请求。Router 会返回 `400` 和 `content_policy_violation`。属于这两种情况中的哪一种，决定了重试是否可能成功：
+
+- **你的输入被拒绝**：`detail` 为 “The request was refused by the model's content policy. Retrying the same input will not succeed.” 再次发送之前，请更改提示词或参考媒体。
+- **已生成的输出被拒绝**：在同步路由上，`detail` 会说明提供商拒绝了模型已生成的输出，并且相同输入可能成功。更改后的提示词或参考可能会成功，对某些提供商而言，相同输入也可能成功。
+
+  <Warning>
+    新的 `Idempotency-Key` 会启动一次新的生成，如果该生成完成，将会计费。
+  </Warning>
+
+  使用新的 `Idempotency-Key` 重试。
+
+当提供商指明其拒绝的内容时，`X-Comfy-Refusal-Subject` 响应头和响应体中的 `refusal_subject` 字段会说明是哪一侧以及哪种媒体，例如 `input_text` 或 `output_video`。
+
+内容政策拒绝来自已到达提供商的调用，因此 Router 会将其记录在你的 `Idempotency-Key` 下。使用相同键重试会返回相同的拒绝。发送更改后的输入时请使用新键。
+
+拒绝是否收费取决于模型。调用模型之前，请检查模型的 `billing.charges_on_policy_rejection`，如[计费](/development/comfy-router/billing#check-whether-a-policy-refusal-is-charged)所述。各模型的价格见 [router.comfy.org/pricing](https://router.comfy.org/pricing/)。
+
+<span id="validation-errors" />
+
+## 修复验证错误
+
+Router 的 `422` 表示 Router 在调用提供商之前，已根据模型的输入 schema 拒绝了请求体。该请求不会计费，并且会释放 `Idempotency-Key`，因此请使用相同的 key 发送修正后的请求体。其响应体包含一个 `detail[]` 数组，每个被拒绝的字段对应一个条目。错误分类为 `invalid_input`，位于 `X-Comfy-Error-Type` 中，而不是在响应体里。例如：
 
 ```json
 {"detail": [{"loc": ["body", "prompt"], "msg": "Field required", "type": "missing"}]}
 ```
 
-这是一个示例形状。输入 schema 较为宽松的模型可能会将缺失字段转发给提供商，而不是返回 Router `422`。
-
 | 字段 | 含义 |
 | --- | --- |
 | `loc` | 被拒绝字段的路径，最外层片段在前。 |
-| `msg` | 人类可读的失败原因。 |
-| `type` | 提供商特定的原因，例如 `missing`、`greater_than` 或 `image_too_small`。 |
-| `ctx` | 该提供商错误可选的边界值或额外数据。 |
+| `msg` | 失败原因的人类可读说明。 |
+| `type` | 具体原因，例如 `missing`、`greater_than` 或 `image_too_small`。 |
+| `ctx` | 提供商针对该原因发送的可选额外数据。 |
 
-`400` 描述的是请求级问题，例如格式错误的游标，而不是这种逐字段的验证响应体。[错误参考](/zh/development/comfy-router/reference#错误类别) 列出了支持的分类。在控制流中请将未知类别视为 `internal_error`，但在诊断时保留原始值。不要硬性拒绝新的错误值，也不要将预测的错误类别当作已经发生来实现。
+没有编写输入 schema 的模型会接受任何 JSON 对象，因此 Router 会将缺少字段的请求体转发给提供商，而不是返回自己的 `422`。当提供商自身拒绝该请求体时，该 `422` 会携带 `X-Comfy-Upstream-Status`。该请求已经到达提供商，因此 Router 会将其记录到你的 key 上：请使用新的 key 发送修正后的请求体。
+
+带有 `invalid_input` 的 `400` 描述的是整个请求的问题，例如请求体或分页游标格式错误，而不是某个字段的问题。
 
 ## 安全重试
 
-在**发送之前**，将 key 连同模型 ID 和请求体一并持久化保存。对于该逻辑调用的每次尝试，都复用它。Router 不会在其响应中向你返回 `Idempotency-Key`。Python SDK 会在抛出的异常中包含其 key；在 TypeScript 中，请自行保存你提供的 key。
+<Warning>
+  不要因为调用超时或连接断开就创建一个新的 key。如果提供商已经接受了这次生成，新 key 可能会启动第二次运行并产生第二次扣费。在你确认原始调用无法恢复之前，请一直复用同一个 key。
+</Warning>
 
-Key 在凭据所携带的工作区内共享；凭据不携带工作区时，作用域限定为该用户。使用在该作用域内唯一的 UUID，并使用同一凭据重试。重用另一个工作区成员的 key 可能会返回其记录的结果或导致冲突；更改凭据可能会发起一次单独的、计费的调用。
+`Idempotency-Key` 可以让你重试一次逻辑调用而不必付两次费用：Router 对同一个 key 最多扣费一次。没有 key 时，每次重试都是一次新的运行和一次新的扣费。
 
-Router 会将带 key 的响应或集合状态保留 24 小时；重试不会开启新的保留窗口。一旦该状态过期，不要指望旧 key 能恢复结果或阻止新的派发。key 也无法让已过期的资产 URL 再次可用。
+1. 为该调用生成一个 UUID。key 最长可达 255 个字符。
+2. 在发送之前，将其与模型 ID 和请求体一起保存。
+3. 将其作为 `Idempotency-Key` 发送，并在该调用的每次重试中复用它。
 
-## 重试结果
+Router 从不在响应中返回该 key，因此你没有保存的 key 无法取回你已付费的生成结果。
 
-| 状态 | 分类 | 含义 | 应对方式 |
+Key 在凭据所属的工作区内共享；当凭据没有工作区时，作用域限定为你的用户。请让每个 key 在整个工作区内唯一，并使用你最初使用的那个凭据重试。另一位工作区成员如果复用了你的 key，会得到你记录的结果；如果请求不同，则会得到 `409`。使用不同凭据的重试可能落到不同的作用域，从而在那里运行并再次被扣费。
+
+Router 从首次请求起将 key 的记录保留 24 小时，重试不会重新开始这个窗口。过期之后，旧 key 既无法恢复结果，也无法阻止新的运行。
+
+<span id="retry-outcomes" />
+
+### 理解同 key 重试返回的答案
+
+使用相同 key 的重试会得到以下答案之一。其他答案请按照其所属分组对应的行，参考[判断是否重试](#判断是否重试)。
+
+| 状态 | 分组 | 含义 | 处理方式 |
 | --- | --- | --- | --- |
-| `200` | `Idempotent-Replayed: true` 响应头 | Router 重放了一个结果，或返回了一个已收集的生成结果。 | 直接使用该结果；重放不会产生第二次 Comfy 计费。 |
-| `409` | `concurrency_limit_exceeded` | 该 key 的原始调用仍在运行。 | 等待 `Retry-After`，然后重新发送同一个 key。 |
-| `504` | `deadline_exceeded`，并带有 `Retry-After` | Router 保留了一个句柄，指向已接受的提供商工作。 | 等待所述的时间间隔，然后重新发送相同的请求和 key 以收取结果。该工作可能仍在运行。 |
-| `429` | `rate_limited` | 请求额度已耗尽。 | 等待 `Retry-After`，然后使用同一个 key 重试。 |
-| `429` | `concurrency_limit_exceeded` | 并发调用或已承诺支出的限额拒绝了该请求。 | 降低并发量，并使用同一个 key 重试。检查支出相关的响应头。 |
-| `409` | `invalid_input` | 该请求与该 key 的原始请求不同，或其记录无法重放。 | 检查冲突。如果原始请求发生了变化，请将其恢复。只有在你确实要发起一次新的、可能产生费用的调用时，才创建新的 key。 |
-| `400` | `invalid_input`，在发送 `persist_outputs` 之后 | 同步路由收到了 `persist_outputs=true`，或者该值不是 `true` 或 `false`。没有执行任何操作。 | 仅在[排队提交](/zh/development/comfy-router/queue#save-outputs-to-your-workspace)时发送 `persist_outputs=true`，否则就去掉它。 |
-| `403` | `not_enabled`，在发送 `persist_outputs=true` 之后 | 此环境未开启保存输出，或者该模型或凭证完全无法使用队列。不会排队，也不会计费。 | 读取 `detail`。如果保存功能已关闭，请去掉该标志后重新提交。如果某个没有工作区的传统 key 被拒绝，请使用在您的 Comfy 工作区中创建的 key 以继续保存，或者将请求发送到 `POST /v2/models/{provider}/{model}` 并且不带 `persist_outputs`。这种同步回退方式不适用于[仅限排队的模型](/zh/development/comfy-router/limitations#队列提交)，同步路由会拒绝该模型；对于此类模型，工作区 key 是唯一的途径。如果自带密钥请求被拒绝，您自己的提供商密钥保存在 Comfy 中，而不是保存在您发送的 API 密钥中，且没有任何请求参数能在单次调用中将其关闭。在按工作区启用自带密钥的情况下（例如 [ElevenLabs](/zh/development/comfy-router/limitations#comfy-费用与用量)），您的提供商密钥仅适用于其 Comfy key 属于此类工作区的调用，因此来自未启用该功能的工作区的 key 不会使用您的提供商密钥。请将请求发送到同步路由并且不带 `persist_outputs`（对于仅限排队的模型不可行），或者移除已保存的[提供商密钥](https://platform.comfy.org/profile/provider-keys)，以便该提供商的调用改为排队、保存并计入您的 Comfy 积分。如果模型是[仅同步的](/zh/development/comfy-router/limitations#队列提交)，则其输出无法保存：请将其发送到同步路由并且不带 `persist_outputs`。 |
-| `403` | `persist_outputs_forbidden` | 该工作区启用了零数据保留，因此永远无法保存输出。不会排队，也不会计费。 | 不要带该标志重试。请去掉 `persist_outputs` 后重新提交，或就工作区的保留设置联系工作区管理员。 |
-| 不带收集提示的 `504`、其他 `5xx`，或无响应 | 视情况而定 | 仅凭状态无法判断工作是被接受、保留还是释放。 | 保留相同的 key 和请求。使用有边界的重试策略；不保证能够恢复。 |
+| `200` | `Idempotent-Replayed: true` 响应头 | Router 重放了原始结果，或收取了原始生成结果。 | 使用该结果。重放不会再次扣费。 |
+| `409` | `invalid_input` | 请求与 key 的原始请求不同，或 Router 无法重放原始响应。 | 如果请求被改动了，恢复原始请求。否则，只有在你想发起一次新的、可能计费的调用时，才使用新的 key。 |
 
-冲突会比较方法、模型路径、查询参数和请求体。在响应过大、响应写入失败，或存在无法安全重放的资源之后，key 可能会变得无法重放。等待并不会恢复已被消费的结果。新的 key 会发起一次新的调用；它不会取回旧的输出。
+判断一次重试是否为同一个请求时，Router 会检查这些规则：
 
-在提供商分发之前发生的拒绝会释放该 key。已分发的调用可能会保留提供商句柄，或变得无法重放。不要仅凭状态码推断 key 的状态或计费情况。
+- **Router 比较的内容**：方法、路径和查询字符串，以及请求体。
+- **仍然匹配的情况**：请求体仅在已签名的 Comfy 资产 URL 的签名上有所不同，除非原始调用已失败。
+- **Router 无法重放的情况**：响应过大而无法存储。此外，对于指向 Comfy 未托管资产的响应，经过几分钟之后，Router 也无法重放。
 
-不要仅仅因为调用超时或连接中断就创建一个全新的 key。如果 Router 已经接受了该生成任务，新的 key 可能会创建第二次逻辑运行，从而产生第二次可计费的结果。请重复使用同一个 key，直到你确认原始调用无法恢复。
+等待无法恢复 Router 无法重放的结果，而新的 key 会发起一次新的调用，而不是取回旧的输出。
 
-## 超时与收集
+在 Router 调用提供商之前的拒绝会释放该 key，因此使用它的下一个请求会运行。已经到达提供商的调用，要么保留一个 Router 可以收取的句柄，要么会被记录在该 key 名下。不要仅凭状态码推断 key 的状态或计费情况。
 
-一次 Router 调用默认可能会将连接保持 10 分钟。请把客户端超时设置在该上限之上，这样你收到的就是带类型的 `504` 和请求 ID，而不是一个无从判断的本地中止。如果你的应用无法保持这么长时间的连接，[队列投递](/zh/development/comfy-router/queue) 会立即返回 `request_id`，让你稍后再收集结果。
+<span id="timeouts-and-collection" />
 
-`deadline_exceeded` 是 Router 的等待上限；`provider_timeout` 是提供商的截止时间。即使调用方收到超时或已断开连接，提供商已完成的生成仍可能被计费。客户端取消会停止等待和 SDK 重试，但不一定会取消提供商已接受的工作。
+## 设置客户端超时并在超时后恢复
 
-对于提交并轮询的提供商，保留的句柄可以让使用相同键的请求继续收集原始生成结果。被切断且没有可恢复句柄的已派发调用，可能会消耗该键却没有可重放的结果；此时用相同键重试会返回 `409`。未捕获到成功结果的提供商侧瞬时故障，仍可能释放该键以便再次尝试。仅凭句柄缺失，无法判断适用哪种结果。
+默认情况下，Router 会让同步调用最多保持 10 分钟，从请求开始到达时计时，因此上传时间也计入其中。之后，它会返回 `504` 和 `deadline_exceeded`。请将 HTTP 客户端的超时设置得高于该上限，例如 660 秒（11 分钟），这样你会收到 Router 的 `504` 和请求 ID，而不是本地超时且两者都没有。如果你的应用无法保持连接那么久，请使用[队列投递](/development/comfy-router/queue)，它会立即返回 `request_id`，让你稍后收集结果。
 
-SDK 会在有限的预算内重试部分失败。一旦它们返回错误，请保留该请求和键，而不要生成新的。对于原始 HTTP，下面的示例只对两种明确的收集提示进行重试：
+带有 `deadline_exceeded` 的 `504` 表示 Router 停止了等待，而不是请求被拒绝。它表示两种情况之一，而 `Retry-After` 会告诉你属于哪一种：
+
+- **没有 `Retry-After`**：Router 没有可收集的生成，原因如下之一：
+  - 在 Router 调用提供商之前时间已用完，例如截止时请求体仍在上传。
+  - 提供商从未接受该工作。
+
+  再次发送相同的请求和密钥：它会作为新调用运行。如果提供商成功响应，但 Router 无法保留结果，则使用相同密钥重试会收到 `409` 和 `invalid_input`。请使用新密钥重新运行该请求。
+- **带有 `Retry-After`**：提供商已接受生成，并且 Router 保留了它的句柄。等待 `Retry-After` 秒，然后发送相同的请求和密钥。生成完成后，Router 会返回结果并带有 `Idempotent-Replayed: true`；如果仍在运行，会返回相同的 `504`；如果失败，则返回失败对应的错误桶。
+
+带有 `provider_timeout` 的 `504` 表示提供商反而用尽了时间。当提供商发送了状态时，`X-Comfy-Upstream-Status` 会携带其状态。
+
+提供商完成的生成会被计费，即使你的客户端收到了 `504` 或已断开连接。关闭连接不会取消提供商已经接受的工作。
+
+如果处理你调用的 Router 服务器在调用中途停止，使用相同密钥重试可能会收到 `409` 和 `concurrency_limit_exceeded`。当提供商接受了工作但 Router 未记录其句柄时，Router 会保留该密钥最多 15 分钟。每次收到 `Retry-After` 后继续发送相同的密钥。密钥释放后，如果 Router 记录了句柄，重试会收集原始生成；如果没有记录，则会启动一个新的、会计费的生成。
+
+对于原始 HTTP，此示例仅重试三种可收集运行中生成的响应，并使用 660 秒超时：
 
 ```python
 import os
@@ -177,6 +289,7 @@ def collect(model, arguments, key, attempts=3):
             category = response.headers.get("X-Comfy-Error-Type")
             collecting = (response.status_code, category) in {
                 (409, "concurrency_limit_exceeded"),
+                (502, "provider_error"),
                 (504, "deadline_exceeded"),
             }
             delay = response.headers.get("Retry-After", "")
@@ -186,10 +299,26 @@ def collect(model, arguments, key, attempts=3):
     raise ValueError("attempts must be positive")
 ```
 
-传入原始的模型、请求体和保存的键。这限制的是尝试次数，而不是总耗时：每次调用最长可达客户端超时时间，每次等待都遵循 `Retry-After`。HTTP 错误会保留响应以供检查；传输错误会直接抛出，且不会替换该键。如果你的应用需要更长的恢复窗口，请用保存的键安排稍后收集。
+传入原始模型、请求体和保存的密钥。该示例限制的是尝试次数，而不是总时间：每次调用都可能持续到客户端超时，且每次等待都遵循 `Retry-After`。发生 HTTP 错误时，`raise_for_status()` 会抛出包含响应的异常，以便你检查。发生传输错误时，会抛出异常，而你保存的密钥保持不变。如果你的应用需要更长的恢复窗口，请使用保存的密钥安排稍后收集。
+
+## 处理速率和并发限制
+
+Router 会限制每个调用方运行的速度，以及同时可运行的数量，两种限制都会返回 `429`。请读取 `X-Comfy-Error-Type` 来区分它们，因为它们的解除方式不同：
+
+- **`rate_limited`**：你已用完请求额度，该额度会在一分钟窗口内持续补充。
+  - **该怎么做**：等待 `Retry-After` 秒后再发起下一次请求。完成进行中的调用不会补充额度。
+  - **计入哪些请求**：该额度统计所有 Router 请求，包括目录读取、估算和排队状态读取。它跟随你的已认证账户，而不是你的 IP 地址。
+  - **不计入哪些请求**：使用你自己的提供商密钥运行的调用。
+  - **当提供商对调用限流时**：`X-Comfy-Upstream-Status` 为 `429`，且仅当提供商发送了 `Retry-After` 时才会出现该响应头。
+- **`concurrency_limit_exceeded`**：你已占满允许的在途容量。`detail` 会指出你触发的限制：并发调用数、对归类为高开销模型的并发调用数，或已承诺用于仍在运行的调用的支出。高开销模型拒绝会携带 `X-Model-Concurrency-Limit`、`X-Model-Concurrency-Current` 和 `X-Model-Concurrency-Remaining`，承诺支出拒绝会携带 `X-Committed-Spend-*` 响应头。待你的一个在途调用完成后重试。
+
+两种拒绝均不计费，并且都会释放 `Idempotency-Key`，因此请使用同一个键重试。请缓存目录和 schema 读取，以免消耗你的额度。队列投递在积压已满时会有自己的 `429`：请参阅[队列投递](/development/comfy-router/queue)。
 
 ## 下一步
 
-- [计费](/zh/development/comfy-router/billing)：拒绝、超时或重放的代价。
+若要进一步了解，请查看 Router 如何为失败的调用计费、如何投递长任务，以及如何命名其请求头。
+
+- [计费](/zh/development/comfy-router/billing)：拒绝、超时或重放需要付出什么代价。
+- [队列投递](/zh/development/comfy-router/queue)：在不保持连接的情况下运行长任务，并处理排队请求的错误。
 - [请求头](/zh/development/comfy-router/headers)：幂等性、请求 ID 与重试节奏相关的请求头。
 - [API 参考](/zh/development/comfy-router/reference#错误类别)：Router 返回的每一个错误分类。

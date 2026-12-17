@@ -1,0 +1,89 @@
+---
+title: "Comfy Router 출력을 워크스페이스에 저장"
+sidebarTitle: "출력 저장"
+description: "대기 중 실행에서 persist_outputs로 Comfy Router 출력을 보관하는 방법과 결과 URL의 유효 기간, 그리고 Comfy가 입력과 출력에서 무엇을 보관하는지 확인하세요."
+translationSourceHash: 08fd1796
+translationFrom: development/comfy-router/save-outputs.mdx
+translationBlockHashes:
+  "_intro": 9cc2b875
+  "Save a run's outputs to your workspace": e9f9ef63
+  "Find saved outputs in your workspace": 8586f53e
+  "Handle a refused save": 7ed6a2a8
+  "Download results before their URLs expire": 3913e42f
+  "Know what Comfy keeps": 1e236a4f
+---
+Comfy Router로 모델을 실행하면 결과가 생성된 파일을 직접 담지 않고 해당 파일에 링크하는 경우가 많으며, 그 링크는 만료됩니다. [대기 중인 요청](/development/comfy-router/queue)의 결과는 요청이 완료된 이후 24시간 동안 읽을 수 있지만, 파일 링크는 그보다 더 일찍 만료될 수 있습니다. 파일을 보관하려면 결과를 수집할 때 다운로드하거나, 실행을 제출할 때 Router에 Comfy Cloud 워크스페이스에 저장하도록 요청하세요.
+
+<Note>
+  Router는 결과가 생성된 파일에 링크되는 모델에서만 파일을 저장합니다:
+
+  - **Black Forest Labs**: `bfl/flux-2-pro`, `bfl/flux-2-max`, `bfl/flux-pro-1.1`, `bfl/flux-pro-1.1-ultra`, `bfl/flux-kontext-pro`, `bfl/flux-kontext-max`, `bfl/flux-pro-1.0-expand`, 및 `bfl/flux-pro-1.0-fill`.
+  - **xAI**: 모든 `xai/*` Grok Imagine 이미지 및 비디오 모델.
+  - **HeyGen**: `heygen/starfish`.
+
+  다른 모델에서는 실행이 평소처럼 완료되며 아무것도 저장되지 않습니다.
+</Note>
+
+## 실행의 출력을 워크스페이스에 저장
+
+저장은 실행에서 생성된 파일을 워크스페이스의 에셋에 복사하므로, 결과 링크와 함께 만료되지 않습니다. 대기 중 제출에서 요청하므로 [대기 중 요청](/development/comfy-router/queue#before-you-start)과 동일한 설정이 필요합니다. 대기 중 제출의 URL에 `persist_outputs=true`를 추가하고, 이를 추가하지 않았을 때와 동일한 요청 본문을 보내세요:
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests?persist_outputs=true" \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "a red teapot on a windowsill, morning light"}'
+```
+
+Router는 다른 대기 중 제출과 동일한 핸들로 `201`을 응답합니다. [대기 중 요청](/development/comfy-router/queue#check-the-status)에 설명된 대로 요청을 추적하세요. 저장은 실행에 청구되는 금액을 변경하지 않습니다. 가격과 크레딧 금액은 [Comfy Router 요금](https://router.comfy.org/pricing/)을 참조하세요.
+
+이 옵션을 보낼 때 다음 규칙을 기억하세요:
+
+- `persist_outputs`는 `true` 또는 `false`만 허용합니다. 다른 값은 `400` 및 `invalid_input`으로 거부됩니다. 값을 생략하는 것은 `false`와 같습니다.
+- 대기 중 제출만 이를 허용합니다. 동기 경로인 `POST /v2/models/{provider}/{model}`는 `persist_outputs=true`를 `400` 및 `invalid_input`으로 거부하며 아무것도 실행하지 않습니다.
+- 동일한 `Idempotency-Key`로 재시도할 때는 원본과 동일한 `persist_outputs` 값을 보내야 합니다. 다른 값은 `409`로 거부됩니다.
+
+## 워크스페이스에서 저장된 출력 찾기
+
+Router는 요청이 끝난 뒤 해당 파일을 키에 연결된 워크스페이스의 에셋에 저장합니다. 각 파일은 출력 에셋입니다:
+
+- **이름**: `output-1`, `output-2` 등으로, 결과에 파일이 나타나는 순서대로 지정되며, `output-1.png`처럼 파일에 맞는 확장이 붙습니다.
+- **태그**: `source:router-api`.
+- **메타데이터**: `model`, `request_id`, `output_index`를 포함하는 `router` 객체로, 에셋을 해당 요청과 대조할 수 있습니다.
+
+저장된 파일을 나열하려면 같은 API 키를 사용해 Comfy Cloud 에셋 API에서 해당 태그로 워크스페이스의 에셋을 필터링합니다:
+
+```bash
+curl "https://cloud.comfy.org/api/assets?include_tags=source:router-api" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+목록은 기본적으로 페이지당 20개의 에셋을 최신순으로 반환합니다. 응답에 `has_more: true`가 있으면 `offset`을 추가해(예: `&offset=20`, 그다음 `&offset=40`) `has_more`가 `false`가 될 때까지 다음 페이지를 요청합니다. `limit`으로 페이지 크기를 최대 500까지 늘릴 수 있습니다. 오프셋 페이지는 스냅샷이 아닙니다. 페이지를 넘기는 동안 에셋이 삭제되면 나중 페이지가 밀려 하나를 건너뛸 수 있습니다. 모든 에셋이 필요하면 처음부터 다시 나열하세요. 목록에는 이전 요청에서 저장된 파일도 포함되므로, 각 에셋의 `router` 메타데이터에 있는 `request_id`로 이 요청에 속한 에셋을 대조하세요.
+
+Router는 요청 하나에서 최대 16개 파일을 저장하며, 각 파일은 최대 512 MiB입니다. 저장된 에셋에는 만료 날짜가 없으므로 삭제할 때까지 워크스페이스에 남아 있습니다.
+
+상태 조회와 결과는 저장이 성공했는지 보고하지 않으며, 에셋 ID도 포함하지 않습니다. 저장을 확인하려면 워크스페이스의 에셋을 나열하세요. 요청이 `COMPLETED`로 표시된 뒤에도 저장이 계속 진행 중일 수 있으므로, 결과를 수집한 직후에 요청의 `request_id`를 가진 에셋이 없으면 저장이 실패했다고 단정하기 전에 잠시 기다렸다가 다시 나열하세요. 저장이 실패해도 요청의 상태, 청구 금액, 수집한 결과는 바뀌지 않으므로 평소처럼 결과를 수집하고, 워크스페이스에서 파일이 누락되어 있으면 다운로드하세요.
+
+## 거부된 저장 처리
+
+Router는 요청을 큐에 넣기 전에 `persist_outputs=true`를 확인하므로, 거부된 제출은 아무것도 큐에 넣지 않고 아무것도 과금하지 않습니다:
+
+- **`403` with `persist_outputs_forbidden`**: 워크스페이스에 데이터 보존 기간 0이 설정되어 있어 출력을 저장할 수 없습니다. 저장 없이 요청을 실행하려면 `persist_outputs` 없이 다시 제출하거나, 워크스페이스의 보존 설정에 대해 워크스페이스 관리자에게 문의하세요.
+- **`503` with `service_unavailable`**: Router가 아직 워크스페이스의 보존 설정을 확인하지 못했습니다. 잠시 기다린 후 제출을 다시 시도하세요.
+
+## URL이 만료되기 전에 결과 다운로드
+
+결과의 파일 URL은 결과 자체만큼 오래 유지되지 않습니다. Router는 일부 모델의 파일을 Comfy 스토리지에 복사하고 결과에 서명된 Comfy URL을 넣습니다. 해당 URL은 Router가 서명한 시점부터 최대 24시간 유지되며, `minimax/*`와 같은 일부 모델은 12시간 동안 유지됩니다. 공급자가 호스팅하는 URL은 공급자 자체의 만료 정책을 따르며, 이는 훨씬 더 짧을 수 있습니다.
+
+대기 중인 요청에서는 공급자의 URL을 아직 보유한 결과를 요청이 종료된 이후 5분 동안만 수집할 수 있습니다. 그 이후에는 수집 요청에 `410`과 함께 `result_expired`가 응답됩니다.
+
+결과를 수집할 때 URL을 저장하는 대신 각 파일을 다운로드하세요. [결과 에셋](/development/comfy-router/reference#result-assets)에는 Router가 복사하는 모델의 파일과 각 URL의 유지 시간이 나열되어 있습니다.
+
+## Comfy가 보관하는 항목 알아보기
+
+Comfy는 대기 중인 요청의 입력과 결과를 해당 요청을 실행하고 결과를 사용자에게 반환하는 데 필요한 동안에만 보관합니다.
+
+- **입력 및 결과**: Router는 요청이 완료된 이후 24시간 동안 이를 보관합니다. 그 이후에는 둘 다 삭제합니다. 상태 조회는 계속 응답하며, 수집 요청은 `result_expired`와 함께 `410`을 응답합니다.
+- **제로 데이터 보존**: 워크스페이스에 제로 데이터 보존이 활성화되어 있으면 Router는 대기 중인 요청의 입력을 요청이 완료될 때 삭제합니다. 결과는 처음 수집한 시점부터 10분 후에 삭제하며, 수집하지 않은 경우에는 요청이 완료된 시점부터 1시간 후에 삭제합니다. 처음 수집할 때 결과를 사용자 측에 저장하세요.
+- **저장된 에셋**: `persist_outputs`로 저장한 파일은 삭제할 때까지 워크스페이스에 남아 있습니다.

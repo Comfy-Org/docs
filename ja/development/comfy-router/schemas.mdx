@@ -1,52 +1,272 @@
 ---
 title: "Comfy Router モデルスキーマと結果"
 sidebarTitle: "スキーマと結果"
-description: "Router モデルの OpenAPI 入力スキーマと出力スキーマを取得し、ETag でキャッシュし、モデルのネイティブな結果形状を読み取ります。"
-translationSourceHash: 9b69e6fc
+description: "Router モデルの OpenAPI 入力スキーマと出力スキーマを取得し、ETag でキャッシュして、URL、base64 データ、またはバイナリバイトを含む結果を読み取ります。"
+translationSourceHash: e5781dbb
 translationFrom: development/comfy-router/schemas.mdx
+translationBlockHashes:
+  "_intro": 50f7f877
+  "Before you start": 75cd9291
+  "Fetch a model's schema": 7285cd4f
+  "Cache a schema": 4042e580
+  "Read the result": 3180ca3e
+  "Next": 1220c5ef
 ---
+Flux の画像モデルや ElevenLabs の音声モデルなど、Comfy Router の任意のモデルについて、リクエストと結果の形状を取得できます。各モデルは独自のネイティブなリクエストボディを受け取り、独自のネイティブな結果を返します。Router は、各モデルのリクエストと結果の形状を単独の OpenAPI ドキュメントとして公開しています。リクエストを組み立てる前にそのドキュメントを取得し、キャッシュして、呼び出しが返す結果を読み取るために使用してください。
 
-各 Router モデルは独自のネイティブなリクエストボディを受け付け、独自のネイティブな結果を返します。両方を知るには、モデルのスキーマを読み取ります。
+## 始める前に
 
-## 入力スキーマと出力スキーマを読み取る
+このページの例では、ターミナルから Comfy Router を呼び出すため、以下が必要です:
 
-各モデルは単体の OpenAPI ドキュメントを公開しています。
+- **`COMFY_API_KEY` に設定する Comfy APIキー**: [クイックスタート](/development/comfy-router/quickstart#create-an-api-key)で作成します。`export` した変数は現在のターミナルセッションでのみ有効です。保持するには、`export` 行をシェルプロフィールに追加してください。
+- **`curl` と `jq` を備えた Bash 互換ターミナル**: 例では両方を使用します。
+
+## モデルのスキーマを取得する
+
+スキーマは、モデルがどのフィールドを受け入れ、何を返すかを示します。取得してもクレジットは消費されません。スキーマの取得は安全な最初のリクエストであり、APIキーが機能することも確認できます。
+
+モデル ID の末尾に `/openapi.json` を追加します:
 
 ```bash
 curl --dump-header schema-headers.txt \
+  -o flux-2-pro.openapi.json \
   -H "X-API-Key: $COMFY_API_KEY" \
   https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json
 ```
 
-モデルのオペレーション内では、`requestBody` が入力を記述し、出力スキーマが作成されている場合は `200` レスポンスが出力を記述します。入力の検証と出力のドキュメント化は別物です。Router は入力スキーマに対して検証を行いますが、返されたプロバイダーの結果をその出力スキーマに対して検証することはありません。
+成功すると、レスポンスは `200` で、ファイルは `info.title` がモデル ID である OpenAPI ドキュメントです。`401` はキーが不足しているか無効であることを意味します。`X-Comfy-Error-Type: model_not_found` を伴う `404` は、その ID がどのモデルも指していないことを意味します。
 
-出力のメディアタイプとそのフィールドも確認してください。作成されていない出力は `*/*` を使用することがあり、一部のモデルは JSON ではなくバイナリデータを返します。
+ドキュメントは 1 つのオペレーション `POST /v2/models/{provider}/{model}` を記述します:
 
-### スキーマをキャッシュする
+- **`requestBody`**: 入力。Router はプロバイダーを呼び出す前に、このスキーマに対してリクエストを検証します。
+- **`200` レスポンス**: 出力。Router はプロバイダーの結果をこのスキーマに対して検証しないため、スキーマはプロバイダーが送信する内容を記述します。
 
-スキーマとその `ETag` を保存します。後でスキーマを取得する際に、その ETag を `If-None-Match` に渡します。`304` にはボディがありません。キャッシュしたドキュメントを保持してください。`200` は置き換え用のドキュメントと ETag を提供します。
+`bfl/flux-2-pro` ドキュメントからのこの抜粋は、2 つの入力フィールドと出力のメディアタイプだけに省略しています:
 
-```bash
-curl -H "X-API-Key: $COMFY_API_KEY" \
-  -H 'If-None-Match: "previous-etag-value"' \
-  https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json
+```json
+{
+  "openapi": "3.0.2",
+  "info": { "title": "bfl/flux-2-pro" },
+  "paths": {
+    "/v2/models/bfl/flux-2-pro": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["prompt"],
+                "properties": {
+                  "prompt": { "type": "string", "description": "Text description of the image to generate." },
+                  "output_format": { "type": "string", "enum": ["jpeg", "png"], "default": "jpeg" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "content": { "application/json": { "schema": { "...": "..." } } } }
+        }
+      }
+    }
+  },
+  "x-comfy-router-model-id": "bfl/flux-2-pro",
+  "x-comfy-input-schema-authored": true,
+  "x-comfy-output-schema-authored": true,
+  "x-comfy-router-input-modalities": ["text", "image"],
+  "x-comfy-router-output-modalities": ["image"]
+}
 ```
 
-スキーマルートは `Cache-Control: private, must-revalidate` を使用します。認証済みのレスポンスは共有キャッシュに保存しないでください。この ETag/304 の動作はスキーマエンドポイントにのみ適用されます。
+### Router の拡張フィールドを読む
 
-## 検証とフォールバックスキーマ
+ドキュメントのルートにある `x-comfy-*` フィールドは、スキーマだけでは分からないことを示します。次のように出力します:
 
-作成済みの入力スキーマは、プロバイダーの呼び出し前に `422` と `detail[]` 配列で無効なフィールドを拒否します。`loc` のフィールドパスを読み取ってください。詳しくは[検証エラー](/ja/development/comfy-router/errors#検証エラー)を参照してください。
+```bash
+jq 'with_entries(select(.key | startswith("x-comfy-")))' flux-2-pro.openapi.json
+```
 
-一部のスキーマは任意の JSON オブジェクトを受け付け、`x-comfy-input-schema-authored: false` を設定します。Router はそれらのリクエストをモデル固有の検証なしで転送するため、プロバイダーがそれらを拒否する可能性があります。
+| フィールド | 示す内容 |
+| --- | --- |
+| `x-comfy-router-model-id` | ドキュメントが記述するモデル ID。保存したコピーでもどのモデルか分かります。 |
+| `x-comfy-input-schema-authored` | Comfy がこのモデルの入力スキーマを作成した場合は `true`。入力が任意の JSON オブジェクトを受け入れる寛容なフォールバックである場合は `false`。 |
+| `x-comfy-output-schema-authored` | 出力スキーマについての同じフラグ。個別に確認してください。モデルによっては入力が作成済みで出力が未作成のことがあります。 |
+| `x-comfy-router-input-modalities` | モデルが受け入れるとドキュメントに記載されているメディア種別: `text`、`image`、`video`、`audio`、`3d`。 |
+| `x-comfy-router-output-modalities` | モデルが返すメディア種別で、同じ値を使用します。最初のエントリが主要な出力であるため、サウンドトラックも返すビデオモデルは `["video", "audio"]` と記載します。 |
+| `x-comfy-router-alt-providers` | 他のプロバイダーも提供するモデルにのみ存在します。各エントリは `provider` と、存在する場合はそのプロバイダー自身のドキュメントの `model_id` を示します。 |
+| `x-comfy-router-alias-of` | 別のプロバイダーによるモデルのコピーにのみ存在します。このコピーが提供するネイティブモデルを示します。 |
+| `x-comfy-router-alias-provider` | `x-comfy-router-alias-of` と一緒に存在します。このコピーを提供するプロバイダーを示します。 |
 
-## 結果を読み取る
+モデルが受け入れるメディアを確認するには、リクエストスキーマではなく `x-comfy-router-input-modalities` を使用してください。兄弟モデルはリクエストスキーマを共有するため、スキーマがこのモデルでは無視されるメディア種別を許容することがあります。
 
-Router は各モデルのターミナルな結果形状を返します。共通の画像、ビデオ、テキストのエンベロープはありません。BFL の画像出力は `result.sample` を使用し、他のモデルは URL リストやインラインバイトを返すことがあります。
+### スキーマが作成済みか確認する
 
-一部のアセット URL は Comfy によって再ホストされますが、それ以外はプロバイダーの URL やインラインバイトのままです。[結果アセット](/ja/development/comfy-router/reference#結果アセット)を確認し、有効期限が切れるアセットは速やかにダウンロードしてください。リプレイでは URL は更新されません。
+出力スキーマは、Comfy が作成した場合にのみ存在します。カタログ内のすべてのモデルはこのルートに `200` で応答し、スキーマがまだ書かれていないモデルは `404` ではなく寛容なドキュメントを受け取ります。スキーマに依存する前に、両方のフラグを確認してください:
 
-## 次のステップ
+- **`x-comfy-input-schema-authored: true`**: スキーマからリクエストを構築します。Router がプロバイダー呼び出しの前に `422` で拒否した場合は、各 `detail[]` エントリの `loc` にあるフィールドパスを確認してください。[検証エラー](/development/comfy-router/errors#validation-errors)を参照してください。
+- **`x-comfy-input-schema-authored: false`**: リクエストを自分で確認してください。Router はモデル固有の検証なしで転送するため、プロバイダーが引き続き拒否する可能性があります。
+- **`x-comfy-output-schema-authored: true`**: 結果のフィールドとメディアタイプを `200` レスポンスから読み取ります。
+- **`x-comfy-output-schema-authored: false`**: `200` レスポンスのキーは `*/*` であるため、[結果を読む](#結果の読み取り)に示すように結果の `Content-Type` を読み取ってください。
 
-- [キュー中のリクエスト](/ja/development/comfy-router/queue): 実行を送信し、後で結果を収集します。
-- [エラーと再試行](/ja/development/comfy-router/errors): 二重に支払うことなく失敗を処理します。
+## スキーマをキャッシュする
+
+モデルのスキーマはめったに変わらないため、呼び出すたびにダウンロードするのではなく、一度取得してコピーを再検証します。
+
+<Steps>
+  <Step title="ETag を保存する">
+    取得したドキュメントを保持し、保存したヘッダーから `ETag` を読み取ります:
+
+    ```bash
+    grep -i '^etag' schema-headers.txt
+    ```
+  </Step>
+  <Step title="If-None-Match で送信する">
+    後で取得する際、その値を `If-None-Match` で送信します:
+
+    ```bash
+    curl -H "X-API-Key: $COMFY_API_KEY" \
+      -H 'If-None-Match: "previous-etag-value"' \
+      https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json
+    ```
+  </Step>
+  <Step title="ステータスに応じて処理する">
+    - **`304`**: レスポンスにボディはありません。キャッシュしたドキュメントを保持します。
+    - **`200`**: レスポンスには置き換え用のドキュメントと新しい `ETag` が含まれます。両方を置き換えます。
+  </Step>
+</Steps>
+
+このルートは両方のレスポンスに `Cache-Control: private, max-age=300, must-revalidate` を付けて返します。リクエストは認証済みなので、ドキュメントは共有キャッシュではなくプライベートキャッシュに保存します。カタログルート `GET /v2/models` と `GET /v2/models/{provider}/{model}` も同じ `ETag` と `304` のルールに従います。
+
+## 結果の読み取り
+
+Router は各モデルのネイティブな結果を返します。画像、ビデオ、テキストを共通化するエンベロープはないため、各モデルはそれぞれの場所に出力を返します。テキストモデルはプロバイダーの JSON ドキュメントを返すので、出力スキーマが指定するフィールドを読み取ります。メディアの結果は次の 3 種類のいずれかです。
+
+| 種類 | 見分け方 | モデルの例 | 対処 |
+| --- | --- | --- | --- |
+| URL を含む JSON | レスポンスの `Content-Type` が `application/json` である。出力スキーマがそのフィールドを `format: uri` と示している。 | `bfl/flux-2-pro` | 有効期限が切れる前に各 URL をダウンロードする。 |
+| base64 を含む JSON | レスポンスの `Content-Type` が `application/json` である。出力スキーマがそのフィールドを base64 データとして記述している。 | `openai/gpt-image-1.5` | フィールドをデコードしてファイルにする。 |
+| バイナリ | レスポンスの `Content-Type` が `audio/mpeg` などのプロバイダーのメディアタイプで、`application/json` ではない。出力スキーマは `*/*` をキーに `format: binary` と示している。 | `elevenlabs/eleven_v3` | ボディをファイルとして保存する。 |
+
+本文を解析する前に、レスポンスの `Content-Type` を確認してください。
+
+<Warning>
+  以下の各例はモデルを実行し、Comfy クレジットを消費します。実行の課金方法については [billing](/development/comfy-router/billing) を、各モデルの料金については [router.comfy.org/pricing](https://router.comfy.org/pricing/) を参照してください。
+</Warning>
+
+### URL の結果からファイルをダウンロードする
+
+`bfl/flux-2-pro` は画像を `result.sample` に URL として返します。
+
+<Steps>
+  <Step title="モデルを実行する">
+    ヘッダーとボディを保存します:
+
+    ```bash
+    curl --dump-header run-headers.txt -o result.json \
+      -H "X-API-Key: $COMFY_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{"prompt": "A single red maple leaf on a plain white background."}' \
+      https://api.comfy.org/v2/models/bfl/flux-2-pro
+    ```
+
+    結果の抜粋:
+
+    ```json
+    {
+      "id": "b2e0c1a4-0f2f-4a55-9f2e-2f9a1c0d4e77",
+      "status": "Ready",
+      "result": {
+        "sample": "https://example.invalid/bfl/flux-2-pro/sample.png",
+        "seed": 2784347701
+      }
+    }
+    ```
+  </Step>
+  <Step title="ファイルをダウンロードする">
+    リクエストで `output_format` を `png` に設定していない限り、画像は JPEG です:
+
+    ```bash
+    curl -o leaf.jpeg "$(jq -r '.result.sample' result.json)"
+    ```
+  </Step>
+</Steps>
+
+結果を受け取ったら、URL を保存するのではなく、すぐにファイルをダウンロードしてください。URL には有効期限があるためです:
+
+- Router は画像を Comfy ストレージにコピーし、`result.sample` を最大 24 時間有効な Comfy ホストの URL に書き換えます。
+- コピーに失敗した場合、このフィールドはプロバイダー自身の URL のままになり、こちらはより早く失効します。
+- 後でのポーリングやリプレイは残り時間が短い URL を返すことがあり、リプレイで有効期限が更新されることはありません。
+
+[Result assets](/development/comfy-router/reference#result-assets) に、Router がファイルをコピーするモデルの一覧があります。
+
+### base64 の結果をデコードする
+
+`openai/gpt-image-1.5` は画像を `data[].b64_json` に base64 としてインラインで返します。画像のバイト列はレスポンス本文にあるため、失効する URL はありません。
+
+<Steps>
+  <Step title="モデルを実行する">
+    ```bash
+    curl --dump-header run-headers.txt -o result.json \
+      -H "X-API-Key: $COMFY_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{"prompt": "a rocketship on a launchpad", "quality": "low", "size": "1024x1024"}' \
+      https://api.comfy.org/v2/models/openai/gpt-image-1.5
+    ```
+
+    結果の抜粋:
+
+    ```json
+    {
+      "created": 1767225600,
+      "data": [{ "b64_json": "PGJhc2U2ND4=" }]
+    }
+    ```
+  </Step>
+  <Step title="最初の画像をデコードする">
+    結果の `output_format` フィールドが画像のエンコーディングを示します: `png`、`webp`、または `jpeg`。リクエストで `output_format` を設定しなかった場合、値は `png` です。
+
+    ```bash
+    jq -r '.data[0].b64_json' result.json | base64 --decode > rocketship.png
+    ```
+  </Step>
+</Steps>
+
+### バイナリの結果を保存する
+
+`elevenlabs/eleven_v3` は JSON ではなく生のオーディオバイト列を返すので、解析せずにボディをファイルに書き出します。
+
+<Steps>
+  <Step title="モデルを実行してボディを保存する">
+    同期ルートで実行します:
+
+    ```bash
+    curl --dump-header run-headers.txt -o result.bin \
+      -H "X-API-Key: $COMFY_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{"inputs": [{"text": "Hello from Comfy Router.", "voice_id": "21m00Tcm4TlvDq8ikWAM"}]}' \
+      https://api.comfy.org/v2/models/elevenlabs/eleven_v3
+    ```
+  </Step>
+  <Step title="メディアタイプを読み取る">
+    ```bash
+    grep -i '^content-type' run-headers.txt
+    ```
+
+    `audio/mpeg` のような値であれば、`result.bin` にオーディオが入っています。
+  </Step>
+  <Step title="ファイル名を変更する">
+    メディアタイプに合った拡張子をファイルに付けます。たとえば `audio/mpeg` なら `result.mp3` です。
+  </Step>
+</Steps>
+
+<Note>
+  バイナリバイト列を返すモデルはキューに登録できません。[queued submit](/development/comfy-router/queue) は `403` と `X-Comfy-Error-Type: not_enabled` で拒否し、課金も発生しません。この例と同様に、同期ルートで実行してください。
+</Note>
+
+## 次へ
+
+結果を読み取れるようになったら、より長時間の実行をキューに入れる、ファイルを保持する、失敗を処理するといったことができます：
+
+- [キュー中のリクエスト](/development/comfy-router/queue): 実行を送信し、後で結果を取得します。
+- [出力を保存](/development/comfy-router/save-outputs): キュー中の実行のファイルを Comfy Cloud ワークスペースに保持します。
+- [エラーとリトライ](/development/comfy-router/errors): 二重に課金されずに失敗を処理します。

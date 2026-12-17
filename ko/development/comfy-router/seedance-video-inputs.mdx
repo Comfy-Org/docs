@@ -1,0 +1,221 @@
+---
+title: "Comfy Router의 Seedance 비디오 입력"
+sidebarTitle: "Seedance 비디오 입력"
+description: "Comfy Router를 통해 Seedance 2.0 및 2.5에 첫 프레임, 참조 이미지, 비디오, 오디오를 전송하는 방법을 다룹니다. 콘텐츠 역할, 제한, 편집 또는 연장 작업을 설명합니다."
+translationSourceHash: 93abd4e8
+translationFrom: development/comfy-router/seedance-video-inputs.mdx
+translationBlockHashes:
+  "_intro": eee39aee
+  "Content items": 81680873
+  "How the roles select the operation": c0618315
+  "Limits": 40f93c12
+  "Edit or extend a reference video": 7bd0e64c
+  "Run on an alternate provider": ecb58a88
+---
+Seedance 2.0 및 2.5는 첫 프레임에서 비디오를 시작하거나, 참조 이미지, 비디오, 오디오를 따르거나, 이미 보유한 클립을 편집 및 연장할 수 있습니다. Comfy Router를 통해 모든 입력은 요청의 `content` 배열에 있는 항목이며, 해당 항목의 역할이 어떤 작업이 실행되는지 결정합니다. 이 페이지에서는 역할, 각 Seedance 버전의 제한, 참조 비디오 편집 및 연장, 그리고 각 작업에 대한 예제 하나를 다룹니다.
+
+이 페이지는 다음 모델 ID에 적용됩니다:
+
+| 버전 | 모델 ID |
+| --- | --- |
+| Seedance 2.5 | `byteplus/dreamina-seedance-2-5-260628` |
+| Seedance 2.5 Flash | `byteplus/dreamina-seedance-2-5-flash-261115` |
+| Seedance 2.0 | `byteplus/dreamina-seedance-2-0-260128`, `byteplus/dreamina-seedance-2-0-fast-260128`, `byteplus/dreamina-seedance-2-0-mini` |
+
+각 모델의 전체 요청 스키마는 [Seedance 2.5](/development/comfy-router/models/byteplus/dreamina-seedance-2-5-260628/code) 및 [Seedance 2.0](/development/comfy-router/models/byteplus/dreamina-seedance-2-0-260128/code)과 같은 해당 모델 페이지에서 확인할 수 있습니다.
+
+## 콘텐츠 항목
+
+`content`의 각 항목에는 `type`이 있으며, 각 미디어 항목에는 `role`이 있습니다. Seedance 요청은 다음 항목을 허용합니다:
+
+| `type` | `role` | 설명 |
+| --- | --- | --- |
+| `text` | none | 항목의 `text` 필드에 있는 프롬프트입니다. |
+| `image_url` | `first_frame` | 비디오가 시작되는 이미지입니다. `role`이 없는 `image_url` 항목도 첫 프레임으로 읽힙니다. |
+| `image_url` | `last_frame` | 비디오가 끝나는 이미지입니다. |
+| `image_url` | `reference_image` | 캐릭터나 제품 등 비디오를 안내하는 이미지입니다. |
+| `video_url` | `reference_video` | 비디오를 안내하는 클립, 또는 편집하거나 연장할 클립입니다. |
+| `audio_url` | `reference_audio` | 비디오를 안내하는 오디오입니다. |
+
+각 미디어 항목은 해당 유형의 이름을 딴 객체 안에 있는 `url` 필드에 링크를 넣습니다. 예: `{"type": "image_url", "image_url": {"url": "https://example.com/fox.png"}, "role": "first_frame"}`.
+
+- 이미지 `url`은 공개 URL 또는 `data:image/<format>;base64,<content>` 문자열입니다.
+- 비디오 `url`은 MP4 또는 MOV 파일의 공개 URL입니다.
+- 오디오 `url`은 WAV 또는 MP3 파일의 공개 URL 또는 `data:audio/<format>;base64,<content>` 문자열입니다.
+
+요청 스키마는 비디오나 오디오 입력을 받지 않는 Seedance 1.0을 포함한 모든 Seedance 모델이 공유합니다. 다른 Seedance 모델로 비디오나 오디오를 보내기 전에 `GET https://api.comfy.org/v2/models/{provider}/{model}/openapi.json`에서 해당 모델의 스키마에 있는 `x-comfy-router-input-modalities` 필드를 확인하세요. 이 페이지의 모델은 `text`, `image`, `video`, `audio`를 나열합니다.
+
+## 역할이 작업을 선택하는 방식
+
+요청에는 작업 필드가 없습니다. 미디어 항목의 역할이 Seedance가 수행할 작업을 결정합니다:
+
+- **텍스트 기반 비디오 생성**: `text` 항목만 있는 경우.
+- **이미지 기반 비디오 생성**: `text` 항목과 `first_frame` 이미지 하나가 있는 경우.
+- **첫 프레임 및 마지막 프레임**: `text` 항목, `first_frame` 이미지 하나, `last_frame` 이미지 하나가 있는 경우.
+- **레퍼런스 기반 비디오 생성**: `text` 항목과 `reference_image`, `reference_video`, `reference_audio` 항목 중 하나 이상이 있는 경우.
+- **편집 또는 연장**: `text` 항목, `reference_video` 항목, 그리고 `omni_reference_task_type`을 `edit` 또는 `extend`로 설정한 경우이며, Seedance 2.5 및 2.5 Flash에서만 지원됩니다. [레퍼런스 비디오 편집 또는 연장](#참조-비디오-편집-또는-연장)을 참조하세요.
+
+BytePlus가 처리하는 경우, 요청은 역할이 아니라 `content`의 미디어 유형을 기준으로 과금됩니다. `video_url` 항목이 하나라도 있는 요청은 비디오 기반 비디오 생성으로 과금되고, 그렇지 않으면서 `image_url` 항목이 하나라도 있는 요청은 이미지 기반 비디오 생성으로, 텍스트만 있는 요청은 텍스트 기반 비디오 생성으로 과금됩니다. 각 유형의 가격은 [router.comfy.org/pricing](https://router.comfy.org/pricing/)에서 확인할 수 있습니다. [Comfy Router billing](/development/comfy-router/billing) 페이지에서 Router가 언제 실행에 대해 과금하는지 설명합니다.
+
+## 제한
+
+Seedance 2.5, Seedance 2.5 Flash, Seedance 2.0은 서로 다른 양의 레퍼런스 미디어와 서로 다른 재생 시간을 허용합니다:
+
+| 제한 | Seedance 2.5 | Seedance 2.5 Flash | Seedance 2.0, 2.0 fast, 2.0 mini |
+| --- | --- | --- | --- |
+| `reference_image` 항목 | 30 | 10 | 9 |
+| `reference_video` 항목 | 10 | 5 | 3 |
+| 초 단위 `duration` | 4~30 또는 `-1` | 4~30 또는 `-1` | 4~15 또는 `-1` |
+
+모든 Seedance 요청은 최대 한 개의 `first_frame` 항목과 한 개의 `last_frame` 항목을 포함합니다. 한도를 초과한 요청은 거부됩니다. 모델이 허용하는 값 범위를 벗어난 `duration`은 `422`로 거부되며, `detail` 항목에 모델이 허용하는 값이 나열됩니다. `-1`은 모델이 길이를 선택하게 합니다.
+
+Seedance 2.0, 2.0 fast, 2.0 mini에서는 `reference_audio` 항목이 같은 요청에 최소 한 개의 이미지 또는 비디오 항목을 필요로 합니다. Seedance 2.5는 오디오를 유일한 미디어로 허용합니다.
+
+Seedance 2.5 및 2.5 Flash에서 이미지 기반 비디오 생성 또는 첫 프레임과 마지막 프레임 요청은 첫 프레임에서 가로세로 비율을 가져옵니다. `ratio`를 생략하거나 `adaptive`를 보내십시오. Router는 요청이 BytePlus에 도달하기 이전에 `16:9`와 같은 구체적인 비율을 `400` 및 `error_type: invalid_input`으로 거부하므로, 해당 거부에는 비용이 청구되지 않습니다. 특정 비율을 얻으려면 첫 프레임을 해당 비율로 자르십시오. Seedance 2.0은 이러한 모드에서 구체적인 `ratio`를 허용하며, 텍스트 기반 비디오 생성 및 레퍼런스 기반 비디오 생성 요청은 보내는 `ratio`를 그대로 유지합니다.
+
+## 참조 비디오 편집 또는 연장
+
+Seedance 2.5 및 2.5 Flash에서 `omni_reference_task_type`은 참조 미디어로 무엇을 할지 모델에 알려줍니다.
+
+- **`reference`**: 참조 이미지, 비디오, 오디오의 안내를 받아 보내는 `duration`만큼의 새 비디오를 만듭니다.
+- **`edit`**: `reference_video` 클립을 변경합니다. 출력은 클립 자체의 길이와 가로세로 비율을 유지하므로 `"duration": -1`을 보내고 `ratio`는 생략하세요(또는 `adaptive`를 보내세요). 라우터는 다른 `duration`이나 구체적인 `ratio`를 보내는 편집을 요청이 BytePlus에 도달하기 전에 `400` 및 `error_type: invalid_input`으로 거부합니다.
+- **`extend`**: `reference_video` 클립을 이어갑니다. 출력은 보내는 `duration`만큼의 새 구간뿐이며, 가로세로 비율은 클립을 따릅니다.
+
+작업을 알고 있다면 이 필드를 설정하세요. BytePlus는 제출할 때 명시적인 값을 확인하므로 요청에 맞지 않는 값은 생성이 시작되기 전에 실패하고 요금이 청구되지 않습니다. 이 필드가 없으면 모델은 프롬프트와 참조 미디어에서 작업을 선택합니다. 모델이 편집으로 인식하는 요청에 `duration`을 지정하는 것처럼 그 선택과 충돌하는 설정은 생성이 시작된 이후에만 해결되며, 해당 생성에는 요금이 청구됩니다.
+
+## 다른 공급자에서 실행
+
+Router는 다른 공급자에서도 Seedance 2.5와 Seedance 2.0을 제공할 수 있습니다. 모델의 스키마는 대체 공급자를 `x-comfy-router-alt-providers` 필드에 나열합니다. Seedance 2.5는 `fal`, `higgsfield`, `runware`, `wavespeed`를 나열하고, `byteplus/dreamina-seedance-2-0-260128`은 같은 네 개와 `pika`를 나열합니다. Seedance 2.5 Flash, 2.0 fast, 2.0 mini는 아무것도 나열하지 않습니다. 요청은 두 가지 방식으로 대체 경로에 도달합니다:
+
+- **폴백, 동기 경로에서만.** 첫 시도가 요청의 잘못이 아닌 이유로 실패하면 Router는 대체 경로에서 한 번 재시도합니다. 이때 응답에는 공급자 이름 또는 Router가 공급자를 선택한 경우 `comfy`가 담긴 `X-Comfy-Router-Fallback-Provider` 헤더가 포함됩니다. 이 기능을 끄려면 URL에 `?fallback_provider=false`를 추가하세요. 대기 중 경로에는 폴백이 없습니다.
+- **`model_provider`, 두 경로 모두에서.** URL에 `?model_provider=fal`(또는 다른 공급자 이름)을 추가하여 해당 경로로 요청을 보냅니다.
+
+대체 경로는 동일한 네이티브 요청 본문을 처리하지만, Router가 해당 공급자에 맞게 변환합니다:
+
+- 공급자는 작업 유형을 받지 않으므로 Router는 `omni_reference_task_type`을 제거하고, 공급자는 해당 필드를 생략한 것처럼 작업을 선택합니다.
+- Router는 공급자에게 동등한 항목이 없는 필드를 제거합니다.
+- Seedance 2.5 Draft 요청(`draft: true` 또는 `draft_task` 항목)은 거부되며, `4k`에 대한 Seedance 2.5 요청도 거부됩니다. 둘 다 BytePlus에서만 실행됩니다.
+- 위의 2.5 비율 및 편집 거부는 BytePlus에서만 적용됩니다.
+- 경로는 처리할 수 없는 요청을 거부합니다. 예를 들어 `fal` 경로는 프레임 이미지와 참조 미디어를 함께 사용하는 요청을 거부합니다. fal은 이를 별도의 연산으로 처리하기 때문입니다.
+- `asset://` 미디어 URL이 있는 요청은 `model_provider`를 사용하면 거부되며 폴백되지 않습니다. 대신 미디어를 `https://` URL 또는 `data:` 문자열로 보내세요.
+
+Router는 제거된 모든 필드와 이유를 `X-Comfy-Router-Dropped-Params` 헤더에 나열합니다. 헤더에는 JSON으로 인코딩된 문자열 배열 하나가 담겨 있으므로 JSON 파서로 디코딩하세요. 이 헤더는 성공한 동기 응답과 대기 중 제출의 `201`에 포함되며, 상태 또는 결과 응답에는 포함되지 않습니다. 다른 공급자에서 처리된 호출에는 해당 공급자의 자체 요금이 청구될 수 있습니다.
+
+## Examples
+
+Each example queues a Seedance 2.5 request. Router answers `201` with a `request_id`. Poll and collect the result as in [Queue a video](/development/comfy-router/quickstart#queue-a-video). To wait for the result in one call instead, send the same body to `POST https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628`. Each run spends credits. Prices are on [router.comfy.org/pricing](https://router.comfy.org/pricing/).
+
+The collected result is the finished BytePlus task document, with the video's download URL at `content.video_url`. The link is valid for up to 24 hours, so download the video. Abridged:
+
+```json
+{
+  "id": "...",
+  "status": "succeeded",
+  "content": {
+    "video_url": "https://..."
+  },
+  "resolution": "720p",
+  "duration": 5
+}
+```
+
+### Start from a first frame
+
+This request animates one image. It leaves `ratio` out, because the output takes the first frame's aspect ratio.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The fox turns and runs into the trees"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/fox.png"}, "role": "first_frame"}
+    ],
+    "duration": 5,
+    "resolution": "720p"
+  }'
+```
+
+### Go from a first frame to a last frame
+
+This request adds a `last_frame` image, so the video ends on that image.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The fox walks from the edge of the forest to the frozen lake"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/forest-edge.png"}, "role": "first_frame"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/frozen-lake.png"}, "role": "last_frame"}
+    ],
+    "duration": 5,
+    "resolution": "720p"
+  }'
+```
+
+### Generate from reference images
+
+This request makes a new video guided by two reference images. A reference request keeps the `ratio` you send.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The character from the reference walks through a neon-lit market"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/character.png"}, "role": "reference_image"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/outfit.png"}, "role": "reference_image"}
+    ],
+    "omni_reference_task_type": "reference",
+    "duration": 5,
+    "ratio": "16:9",
+    "resolution": "720p"
+  }'
+```
+
+### Edit a reference video
+
+This request changes a clip. It sends `"duration": -1` and no `ratio`, because the output keeps the clip's length and aspect ratio. The video at `content.video_url` is the edited clip.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "Make the fox bright red"},
+      {"type": "video_url", "video_url": {"url": "https://example.com/fox.mp4"}, "role": "reference_video"}
+    ],
+    "omni_reference_task_type": "edit",
+    "duration": -1,
+    "resolution": "720p"
+  }'
+```
+
+### Extend a reference video
+
+This request continues a clip by 5 seconds. The video at `content.video_url` is only the new 5-second segment, so join it to the end of your clip to get the full video.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The fox reaches the lake and stops at the edge of the ice"},
+      {"type": "video_url", "video_url": {"url": "https://example.com/fox.mp4"}, "role": "reference_video"}
+    ],
+    "omni_reference_task_type": "extend",
+    "duration": 5,
+    "resolution": "720p"
+  }'
+```
