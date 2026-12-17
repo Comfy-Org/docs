@@ -216,3 +216,15 @@ test("angle URLs in labels are display text while real destinations remain prote
   expect(() => protectProseUrls(`<${url}>`, "계정")).toThrow();
   expect(() => protectProseUrls(`[계정](<${url}>)`, "[계정](/guide)")).toThrow();
 });
+
+test("unmatched labels and code spans stop at Markdown block boundaries", () => {
+  for (const marker of ["- ", "+ ", "* ", "1. ", "2) ", "> ", ">quote ", "  - ", "---\n", "## "]) {
+    const source = "[unfinished\r\n" + marker + "<" + url + ">\nend](/guide)";
+    expect(() => protectProseUrls(source, source.replace(url, url + "/wrong"))).toThrow();
+    expect(checkLinkBoundaries(source, source.replace(url, url + "。")).issues[0]?.fixable).toBe(false);
+    const code = "`unfinished\n" + marker + "<" + url + "> then `code`";
+    expect(() => protectProseUrls(code, code.replace(url, url + "/wrong"))).toThrow();
+  }
+  const label = "[wrapped\n<" + url + ">](/guide)";
+  expect(protectProseUrls(label, "[계정](/guide)")).toBe("[계정](/guide)");
+});

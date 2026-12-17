@@ -3,14 +3,18 @@
 type Url = { start: number; end: number; value: string; kind: "bare" | "angle" | "destination" };
 export type LinkIssue = { line: number; message: string; fixable: boolean };
 
-// Inline code can span soft line breaks, but cannot cross a paragraph,
-// heading or fenced block. Only a matching backtick run closes the span.
+// Labels and inline code can wrap on soft breaks, but cannot continue into
+// a new list item, quote, heading, thematic break or paragraph.
+const blockStart = /[ \t]*(?:\r?\n|#{1,6}(?=[ \t]|$)|>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|[=-]+[ \t]*$)/;
+const inlineCode = new RegExp(
+  String.raw`(?<!\x60)(?<ticks>\x60+)(?!\x60)(?:[^\n]|\n(?!${blockStart.source}|[ \t]*(?:\x60{3,}|~{3,})))*?(?<!\x60)\k<ticks>(?!\x60)`,
+);
 const tokens = new RegExp([
   /^[ \t]*(?<backticks>`{3,})(?!`)[^\n]*\n[\s\S]*?^[ \t]*\k<backticks>`*[ \t]*\r?$/,
   /^[ \t]*(?<tildes>~{3,})(?!~)[^\n]*\n[\s\S]*?^[ \t]*\k<tildes>~*[ \t]*\r?$/,
   /<!--[\s\S]*?-->|\{\/\*[\s\S]*?\*\/\}/,
-  /(?<!`)(?<ticks>`+)(?!`)(?:[^\n]|\n(?![ \t]*(?:\r?\n|`{3,}|~{3,}|#{1,6}[ \t])))*?(?<!`)\k<ticks>(?!`)/,
-  /(?<boundary>^(?<!\r)[ \t]*(?:\r?\n|#{1,6}[ \t]))/,
+  inlineCode,
+  new RegExp(String.raw`(?<boundary>^(?<!\r)${blockStart.source})`),
   /<(?<angle>https?:\/\/[^\s<>]+)>/,
   /<\/?[A-Za-z][\w.:-]*(?:\s+(?:"[^"]*"|'[^']*'|[^"'<>])*)?\/?>/,
   /^[ \t]*\[[^\]\n]+\]:[ \t]*(?<ref>https?:\/\/\S+)/,
