@@ -25,10 +25,10 @@
  *   npm run translate:sync-docs-json -- --lang ko    # sync docs.json paths only (labels preserved)
  *   npm run translate:sync-docs-json -- --translate-nav-labels  # also translate new English nav labels
  *
- * docs.json is NOT synced after translate by default. Path/label navigation sync
+ * Only the Router model group syncs on a full translation. Site-wide navigation sync
  * is a separate concern (new pages, renames, casing). Use
  * `pnpm translate:sync-docs-json` or pass `--with-docs-json` when the EN nav tree
- * actually changed. `--no-sync-docs-json` is kept as a no-op for older scripts.
+ * actually changed. `--no-sync-docs-json` skips Router navigation too.
  *
  * Requires Bun: https://bun.sh
  *
@@ -979,6 +979,13 @@ async function translateFile(
 ): Promise<{ mismatches: string[]; status: "translated" | "skipped" | "up-to-date" | "failed"; blocksTranslated?: number }> {
   const { enPath, targetPath, enRel } = makeMapping(lang, relPath, snippetsMode);
 
+  if (!snippetsMode && isGeneratedRouterOwnedPath(relPath)) {
+    console.log(
+      `  skip generated Router page ${lang.code}/${relPath} (use npm run translate:router)`
+    );
+    return { mismatches: [], status: "skipped" };
+  }
+
   const enContent = await readFileOr(enPath);
   if (!enContent) {
     return { mismatches: [], status: "skipped" };
@@ -1224,7 +1231,8 @@ async function runTranslatePhase(options: {
 
   console.log(`\n=== ${phaseLabel} ===`);
 
-  const files = await collectEnglishFiles(snippetsMode, fileArgs);
+  const files = (await collectEnglishFiles(snippetsMode, fileArgs))
+    .filter((path) => snippetsMode || !isGeneratedRouterOwnedPath(path));
   if (files.length === 0) {
     console.log(`No ${phaseLabel} files to process.`);
     return { translatedJobs: [], failed: 0 };
@@ -1416,6 +1424,7 @@ async function main() {
   const force = args.includes("--force") || repairTruncated;
   const snippetsOnly = args.includes("--snippets") || args.includes("--snippets-only");
   const pagesOnly = args.includes("--pages-only") || args.includes("--no-snippets");
+  const noRouter = args.includes("--no-router");
   const selectedLangs = parseLangArg(args);
   let fileArgs = args.filter(
     (a, i) => !a.startsWith("--") && args[i - 1] !== "--lang"
@@ -1468,7 +1477,7 @@ async function main() {
     return;
   }
 
-  if (!API_KEY) {
+  if (!dryRun && !API_KEY) {
     console.error(
       "No API key. Set TRANSLATE_API_KEY or DEEPSEEK_API_KEY in .env.local"
     );
@@ -1518,6 +1527,41 @@ async function main() {
     }
   }
 
+  // Dedicated Router flow after pages/snippets: chrome + prose cache, no MDX rewrite.
+  // Skip when --no-router, snippets-only, or the user named only non-Router paths.
+  // Normalize localized paths (ja/..., optional .mdx) before ownership checks and --paths.
+  const routerPathCandidates = fileArgs.map((f) => {
+    const stripped = stripLangPrefix(f, config.languages).replace(/\\/g, "/");
+    return stripped.endsWith(".mdx") ? stripped : `${stripped.replace(/\/$/, "")}.mdx`;
+  });
+  const routerPaths = routerPathCandidates.filter((f) => isGeneratedRouterOwnedPath(f));
+  const runRouter =
+    !noRouter &&
+    !snippetsOnly &&
+    (fileArgs.length === 0 || routerPaths.length > 0);
+  if (runRouter) {
+    console.log("");
+    // Forward English-relative paths (no locale prefix) so the generator can match pages.
+    const forwardPaths = routerPaths;
+    const routerArgs = [
+      join(ROOT, ".github/scripts/i18n/translate-router.ts"),
+      "--lang",
+      selectedLangs.map((l) => l.code).join(","),
+      ...(dryRun ? ["--dry-run"] : []),
+      ...(skipDocsJsonSync || runDocsJsonAfter ? ["--no-sync-docs-json"] : []),
+      ...(force ? ["--force"] : []),
+      ...(forwardPaths.length ? ["--paths", forwardPaths.join(",")] : []),
+    ];
+    const proc = Bun.spawn(["bun", ...routerArgs], {
+      stdout: "inherit",
+      stderr: "inherit",
+      env: process.env,
+    });
+    const code = await proc.exited;
+    if (code !== 0) totalFailed += 1;
+  }
+
+  if (totalFailed > 0) process.exitCode = 1;
   if (dryRun) {
     if (runDocsJsonAfter) {
       console.log("");
@@ -1565,7 +1609,53 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+/**
+ * Translate a free prose string for the code-page prose cache.
+ * Reuses the same API + glossary/instructions path as block translation.
+ * Long English prose is chunked at sentence/paragraph boundaries
+ * ({@link translateProseByChunks}); `finish_reason=length` retries once per piece.
+ */
+export async function translateProseString(
+  english: string,
+  langCode: string
+): Promise<string> {
+  const lang = config.languages.find((l) => l.code === langCode);
+  if (!lang) throw new Error(`Unknown language code: ${langCode}`);
+  if (!API_KEY) {
+    throw new Error(
+      "No API key. Set TRANSLATE_API_KEY or DEEPSEEK_API_KEY (load .env.local before --fill-translations)."
+    );
+  }
+  const { translateProseByChunks } = await import("./code-page-prose.ts");
+  const pathTag = `code-page-prose:${langCode}`;
+  return translateProseByChunks(
+    english,
+    (piece) => translateBlockContent(piece, "", lang, pathTag),
+    { langCode }
+  );
+}
+
+/** Router model code pages owned by the dedicated Router i18n flow. */
+export function isGeneratedRouterCodePage(relPath: string): boolean {
+  return isGeneratedRouterOwnedPath(relPath);
+}
+
+/**
+ * Paths the Router flow owns (chrome + prose cache). The generic translator skips these.
+ * Snippets under `snippets/comfy-router/` stay on the generic snippet phase.
+ */
+export function isGeneratedRouterOwnedPath(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (normalized === "development/comfy-router/models.mdx") return true;
+  if (normalized === "development/comfy-router/providers.mdx") return true;
+  return /(^|\/)development\/comfy-router\/models\/[^/]+\/[^/]+\/code\.mdx$/.test(
+    normalized
+  );
+}
+
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

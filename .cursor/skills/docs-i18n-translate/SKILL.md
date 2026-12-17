@@ -18,7 +18,7 @@ Translate **Mintlify docs** (not CMS). English is source of truth; ja / zh / ko 
 ```
 index.mdx, changelog/index.mdx, …   ← English (edit here)
         │
-        ▼  pnpm translate            ← MDX only (does NOT touch docs.json)
+        ▼  pnpm translate            ← MDX + Router cache and model nav on full runs
 {ja,zh,ko}/…                        ← translated MDX (commit to git)
 snippets/{ja,zh,ko}/…
         │
@@ -112,7 +112,8 @@ Requires **Bun**.
 
 | Command | Action |
 |---------|--------|
-| `pnpm translate` | Pending pages + snippets, all languages |
+| `pnpm translate` | Pending pages + snippets and automatic Router prose translation, all languages |
+| `pnpm translate:router` | Translate missing Router prose, render pages and sync model navigation |
 | `pnpm translate:dry-run` | Preview pending work |
 | `pnpm translate:force` | Re-translate everything |
 | `pnpm translate -- --lang zh,ja` | Specific languages |
@@ -231,7 +232,7 @@ When user updates English docs and needs translations:
 - [ ] After long pages, run `pnpm translate:check-truncation`
 - [ ] Commit translated MDX + updated `translationSourceHash` / `translationBlockHashes`
 - [ ] Do not commit `.github/i18n-logs/`
-- [ ] Do **not** expect `pnpm translate` to edit `docs.json`; if EN nav structure changed, run `pnpm translate:sync-docs-json` (or `--with-docs-json`) separately
+- [ ] Full translations sync the Router model group in `docs.json`. For other EN navigation changes, run `pnpm translate:sync-docs-json` (or `--with-docs-json`) separately
 - [ ] Optional quality pass: skill `docs-i18n-review`
 
 ## Key files
