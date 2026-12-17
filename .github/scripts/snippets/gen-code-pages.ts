@@ -2276,9 +2276,14 @@ function validate(page: string, rel: string): string[] {
 // ---------------------------------------------------------------------------
 
 /** Inject translationSourceHash / translationFrom / translationBlockHashes into frontmatter. */
-function withTranslationMeta(localizedMdx: string, englishMdx: string, enRel: string): string {
+export function withTranslationMeta(localizedMdx: string, englishMdx: string, enRel: string): string {
   const meta = translationMeta(englishMdx, enRel);
-  return localizedMdx.replace(/^---\n/, `---\n${meta}\n`);
+  // Keep the template's title and other page fields ahead of translation metadata.
+  const end = localizedMdx.indexOf("\n---\n", 4);
+  if (!localizedMdx.startsWith("---\n") || end < 0) {
+    throw new Error(`Missing generated frontmatter for ${enRel}`);
+  }
+  return `${localizedMdx.slice(0, end)}\n${meta}${localizedMdx.slice(end)}`;
 }
 
 // The script half. Guarded so the helpers above can be imported by

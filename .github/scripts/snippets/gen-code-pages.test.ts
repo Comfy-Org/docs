@@ -29,6 +29,7 @@ import {
   renderPage,
   renderProvidersPage,
   servingProvidersSection,
+  withTranslationMeta,
   type Spec,
 } from "./gen-code-pages.ts";
 import {
@@ -1243,6 +1244,15 @@ describe("locale-aware code page generation", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test("translation metadata follows the original title and page fields", () => {
+    const header = ['title: "模型"', 'description: "模型说明"', 'sidebarTitle: "模型"'].join("\n");
+    const mdx = `---\n${header}\n---\n\n正文\n---\n更多内容\n`;
+    const result = withTranslationMeta(mdx, "---\ntitle: Model\n---\n\nBody", "models.mdx");
+    expect(result.startsWith(`---\n${header}\ntranslationSourceHash: `)).toBe(true);
+    expect(result).toContain("translationFrom: models.mdx");
+    expect(result.endsWith("---\n\n正文\n---\n更多内容\n")).toBe(true);
   });
 
   test("catalog counts and modality changes need no translations", () => {
