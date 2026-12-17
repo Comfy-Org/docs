@@ -309,3 +309,30 @@ test("dedenting ends nested list labels and unclosed continuation fences", () =>
     expect(checkLinkBoundaries(text, text + "에").text).toBe(block + out + linked + "에");
   }
 });
+
+test("fence-like lines in metadata, comments and JSX attributes cannot hide following links", () => {
+  for (const region of ["---\ndescription: |\n  ~~~\n---", "<!--\n~~~\n-->", "{/*\n```\n*/}", '<Card text="\n~~~\n" />']) {
+    const source = region + "\n" + url;
+    expect(() => protectProseUrls(source, source + "/wrong")).toThrow();
+    expect(checkLinkBoundaries(source, source + "에").text).toBe(region + "\n" + linked + "에");
+  }
+});
+
+test("tabs preserve heading, thematic break and list fence boundaries", () => {
+  for (const boundary of ["##\tHeading", "*\t*\t*", "_\t_\t_"]) {
+    const source = "[unfinished\n" + boundary + "\n<" + url + ">](/guide)";
+    expect(() => protectProseUrls(source, source.replace(url, url + "/wrong"))).toThrow();
+  }
+  for (const opener of ["- item\n\t", "1.\t", "-\t"]) {
+    const block = opener + "~~~\n\t" + url + "\n\t~~~\n";
+    expect(protectProseUrls(block + url, block + url)).toBe(block + linked);
+  }
+});
+
+test("list indentation stays on its own side of quote markers and uses tab stops", () => {
+  for (const [open, next] of [["  - > ", "    > "], [">   - ", ">     "], ["1.\t", "    "], ["1.  ", "\t"]] as const) {
+    const block = open + "~~~text\n" + next + url + "\n" + next + "~~~\n";
+    expect(protectProseUrls(block + url, block + url)).toBe(block + linked);
+    expect(checkLinkBoundaries(block, block.replace(url, url + "에")).issues).toEqual([]);
+  }
+});

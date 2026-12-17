@@ -3,18 +3,31 @@
 type Url = { start: number; end: number; value: string; kind: "bare" | "angle" | "destination" };
 export type LinkIssue = { line: number; message: string; fixable: boolean };
 
+const fenceOpener = /^(?<prefix>(?:[ \t]*>|[ \t]*(?:[-+*]|\d{1,9}[.)])(?=[ \t]))*[ \t]*)(?<fence>`{3,}(?!`)(?=[^`\n]*$)|~{3,})[^\n]*(?:\n|$)/m;
+
+function expandTabs(line: string): string {
+  if (!line.includes("\t")) return line;
+  let column = 0;
+  return line.split("\t").map((part, i) => {
+    const spaces = i ? 4 - column % 4 : 0;
+    column += spaces + part.length;
+    return " ".repeat(spaces) + part;
+  }).join("");
+}
+
 // An empty marker or noninitial number cannot interrupt plain prose. At
 // sibling indentation it can start a new item, even after a quoted list.
-function* blockStarts(text: string) {
+function* blockStarts(text: string, start: number): Generator<{ start: number; indent: number }, void, number | undefined> {
   let depth = 0;
   const lists: number[] = [];
   let paragraph = false;
-  let skipTo = 0;
+  let skipTo = start;
   for (const line of text.matchAll(/^(?<!\r)[^\r\n]*/gm)) {
     if (line.index < skipTo) continue;
-    const quote = /^(?:[ \t]*>[ \t]?)+/.exec(line[0])?.[0] ?? "";
+    const expanded = expandTabs(line[0]);
+    const quote = /^(?: *> ?)+/.exec(expanded)?.[0] ?? "";
     const level = quote.replace(/[ \t]/g, "").length;
-    const content = line[0].slice(quote.length).replace(/\t/g, "    ");
+    const content = expanded.slice(quote.length);
     const body = content.trimStart();
     const indent = content.length - body.length;
     const container = level > 0 && level !== depth;
@@ -33,14 +46,9 @@ function* blockStarts(text: string) {
     }
     if (marker && item) lists.push(indent + marker[0].length);
 
-    const opener = /^((?:[ \t]*>|[ \t]*(?:[-+*]|\d{1,9}[.)])(?=[ \t]))*[ \t]*)(`{3,}(?!`)(?=[^`]*$)|~{3,})/.exec(line[0]);
-    if (opener) {
-      const start = line.index + line[0].length;
-      const after = start + (text[start] === "\r" ? 2 : 1);
-      skipTo = fenceEnd(text, Math.min(after, text.length), opener[1]!, opener[2]!, lists.at(-1) ?? 0);
-    }
+    const opener = fenceOpener.test(line[0]);
     if (container || block || item || opener || !paragraph) {
-      yield { start: line.index, end: opener ? skipTo : line.index };
+      skipTo = (yield { start: line.index, indent: lists.at(-1) ?? 0 }) ?? 0;
     }
     paragraph = !opener && !!body && !heading && !(item && marker && marker[0] === body);
     if (level || block || item) depth = level;
@@ -51,7 +59,9 @@ function* blockStarts(text: string) {
 // quote or list ends, even if no closing delimiter was supplied.
 function fenceEnd(text: string, start: number, prefix: string, fence: string, listIndent: number) {
   const closing = new RegExp("^" + fence[0] + "{" + fence.length + ",}[ \\t]*$");
-  const containers: string[] = prefix.match(/>|(?:[-+*]|\d{1,9}[.)])[ \t]+/g) ?? [];
+  // Include leading indentation with its list marker, before any nested quote.
+  const containers = Array.from(expandTabs(prefix).matchAll(/> ?| *(?:[-+*]|\d{1,9}[.)]) +/g),
+    ([part]) => part.startsWith(">") ? ">" : part);
   // A continuation fence can inherit indentation without repeating a marker.
   const explicit = containers.reduce((n, token) => n + (token === ">" ? 0 : token.length), 0);
   if (listIndent > explicit) containers.push(" ".repeat(listIndent - explicit));
@@ -59,7 +69,7 @@ function fenceEnd(text: string, start: number, prefix: string, fence: string, li
   lines.lastIndex = start;
   while (lines.lastIndex < text.length) {
     const line = lines.exec(text)!;
-    let body = line[0].replace(/\r?\n$/, "");
+    let body = expandTabs(line[0].replace(/\r?\n$/, ""));
     for (const container of containers) {
       if (container === ">") {
         const quote = /^[ \t]*>[ \t]?/.exec(body);
@@ -76,6 +86,7 @@ function fenceEnd(text: string, start: number, prefix: string, fence: string, li
 }
 
 const tokens = new RegExp([
+  fenceOpener,
   /<!--[\s\S]*?-->|\{\/\*[\s\S]*?\*\/\}/,
   /(?<!`)(?<ticks>`+)(?!`)(?:[^\n]|\n(?![ \t]*(?:\r?\n|`{3,}|~{3,})))*?(?<!`)\k<ticks>(?!`)/,
   /<(?<angle>https?:\/\/[^\s<>]+)>/,
@@ -124,20 +135,26 @@ function urls(text: string): Url[] {
   // Track open labels rather than jumping over them. A linked image has two
   // destinations. Bare URLs and angle autolinks in labels are display text.
   const labels: number[] = [];
-  const blocks = blockStarts(text);
+  const blocks = blockStarts(text, start);
   let next = blocks.next().value;
   let match;
   while ((match = scanner.exec(text))) {
-    const { angle, open, close, ref, bare, ticks } = match.groups!;
-    let skipTo = 0;
-    while (next && next.start <= match.index) {
-      skipTo = next.end;
+    const { angle, open, close, ref, bare, ticks, prefix, fence } = match.groups!;
+    while (next && next.start < match.index) {
       labels.length = 0;
       next = blocks.next().value;
     }
-    if (skipTo > match.index) {
-      scanner.lastIndex = skipTo;
+    // Only the tokenizer can open a fence. A preceding comment or JSX tag
+    // may already have consumed a line that looks like an opener.
+    if (fence) {
+      scanner.lastIndex = fenceEnd(text, scanner.lastIndex, prefix!, fence, next ? next.indent : 0);
+      labels.length = 0;
+      next = blocks.next(scanner.lastIndex).value;
       continue;
+    }
+    if (next && next.start === match.index) {
+      labels.length = 0;
+      next = blocks.next().value;
     }
     if (ticks && next && scanner.lastIndex > next.start) {
       // This opener has no closer in its block. Rescan the following prose.
