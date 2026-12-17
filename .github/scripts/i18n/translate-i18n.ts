@@ -915,7 +915,10 @@ async function translateChunkedFile(
         `    [FAIL] Block ${blockTag}: truncated or invalid (finish_reason=${blockResult.finishReason ?? "n/a"}); leaving pending`
       );
       slot.content = existingBlock.trim() ? existingBlock : enBlock.content;
-      if (oldBlockHashes[slot.label]) {
+      if (oldBlockHashes[slot.label] === enBlockHashes[slot.label]) {
+        // Keep the previous translation and its position, but retry on the next ordinary run.
+        hashesForMeta[slot.label] = "pending";
+      } else if (oldBlockHashes[slot.label]) {
         hashesForMeta[slot.label] = oldBlockHashes[slot.label]!;
       } else {
         delete hashesForMeta[slot.label];

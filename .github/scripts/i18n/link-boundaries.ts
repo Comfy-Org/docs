@@ -6,26 +6,75 @@ export type LinkIssue = { line: number; message: string; fixable: boolean };
 // Skip literal MDX contexts before looking for prose URLs. Consume complete
 // links so a URL used as the label isn't counted as a second destination.
 const tokens = new RegExp([
-  /^[ \t]*(?<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\k<fence>[ \t]*\r?$/,
+  /^[ \t]*(?<backticks>`{3,})(?!`)[^\n]*\n[\s\S]*?^[ \t]*\k<backticks>`*[ \t]*\r?$/,
+  /^[ \t]*(?<tildes>~{3,})(?!~)[^\n]*\n[\s\S]*?^[ \t]*\k<tildes>~*[ \t]*\r?$/,
   /<!--[\s\S]*?-->|\{\/\*[\s\S]*?\*\/\}/,
-  /(?<ticks>`+)[^`]*?\k<ticks>/,
+  /(?<!`)(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)/,
   /<(?<angle>https?:\/\/[^\s<>]+)>/,
   /<\/?[A-Za-z][\w.:-]*(?:\s+(?:"[^"]*"|'[^']*'|[^"'<>])*)?\/?>/,
-  /\[[^\]\n]*\]\((?<link>https?:\/\/(?:[^\s()]|\([^()]*\))+)(?:\s+["'][^\n]*?["'])?\)/,
   /^[ \t]*\[[^\]\n]+\]:[ \t]*(?<ref>https?:\/\/\S+)/,
+  /(?<label>\[)/,
   /(?<bare>https?:\/\/(?:(?!(?<![=/])https?:\/\/)[^\s<>`"'()\[\]]|\([^()\s]*\))+)/,
 ].map((pattern) => pattern.source).join("|"), "gm");
+
+// Read the entire label before looking at the destination. A URL in the
+// label or optional title is display text, even for a relative or mailto link.
+function inlineLink(text: string, start: number) {
+  let depth = 1;
+  let pos = start + 1;
+  for (; pos < text.length && depth; pos++) {
+    if (text[pos] === "\\") pos++;
+    else if (text[pos] === "[") depth++;
+    else if (text[pos] === "]") depth--;
+    else if (text[pos] === "\n" && text[pos + 1] === "\n") return;
+  }
+  if (text[pos] !== "(") return;
+  pos++;
+  while (/\s/.test(text[pos] ?? "")) pos++;
+  const angle = text[pos] === "<";
+  if (angle) pos++;
+  const from = pos;
+  for (; pos < text.length; pos++) {
+    const ch = text[pos]!;
+    if (ch === "\\") { pos++; continue; }
+    if (angle) {
+      if (ch === ">") break;
+      if (ch === "\n" || ch === "<") return;
+    } else {
+      if (/\s/.test(ch) || (ch === ")" && !depth)) break;
+      if (ch === "(") depth++;
+      if (ch === ")") depth--;
+    }
+  }
+  if (depth || pos >= text.length) return;
+  const destination = text.slice(from, pos);
+  const tail = /(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\([^()]*\)))?\s*\)/y;
+  tail.lastIndex = pos + (angle ? 1 : 0);
+  if (!tail.test(text)) return;
+  return { destination, end: tail.lastIndex };
+}
 
 function urls(text: string): Url[] {
   if (!text.includes("://")) return [];
   const start = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(text)?.[0].length ?? 0;
   const found: Url[] = [];
-  for (const match of text.slice(start).matchAll(tokens)) {
-    const { angle, link, ref, bare } = match.groups!;
-    const value = angle ?? link ?? ref ?? bare?.replace(/[.,;:!?]+$/, "");
+  const scanner = new RegExp(tokens);
+  scanner.lastIndex = start;
+  let match;
+  while ((match = scanner.exec(text))) {
+    const { angle, label, ref, bare } = match.groups!;
+    if (label) {
+      const link = inlineLink(text, match.index);
+      if (!link) continue;
+      scanner.lastIndex = link.end;
+      if (/^https?:\/\//.test(link.destination)) {
+        found.push({ start: match.index, end: link.end, value: link.destination, bare: false });
+      }
+      continue;
+    }
+    const value = angle ?? ref ?? bare?.replace(/[.,;:!?]+$/, "");
     if (!value) continue;
-    const offset = start + match.index!;
-    found.push({ start: offset, end: offset + value.length, value, bare: !!bare });
+    found.push({ start: match.index, end: match.index + value.length, value, bare: !!bare });
   }
   return found;
 }

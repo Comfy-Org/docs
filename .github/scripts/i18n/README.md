@@ -155,7 +155,9 @@ pnpm translate:router:check          # offline Router locale freshness
 ## URL boundaries in translations
 
 Run `pnpm translate:check-links` to scan localized Markdown and MDX pages and
-snippets. The Link Validation workflow runs the same read-only check. It uses
+snippets. The read-only Translated Link Boundaries workflow checks changed localized files
+on pull requests. Changes to the checker or its workflow and pushes to main
+run the full scan. The checker uses
 English URLs to detect attached text, including full-width punctuation and
 Korean particles. It does not request external sites.
 

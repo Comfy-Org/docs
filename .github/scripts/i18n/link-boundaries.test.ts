@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkLinkBoundaries, protectProseUrls } from "./link-boundaries.ts";
-import { scanLinks } from "./check-link-boundaries.ts";
+import { auditScope, scanLinks } from "./check-link-boundaries.ts";
 
 const url = "https://platform.comfy.org/login";
 const linked = `[${url}](${url})`;
@@ -57,6 +57,7 @@ test("audit is read-only and repair is idempotent for pages and snippets", () =>
       writeFileSync(join(root, folder, "../page.mdx"), `[login](${url})`);
       writeFileSync(join(root, folder, "page.mdx"), `# 계정\n${url}에 접속`);
     }
+    expect(scanLinks(root, false, new Set(["ko/page.mdx"]))).toEqual({ checked: 1, fixed: 0, errors: 1 });
     expect(scanLinks(root, false)).toEqual({ checked: 2, fixed: 0, errors: 2 });
     expect(scanLinks(root, true)).toEqual({ checked: 2, fixed: 2, errors: 0 });
     expect(scanLinks(root, true)).toEqual({ checked: 2, fixed: 0, errors: 0 });
@@ -90,6 +91,82 @@ test("translation CLI delimits bare links and refuses a changed destination befo
     response = response.replace(url, url + "/changed");
     expect(await run()).toBe(1);
     expect(readFileSync(path, "utf8")).toBe(good);
+  } finally {
+    server.stop(true);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 15000);
+
+test("strict mode respects link labels, destinations and titles as a unit", () => {
+  for (const text of [
+    `[${url}](/guide)`, `[guide](/guide "${url}")`, `[${url}](mailto:help@example.org)`,
+    `[Flux.1 [dev]：](${url})`, `[outer [inner [link]]](${url} 'title')`,
+    `[nested](${url}/a_(b_(c)))`, `![docs [preview]](${url})`, `[label](<${url}>)`,
+  ]) expect(protectProseUrls(text, text)).toBe(text);
+  expect(() => protectProseUrls(`[Flux [dev]](${url})`, "[Flux [dev]](https://wrong.org)")).toThrow();
+});
+
+test("a longer fence ends the code block and exposes subsequent prose", () => {
+  for (const char of ["~", "`"]) {
+    const fence = char.repeat(4);
+    const block = [fence + "js", char.repeat(3), char.repeat(5) + " text",
+      char === "~" ? "````" : "~~~~", url, char.repeat(5) + "  "].join("\n");
+    const source = [block, url, block].join("\n");
+    expect(protectProseUrls(source, source)).toBe([block, linked, block].join("\n"));
+    expect(() => protectProseUrls(source, [block, url + "/wrong", block].join("\n"))).toThrow();
+  }
+});
+
+test("inline code spans close only on a matching run of backticks", () => {
+  const example = "``a `b` " + url + " ``` c``";
+  expect(protectProseUrls(example + " " + url, example + " " + url)).toBe(example + " " + linked);
+});
+
+test("PR checks scope to changed files unless the checker changed", () => {
+  expect(auditScope(["ko/a.mdx", "snippets/zh/test.md"])).toEqual(new Set(["ko/a.mdx", "snippets/zh/test.md"]));
+  expect(auditScope([".github/scripts/i18n/link-boundaries.ts"])).toBeUndefined();
+  expect(auditScope([".github/workflows/translated-link-boundaries.yml"])).toBeUndefined();
+});
+
+test("an ordinary run retries only the rejected section after a forced refresh", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "retry-links-"));
+  const requests: string[] = [];
+  let corrupt = false;
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const { messages } = await request.json();
+      const source = messages.at(-1).content.split("=== English Source ===\n")[1]
+        .split("\n\n=== ")[0].split("\n\nTranslate/update")[0].trim();
+      requests.push(source);
+      const content = corrupt ? source.replace(url, url + "/wrong") : source;
+      return Response.json({ choices: [{ message: { content }, finish_reason: "stop" }] });
+    },
+  });
+  try {
+    cpSync(import.meta.dir, join(cwd, ".github/scripts/i18n"), { recursive: true });
+    const paragraph = "Read the documentation for this example. ".repeat(45);
+    const source = `---\ntitle: Account\ndescription: Learn how to access your account and sign in securely.\n---\n\n## Login\n\n[Login](${url})\n\n${paragraph}\n\n## Help\n\n${paragraph}\n`;
+    writeFileSync(join(cwd, "guide.mdx"), source);
+    const run = (...flags: string[]) => Bun.spawn(
+      ["bun", ".github/scripts/i18n/translate-i18n.ts", "--pages-only", "--lang", "ko", ...flags, "guide.mdx"],
+      { cwd, stdout: "ignore", stderr: "ignore", env: {
+        PATH: process.env.PATH, TRANSLATE_API_KEY: "test", TRANSLATE_API_MODEL: "test",
+        TRANSLATE_API_BASE_URL: server.url.origin,
+      } }
+    ).exited;
+    expect(await run()).toBe(0);
+    corrupt = true;
+    expect(await run("--force")).toBe(1);
+    const saved = () => readFileSync(join(cwd, "ko/guide.mdx"), "utf8");
+    expect(saved()).toContain(`[Login](${url})`);
+    expect(saved()).toContain('"Login": pending');
+    requests.length = 0;
+    corrupt = false;
+    expect(await run()).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toContain("## Login");
+    expect(saved()).not.toContain('"Login": pending');
   } finally {
     server.stop(true);
     rmSync(cwd, { recursive: true, force: true });

@@ -296,6 +296,15 @@ export function proseTranslationLooksBad(
   lang?: string
 ): string | null {
   if (!translated || !translated.trim()) return "empty translation";
+  // Hard failures must win over length and punctuation warnings. Only the
+  // former prevent persistence after the retry budget is exhausted.
+  try {
+    protectProseUrls(english, translated);
+  } catch (error) {
+    return (error as Error).message;
+  }
+  const bt = backtickLiteralsChanged(english, translated);
+  if (bt) return bt;
   const enTrim = english.trimEnd();
   const trTrim = translated.trimEnd();
   if (!hasDanglingTail(enTrim) && hasDanglingTail(trTrim)) {
@@ -311,13 +320,6 @@ export function proseTranslationLooksBad(
       return `suspiciously short (${trTrim.length} vs ${enTrim.length} English chars)`;
     }
   }
-  try {
-    protectProseUrls(english, translated);
-  } catch (error) {
-    return (error as Error).message;
-  }
-  const bt = backtickLiteralsChanged(english, translated);
-  if (bt) return bt;
   return null;
 }
 

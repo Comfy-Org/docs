@@ -273,3 +273,21 @@ describe("external links in localized Router prose", () => {
     expect(proseTranslationLooksBad(url, url + "/other", "zh")).toContain("external URL");
   });
 });
+
+test("soft warnings cannot hide a dropped URL on a cache fill retry", async () => {
+  const root = mkdtempSync(join(tmpdir(), "prose-missing-url-"));
+  try {
+    const source = "Read https://example.org/documentation for details.";
+    let attempts = 0;
+    const result = await fillProseCache("zh", [source], async () => {
+      attempts++;
+      return "请阅读，";
+    }, root);
+    expect(attempts).toBe(2);
+    expect(result.filled).toBe(0);
+    expect(loadProseCache("zh", root)[proseCacheKey("zh", source)]).toBeUndefined();
+    expect(result.warnings.join(" ")).toContain("Missing external URL");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
