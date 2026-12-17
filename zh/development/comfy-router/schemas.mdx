@@ -1,52 +1,272 @@
 ---
 title: "Comfy Router 模型 schema 与结果"
 sidebarTitle: "Schema 与结果"
-description: "获取 Router 模型的 OpenAPI 输入与输出 schema，用 ETag 缓存它，并读取模型的原生结果形状。"
-translationSourceHash: 9b69e6fc
+description: "获取 Router 模型的 OpenAPI 输入与输出 schema，用 ETag 缓存它，并读取包含 URL、base64 数据或二进制字节的结果。"
+translationSourceHash: e5781dbb
 translationFrom: development/comfy-router/schemas.mdx
+translationBlockHashes:
+  "_intro": 50f7f877
+  "Before you start": 75cd9291
+  "Fetch a model's schema": 7285cd4f
+  "Cache a schema": 4042e580
+  "Read the result": 3180ca3e
+  "Next": 1220c5ef
 ---
+你可以获取任何 Comfy Router 模型的请求和结果形状，例如 Flux 图像模型或 ElevenLabs 语音模型。每个模型接受其自身的原生请求体，并返回其自身的原生结果。Router 会将每个模型的请求和结果形状发布为独立的 OpenAPI 文档。在构建请求之前获取该文档，将其缓存，并使用它来读取调用返回的结果。
 
-每个 Router 模型都接受自己原生的请求体，并返回自己原生的结果。阅读模型的 schema 即可同时了解这两者。
+## 开始之前
 
-## 读取输入与输出 schema
+本页的示例在终端中调用 Comfy Router，因此你需要：
 
-每个模型都暴露一份独立的 OpenAPI 文档：
+- **在 `COMFY_API_KEY` 中设置 Comfy API 密钥**：在[快速入门](/zh/development/comfy-router/quickstart#create-an-api-key)中创建。使用 `export` 导出的变量只在当前终端会话中有效。请将 `export` 行添加到你的 shell 档案中以便保留。
+- **一个兼容 Bash 且装有 `curl` 与 `jq` 的终端**：示例中两者都会用到。
+
+## 获取模型的 Schema
+
+Schema 告诉你模型接受哪些字段以及返回什么，并且获取它不会消耗积分。获取 Schema 是一个安全的首个请求，因为它还能确认你的 API 密钥有效。
+
+将 `/openapi.json` 追加到模型 ID 后面：
 
 ```bash
 curl --dump-header schema-headers.txt \
+  -o flux-2-pro.openapi.json \
   -H "X-API-Key: $COMFY_API_KEY" \
   https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json
 ```
 
-在模型 operation 中，`requestBody` 描述输入，而在已编写输出 schema 的情况下，`200` 响应描述输出。输入验证与输出文档是两回事：Router 会依据其输入 schema 进行验证，但不会依据输出 schema 验证返回的提供商结果。
+当请求成功时，响应为 `200`，得到的是一个 OpenAPI 文档，其 `info.title` 为模型 ID。`401` 表示密钥缺失或无效。`404` 且带有 `X-Comfy-Error-Type: model_not_found` 表示该 ID 未指向任何模型。
 
-不仅要检查输出媒体类型，还要检查它的字段。若输出 schema 尚未编写，其媒体类型可能是 `*/*`，并且有些模型返回二进制数据而非 JSON。
+该文档描述了一个操作，`POST /v2/models/{provider}/{model}`：
 
-### 缓存 schema
+- **`requestBody`**：输入。Router 在调用提供商之前会依据此 schema 验证你的请求。
+- **`200` 响应**：输出。Router 不会依据此 schema 验证提供商返回的结果，因此该 schema 描述的是提供商发送的内容。
 
-保存 schema 及其 `ETag`。在之后获取 schema 时，通过 `If-None-Match` 传入该 ETag。`304` 没有响应体；保留缓存的文档即可。`200` 会提供一份替换的文档和 ETag。
+以下摘自 `bfl/flux-2-pro` 文档的内容经过删减，只保留两个输入字段和输出的媒体类型：
 
-```bash
-curl -H "X-API-Key: $COMFY_API_KEY" \
-  -H 'If-None-Match: "previous-etag-value"' \
-  https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json
+```json
+{
+  "openapi": "3.0.2",
+  "info": { "title": "bfl/flux-2-pro" },
+  "paths": {
+    "/v2/models/bfl/flux-2-pro": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["prompt"],
+                "properties": {
+                  "prompt": { "type": "string", "description": "Text description of the image to generate." },
+                  "output_format": { "type": "string", "enum": ["jpeg", "png"], "default": "jpeg" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "content": { "application/json": { "schema": { "...": "..." } } } }
+        }
+      }
+    }
+  },
+  "x-comfy-router-model-id": "bfl/flux-2-pro",
+  "x-comfy-input-schema-authored": true,
+  "x-comfy-output-schema-authored": true,
+  "x-comfy-router-input-modalities": ["text", "image"],
+  "x-comfy-router-output-modalities": ["image"]
+}
 ```
 
-schema 路由使用 `Cache-Control: private, must-revalidate`。请勿将需要认证的响应放入共享缓存。此 ETag/304 行为仅适用于 schema 端点。
+### 读取 Router 扩展字段
 
-## 验证与回退 schema
+文档根部的 `x-comfy-*` 字段告诉你仅凭 schema 本身无法得知的信息。使用以下命令打印它们：
 
-已编写的输入 schema 会在调用提供商之前，用 `422` 和 `detail[]` 数组拒绝无效字段。请查看 `loc` 中的字段路径；参见[验证错误](/zh/development/comfy-router/errors#验证错误)。
+```bash
+jq 'with_entries(select(.key | startswith("x-comfy-")))' flux-2-pro.openapi.json
+```
 
-有些 schema 接受任意 JSON 对象，并设置 `x-comfy-input-schema-authored: false`。Router 会转发这些请求而不做模型特定的验证，因此提供商仍可能拒绝它们。
+| 字段 | 含义 |
+| --- | --- |
+| `x-comfy-router-model-id` | 文档所描述的模型 ID，这样保存的副本仍然能标明其模型。 |
+| `x-comfy-input-schema-authored` | 当 Comfy 为该模型编写了输入 schema 时为 `true`。当输入是接受任意 JSON 对象的宽松后备时为 `false`。 |
+| `x-comfy-output-schema-authored` | 输出 schema 的同一标记。请单独读取：一个模型可能有已编写的输入和未编写的输出。 |
+| `x-comfy-router-input-modalities` | 文档中记录的该模型可接受的媒体种类：`text`、`image`、`video`、`audio` 或 `3d`。 |
+| `x-comfy-router-output-modalities` | 模型返回的媒体种类，取值同上。第一项是主输出，因此同时返回音轨的视频模型会列出 `["video", "audio"]`。 |
+| `x-comfy-router-alt-providers` | 仅出现在同时由其他提供商提供的模型上。每一项包含一个 `provider` 名称，以及（若有）该提供商自有文档的 `model_id`。 |
+| `x-comfy-router-alias-of` | 仅出现在某个模型由另一提供商提供的副本上。它指明该副本所对应的原生模型。 |
+| `x-comfy-router-alias-provider` | 与 `x-comfy-router-alias-of` 一同出现。它指明提供该副本的提供商。 |
+
+请使用 `x-comfy-router-input-modalities`，而不是请求 schema，来查看模型接受哪些媒体。同级模型共用请求 schema，因此某个 schema 可能接受该模型会忽略的媒体种类。
+
+### 检查 schema 是否已编写
+
+只有当 Comfy 编写了某个输出 schema 时，该输出 schema 才存在。目录中的每个模型都会以 `200` 响应此路由，尚未编写 schema 的模型会得到一个宽松的文档，而不是 `404`。在依赖 schema 之前，请检查这两个标记：
+
+- **`x-comfy-input-schema-authored: true`**：依据 schema 构建请求。当 Router 在调用提供商之前以 `422` 拒绝该请求时，读取每个 `detail[]` 条目中 `loc` 里的字段路径。参见[验证错误](/zh/development/comfy-router/errors#validation-errors)。
+- **`x-comfy-input-schema-authored: false`**：自行检查请求。Router 会在不进行模型特定验证的情况下转发它，因此提供商仍可能拒绝它。
+- **`x-comfy-output-schema-authored: true`**：从 `200` 响应中读取结果的字段和媒体类型。
+- **`x-comfy-output-schema-authored: false`**：`200` 响应的键为 `*/*`，因此请按[读取结果](#读取结果)所示读取结果的 `Content-Type`。
+
+## 缓存 schema
+
+模型的 schema 很少发生变化，因此请获取一次，然后对你的副本进行重新验证，而不是在每次调用前都重新下载它。
+
+<Steps>
+  <Step title="保存 ETag">
+    保留你获取到的文档，并从保存的响应头中读取其 `ETag`：
+
+    ```bash
+    grep -i '^etag' schema-headers.txt
+    ```
+  </Step>
+  <Step title="在 If-None-Match 中发送它">
+    在之后的获取请求中，将该值放在 `If-None-Match` 中发送：
+
+    ```bash
+    curl -H "X-API-Key: $COMFY_API_KEY" \
+      -H 'If-None-Match: "previous-etag-value"' \
+      https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json
+    ```
+  </Step>
+  <Step title="根据状态码采取行动">
+    - **`304`**：响应没有正文。保留你缓存的文档。
+    - **`200`**：响应携带替代文档和一个新的 `ETag`。将两者都替换。
+  </Step>
+</Steps>
+
+该路由在两种响应中都会发送 `Cache-Control: private, max-age=300, must-revalidate`。请将文档存储在私有缓存中，切勿存储在共享缓存中，因为该请求是经过身份验证的。目录路由 `GET /v2/models` 和 `GET /v2/models/{provider}/{model}` 遵循相同的 `ETag` 和 `304` 规则。
 
 ## 读取结果
 
-Router 返回每个模型的终端结果形状。并不存在通用的图像、视频或文本信封：BFL 的图像输出使用 `result.sample`，而其他模型可能返回 URL 列表或内联字节。
+Router 返回每个模型的原生结果。不存在通用的图像、视频或文本封装结构，因此每个模型都把自己的输出放在各自的位置。文本模型返回提供商的 JSON 文档，因此请读取输出 schema 所指明的字段。媒体结果分为三种：
 
-部分资产 URL 由 Comfy 重新托管；其他则仍是提供商 URL 或内联字节。请查看[结果资产](/zh/development/comfy-router/reference#结果资产)，并及时下载会过期的资产。重放不会续期 URL。
+| 类型 | 判断方式 | 示例模型 | 操作 |
+| --- | --- | --- | --- |
+| 带 URL 的 JSON | 响应的 `Content-Type` 为 `application/json`。输出 schema 将该字段标记为 `format: uri`。 | `bfl/flux-2-pro` | 在每个 URL 过期之前下载它。 |
+| 带 base64 的 JSON | 响应的 `Content-Type` 为 `application/json`。输出 schema 将该字段描述为 base64 数据。 | `openai/gpt-image-1.5` | 将该字段解码为文件。 |
+| 二进制 | 响应的 `Content-Type` 是提供商的媒体类型（例如 `audio/mpeg`），而不是 `application/json`。输出 schema 以 `*/*` 为键，并带有 `format: binary`。 | `elevenlabs/eleven_v3` | 将响应体保存为文件。 |
+
+在解析响应体之前，先检查响应的 `Content-Type`。
+
+<Warning>
+  下面的每个示例都会运行模型并消耗 Comfy 积分。关于运行如何计费，请参阅[计费](/zh/development/comfy-router/billing)；关于每个模型的价格，请参阅 [router.comfy.org/pricing](https://router.comfy.org/pricing/)。
+</Warning>
+
+### 从 URL 结果下载文件
+
+`bfl/flux-2-pro` 会以 URL 形式将图像返回在 `result.sample` 中。
+
+<Steps>
+  <Step title="运行模型">
+    保存响应头和响应体：
+
+    ```bash
+    curl --dump-header run-headers.txt -o result.json \
+      -H "X-API-Key: $COMFY_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{"prompt": "A single red maple leaf on a plain white background."}' \
+      https://api.comfy.org/v2/models/bfl/flux-2-pro
+    ```
+
+    精简后的结果：
+
+    ```json
+    {
+      "id": "b2e0c1a4-0f2f-4a55-9f2e-2f9a1c0d4e77",
+      "status": "Ready",
+      "result": {
+        "sample": "https://example.invalid/bfl/flux-2-pro/sample.png",
+        "seed": 2784347701
+      }
+    }
+    ```
+  </Step>
+  <Step title="下载文件">
+    除非请求中将 `output_format` 设为 `png`，否则图像为 JPEG：
+
+    ```bash
+    curl -o leaf.jpeg "$(jq -r '.result.sample' result.json)"
+    ```
+  </Step>
+</Steps>
+
+拿到结果时就下载文件，而不要存储 URL，因为 URL 会过期：
+
+- Router 会将图像复制到 Comfy 存储，并把 `result.sample` 重写为 Comfy 托管的 URL，有效期最长为 24 小时。
+- 如果复制失败，该字段会保留提供商自己的 URL，它过期得更早。
+- 之后的轮询或重放可能返回剩余时间更短的 URL，而且重放不会续期。
+
+[结果资产](/zh/development/comfy-router/reference#result-assets) 列出了 Router 会复制哪些模型的文件。
+
+### 解码 base64 结果
+
+`openai/gpt-image-1.5` 以内联 base64 的形式将图像返回在 `data[].b64_json` 中。图像字节就在响应体里，因此不存在会过期的 URL。
+
+<Steps>
+  <Step title="运行模型">
+    ```bash
+    curl --dump-header run-headers.txt -o result.json \
+      -H "X-API-Key: $COMFY_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{"prompt": "a rocketship on a launchpad", "quality": "low", "size": "1024x1024"}' \
+      https://api.comfy.org/v2/models/openai/gpt-image-1.5
+    ```
+
+    精简后的结果：
+
+    ```json
+    {
+      "created": 1767225600,
+      "data": [{ "b64_json": "PGJhc2U2ND4=" }]
+    }
+    ```
+  </Step>
+  <Step title="解码第一张图像">
+    结果中的 `output_format` 字段指明图像编码：`png`、`webp` 或 `jpeg`。当请求未设置 `output_format` 时，该值为 `png`。
+
+    ```bash
+    jq -r '.data[0].b64_json' result.json | base64 --decode > rocketship.png
+    ```
+  </Step>
+</Steps>
+
+### 保存二进制结果
+
+`elevenlabs/eleven_v3` 返回原始音频字节而非 JSON，因此应把响应体写入文件，而不是解析它。
+
+<Steps>
+  <Step title="运行模型并保存响应体">
+    在同步路由上运行它：
+
+    ```bash
+    curl --dump-header run-headers.txt -o result.bin \
+      -H "X-API-Key: $COMFY_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{"inputs": [{"text": "Hello from Comfy Router.", "voice_id": "21m00Tcm4TlvDq8ikWAM"}]}' \
+      https://api.comfy.org/v2/models/elevenlabs/eleven_v3
+    ```
+  </Step>
+  <Step title="读取媒体类型">
+    ```bash
+    grep -i '^content-type' run-headers.txt
+    ```
+
+    诸如 `audio/mpeg` 的值表示 `result.bin` 中存放的就是音频。
+  </Step>
+  <Step title="重命名文件">
+    为该文件加上与其媒体类型匹配的扩展名，例如 `audio/mpeg` 对应 `result.mp3`。
+  </Step>
+</Steps>
+
+<Note>
+  返回二进制字节的模型无法排队。[排队提交](/zh/development/comfy-router/queue) 会以 `403` 和 `X-Comfy-Error-Type: not_enabled` 拒绝它，并且不会扣除任何积分。请像本示例一样在同步路由上运行它。
+</Note>
 
 ## 下一步
 
+当你能够读取结果后，可以继续了解如何排队更长的运行、保留其文件，或处理失败情况：
+
 - [排队请求](/zh/development/comfy-router/queue)：提交一次运行，稍后再收集结果。
-- [错误与重试](/zh/development/comfy-router/errors)：处理失败，而不重复付费。
+- [保存输出](/zh/development/comfy-router/save-outputs)：将排队运行的文件保存在你的 Comfy Cloud 工作区中。
+- [错误与重试](/zh/development/comfy-router/errors)：处理失败，而无需重复付费。

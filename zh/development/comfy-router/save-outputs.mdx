@@ -1,0 +1,89 @@
+---
+title: "将 Comfy Router 输出保存到你的工作区"
+sidebarTitle: "保存输出"
+description: "在排队运行中使用 persist_outputs 保留 Comfy Router 输出，并了解结果 URL 的有效期，以及 Comfy 会保留哪些输入和输出。"
+translationSourceHash: 08fd1796
+translationFrom: development/comfy-router/save-outputs.mdx
+translationBlockHashes:
+  "_intro": 9cc2b875
+  "Save a run's outputs to your workspace": e9f9ef63
+  "Find saved outputs in your workspace": 8586f53e
+  "Handle a refused save": 7ed6a2a8
+  "Download results before their URLs expire": 3913e42f
+  "Know what Comfy keeps": 1e236a4f
+---
+当你通过 Comfy Router 运行模型时，结果通常会以链接指向已生成的文件，而不是直接包含这些文件，而且这些链接会过期。一个[排队请求](/zh/development/comfy-router/queue)的结果在请求完成之后可保持 24 小时可读，而文件链接可能更早过期。若要保留文件，请在收集结果时下载它们，或在提交运行任务时让 Router 将这些文件保存到你的 Comfy Cloud 工作区。
+
+<Note>
+  Router 只会为结果中带有已生成文件链接的模型保存文件：
+
+  - **Black Forest Labs**：`bfl/flux-2-pro`、`bfl/flux-2-max`、`bfl/flux-pro-1.1`、`bfl/flux-pro-1.1-ultra`、`bfl/flux-kontext-pro`、`bfl/flux-kontext-max`、`bfl/flux-pro-1.0-expand` 和 `bfl/flux-pro-1.0-fill`。
+  - **xAI**：所有 `xai/*` Grok Imagine 图像和视频模型。
+  - **HeyGen**：`heygen/starfish`。
+
+  对于任何其他模型，运行会照常完成，并且不会保存任何内容。
+</Note>
+
+## 将一次运行的输出保存到你的工作区
+
+保存操作会将本次运行生成的文件复制到你的工作区资产中，这样这些文件不会随结果链接一起过期。你在排队提交时请求该操作，因此需要与[排队请求](/zh/development/comfy-router/queue#before-you-start)相同的设置。在排队提交的 URL 中添加 `persist_outputs=true`，并发送与不带该参数时相同的请求体：
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests?persist_outputs=true" \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "a red teapot on a windowsill, morning light"}'
+```
+
+Router 会返回 `201`，并给出与任何排队提交相同的句柄。按照[排队请求](/zh/development/comfy-router/queue#check-the-status)中的说明跟踪该请求。保存不会改变本次运行的计费。有关价格和积分数量，请参阅 [Comfy Router 定价](https://router.comfy.org/pricing/)。
+
+发送该选项时，请记住以下规则：
+
+- `persist_outputs` 仅接受 `true` 或 `false`。任何其他值都会以 `400` 和 `invalid_input` 被拒绝。省略它等同于 `false`。
+- 只有排队提交接受该选项。同步路由 `POST /v2/models/{provider}/{model}` 会以 `400` 和 `invalid_input` 拒绝 `persist_outputs=true`，并且不运行任何内容。
+- 使用相同 `Idempotency-Key` 的重试必须发送与原始请求相同的 `persist_outputs` 值。不同的值会以 `409` 被拒绝。
+
+## 在工作区中查找已保存的输出
+
+Router 会在请求完成后将文件保存到你的密钥所对应工作区的资产中。每个文件都是一个输出资产：
+
+- **名称**：按文件在结果中出现的顺序依次为 `output-1`、`output-2` 等，并带有与文件匹配的扩展名，例如 `output-1.png`。
+- **标签**：`source:router-api`。
+- **元数据**：一个 `router` 对象，其中包含 `model`、`request_id` 和 `output_index`，以便你将资产与其请求匹配。
+
+若要列出已保存的文件，请使用同一个 API 密钥，通过 Comfy Cloud 资产 API 按该标签过滤工作区中的资产：
+
+```bash
+curl "https://cloud.comfy.org/api/assets?include_tags=source:router-api" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+列表默认每页返回 20 个资产，最新在前。当响应包含 `has_more: true` 时，通过添加 `offset`（例如 `&offset=20`，然后 `&offset=40`）请求下一页，直到 `has_more` 为 `false`。你可以使用 `limit` 提高每页大小，最大为 500。偏移分页并非快照：如果在翻页过程中某个资产被删除，后续页面会发生偏移，并可能跳过一项资产。当你需要获取全部资产时，请从头重新列出。列表中还会包含更早请求保存的文件，因此请通过资产 `router` 元数据中的 `request_id` 将每个资产与此请求匹配。
+
+Router 每次请求最多保存 16 个文件，每个文件最大可为 512 MiB。已保存的资产没有过期日期，因此会一直保留在工作区中，直到你将其删除。
+
+状态读取和结果不会反馈保存是否成功，也不包含资产 ID。要确认保存情况，请列出工作区中的资产。请求读取为 `COMPLETED` 后，保存仍可能正在进行，因此如果你在收集结果后立即发现没有资产带有该请求的 `request_id`，请先等待并再次列出，然后再认定保存失败。保存失败不会改变请求的状态、费用或你收集的结果，因此请照常收集结果；如果工作区中缺失这些文件，请下载它们。
+
+## 处理被拒绝的保存
+
+Router 在将请求排队之前会检查 `persist_outputs=true`，因此被拒绝的提交不会排队，也不会产生费用：
+
+- **`403`（`persist_outputs_forbidden`）**：工作区已启用零数据保留，因此无法保存输出。请不带 `persist_outputs` 重新提交，以便在不保存的情况下运行请求；或向工作区管理员咨询该工作区的保留设置。
+- **`503`（`service_unavailable`）**：Router 尚无法确认工作区的保留设置。请稍等片刻后重试提交。
+
+## 在 URL 过期之前下载结果 {#download-results-before-their-urls-expire}
+
+结果的文件 URL 有效期没有结果本身那么长。Router 会将部分模型的文件复制到 Comfy 存储，并在结果中放入一个已签名的 Comfy URL。该 URL 自 Router 签名起最长有效 24 小时，而部分模型（例如 `minimax/*`）的有效期为 12 小时。由提供商托管的 URL 则遵循提供商自身的过期时间，可能短得多。
+
+对于排队中的请求，如果结果仍持有提供商的 URL，则只能在请求完成后的 5 分钟内收集。之后，收集操作会返回 `410`，并附带 `result_expired`。
+
+请在收集结果时下载每个文件，而不是保存 URL。[结果资产](/zh/development/comfy-router/reference#result-assets) 列出了 Router 会复制哪些模型的文件，以及每个 URL 的有效期。
+
+## 了解 Comfy 会保留哪些内容
+
+Comfy 仅在运行请求以及将结果返回给你所需的时长内，保留排队请求的输入和结果:
+
+- **输入与结果**: 请求完成后，Router 会将它们保留 24 小时。之后，Router 会将两者都清除。状态读取仍会返回响应，而 collect 会返回 `410` 并附带 `result_expired`。
+- **零数据保留**: 如果你的工作区启用了零数据保留，Router 会在请求完成时清除该排队请求的输入。结果会在你首次 collect 后 10 分钟起被清除；如果你从未 collect，则会在请求完成 1 小时后被清除。请在首次 collect 时在你自己一侧保存结果。
+- **已保存的资产**: 你通过 `persist_outputs` 保存的文件会一直保留在工作区中，直到你将其删除。

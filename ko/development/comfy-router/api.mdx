@@ -1,49 +1,231 @@
 ---
-title: "Comfy Router API 개요"
-sidebarTitle: "개요"
-description: "Comfy Router API의 작동 방식: 모델 ID당 하나의 라우트이며, 검색, 스키마, 대기 중인 요청, 오류, 결제에 대한 가이드를 제공합니다."
-translationSourceHash: cb493feb
+title: "Comfy Router의 작동 방식"
+sidebarTitle: "Router의 작동 방식"
+description: "Comfy Router를 통해 호스팅된 모델 호출: 모델 ID, 네이티브 요청 본문, 동기 및 대기 중 전달, 인증, 공급자 폴백, 결제."
+translationSourceHash: 86369627
 translationFrom: development/comfy-router/api.mdx
+translationBlockHashes:
+  "_intro": d29cca9a
+  "Call a model by its model ID": fd1ffe45
+  "Send the model's native request body": c7f7a20f
+  "Authenticate with an API key": 622f8a83
+  "Choose synchronous or queued delivery": 11acd143
+  "Know what happens when a provider fails": fc0e1929
+  "Pin a request to one provider": c14a34a1
+  "Pay for runs with Comfy Credits": 430b0e99
+  "Recover from a failed call": 13f00312
+  "Explore the Router guides": 359e5e67
 ---
+Comfy Router를 사용하면 `bfl/flux-2-pro`로 이미지를 생성하거나 Seedance 모델로 비디오를 생성하는 것과 같이, 호스팅된 이미지, 비디오, 오디오, 3D 및 텍스트 모델을 자체 코드에서 호출할 수 있습니다. 각 모델은 고유한 요청 형식을 유지합니다. 모델은 Comfy의 공급자에서 실행되므로 ComfyUI Instance나 GPU가 필요하지 않습니다. 모델, 순위 및 가격은 [router.comfy.org](https://router.comfy.org/)에서 찾아볼 수 있습니다. 이 페이지에서는 Router 요청의 구조, 인증 방법, 사용할 전달 모드, 공급자 장애 시 Router가 처리하는 방식, 그리고 실행 요금 청구 방식을 설명합니다.
 
-모델을 선택하고 스키마를 확인한 뒤 `POST /v2/models/{provider}/{model}`를 호출하세요. 라우트와 인증은 모든 모델에서 동일하게 유지됩니다. 각 모델은 자체 네이티브 요청 본문을 받고 자체 네이티브 결과를 반환합니다.
+## 모델 ID로 모델 호출
 
-## 가이드
+모든 Router 모델에는 `{provider}/{model}` 형식의 모델 ID가 있으며, `bfl/flux-2-pro`가 그 예입니다. 두 부분 모두 소문자입니다. 공급자 부분은 해당 모델의 소유 회사 이름을 나타내므로 문서 페이지 URL의 공급자 이름과 다를 수 있습니다. `bfl/flux-2-pro`의 문서 페이지는 `black-forest-labs` 아래에 있습니다.
+
+모델 ID가 라우트입니다. 모델을 실행하려면 다음으로 요청을 보냅니다:
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}
+```
+
+예를 들어 `POST https://api.comfy.org/v2/models/bfl/flux-2-pro`는 `bfl/flux-2-pro`를 실행합니다. 모델 ID는 카탈로그인 `GET /v2/models`의 `id` 필드에서 복사하거나 [Models](/ko/development/comfy-router/models)의 모델 페이지에서 복사하세요. 실시간 모델은 예외입니다. `realtime` 블록이 있는 카탈로그 항목은 대신 실시간 세션을 엽니다. [Realtime](/ko/development/comfy-router/realtime)에서 설명합니다.
+
+이제 모든 모델 호출이 어디로 가는지 알게 되었습니다. 하나의 호스트와 모델 ID별 하나의 라우트입니다.
+
+## 모델의 네이티브 요청 본문 전송
+
+Router는 모델을 공통 형식으로 감싸지 않습니다. 요청 본문은 모델 자체 공급자가 받는 JSON이며, 성공한 응답은 해당 공급자의 자체 결과입니다. 두 모델이 각각 다른 위치에 출력을 반환할 수 있으므로, 구문 분석하기 전에 각 모델의 결과 형태를 확인하세요.
+
+각 모델은 입력 및 출력 스키마를 OpenAPI 문서로 게시합니다. 모델의 경로에 `/openapi.json`을 추가해 가져올 수 있습니다. 예: `GET https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json`. Router는 공급자를 호출하기 전에 요청 본문을 동일한 입력 스키마와 대조하여 검사합니다.
+
+대부분의 모델은 JSON으로 응답합니다. 공급자가 파일로 응답하는 모델(예: `audio/mpeg`를 반환하는 오디오 모델)은 해당 바이트와 공급자 자체의 `Content-Type`으로 응답합니다. 본문을 JSON으로 디코딩하기 전에 응답 `Content-Type`을 확인하세요.
+
+공급자의 API가 요청 본문에서 모델을 이름으로 지정하는 경우, Router는 해당 필드를 경로에 있는 모델로 설정합니다. 다른 모델을 지정하는 본문은 `invalid_input`으로 거부됩니다.
+
+이제 무엇을 보내고 무엇이 돌아오는지 알게 되었습니다. [스키마와 결과](/ko/development/comfy-router/schemas)에서는 스키마와 결과를 읽는 방법을 보여 줍니다.
+
+## API 키로 인증
+
+Router는 Comfy 워크스페이스의 Comfy API 키로 모든 요청을 인증합니다. 퀵스타트에 나온 대로 [API 키 생성](/ko/development/comfy-router/quickstart#create-an-api-key)을 수행하세요. 키는 `comfyui-`로 시작합니다. `X-API-Key` 헤더에 전송하세요:
+
+```text
+X-API-Key: comfyui-...
+```
+
+Router는 `Authorization: Bearer comfyui-...` 형식의 키도 허용합니다. 요청이 두 헤더를 모두 전송하면 Router는 `X-API-Key`를 사용합니다.
+
+크레딧을 사용하기 전에 키가 작동하는지 확인하려면 [키 확인](/ko/development/comfy-router/quickstart#verify-your-key)에서 무료 호출을 실행하세요.
+
+## 동기식 또는 대기 중 전달 선택
+
+모든 모델은 두 경로에서 동일한 모델 ID와 동일한 요청 본문을 받습니다. 선택 기준은 코드가 결과를 얼마나 오래 기다리는지입니다.
+
+| | 동기식 | 대기 중 |
+| --- | --- | --- |
+| 경로 | `POST /v2/models/{provider}/{model}` | `POST /v2/models/{provider}/{model}/requests` |
+| 응답 | 모델의 결과, 동일한 연결에서 | `201`과 `request_id`, 그리고 실행을 폴링, 수집, 취소할 URL |
+| 응답 시점 | 실행이 완료될 때, 또는 기본값인 10분 이후 `504`와 `deadline_exceeded`로 | Router가 실행을 승인하는 즉시 |
+
+시간 제한 내에 완료되고 코드가 연결에서 기다릴 수 있으면 모델을 동기식으로 실행하세요. Router가 모델을 실행하고 결과로 응답합니다.
+
+다음 경우 요청을 실행 대기열에 넣으세요:
+
+- 실행이 동기식 경로가 연결을 유지하는 시간보다 오래 걸릴 수 있습니다.
+- 코드가 연결에서 기다릴 수 없습니다.
+- 한 프로세스가 실행을 제출하고 다른 프로세스가 수집합니다.
+
+일부 모델은 대기 중 경로에서만 실행됩니다. 이러한 모델에 대한 동기식 호출은 `403` 및 `not_enabled`로 거부되며, 오류의 `detail`에는 동일한 본문을 제출할 대기 중 경로가 명시됩니다.
+
+<Note>
+  대기 중 경로는 Comfy 워크스페이스에 속한 API 키가 필요합니다. 각 워크스페이스에는 자체 실행 대기열이 있기 때문입니다. 워크스페이스가 없는 키는 대기 중 경로에서 `403`과 `not_enabled`를 받습니다.
+</Note>
+
+두 경로 모두에서 직접 생성한 값(예: UUID)으로 `Idempotency-Key` 헤더를 보내세요. 24시간 이내에 동일한 키로 재시도해도 다시 과금되지 않습니다. Router는 첫 호출의 기록을 바탕으로 응답하며, 재생된 응답에는 `Idempotent-Replayed: true`가 포함됩니다.
+
+이제 어떤 경로가 호출에 맞는지 알게 되었습니다. [대기 중 요청](/ko/development/comfy-router/queue)에서는 대기 중인 실행을 제출, 폴링, 수집, 취소하는 방법을 보여 줍니다.
+
+## 공급자가 실패하면 어떤 일이 발생하는지 알아보기
+
+일부 모델은 둘 이상의 공급자가 제공할 수 있습니다. 공급자를 지정하지 않으면 Router가 호출을 처리할 공급자를 선택합니다. 동기 경로에서는 Router가 기본적으로 실패한 호출을 다른 공급자에서 재시도합니다. 이 재시도를 공급자 폴백이라고 합니다.
+
+Router는 호출을 최대 한 번 재시도하며, 일부 실패에 대해서만 재시도합니다.
+
+- **재시도됨**: 공급자 측 또는 Router 측의 실패(예: 공급자 오류, 공급자 시간 초과, 공급자 자체의 속도 제한).
+- **재시도되지 않음**: `invalid_input`, `content_policy_violation`, `insufficient_credits`처럼 요청 또는 계정으로 인해 발생한 실패, 그리고 이미 공급자에 도달했을 수 있는 생성.
+
+성공한 동기 호출을 어떤 공급자가 처리했는지 확인하려면 다음 응답 헤더를 읽으세요.
+
+- **`X-Comfy-Router-Provider`**: 호출을 처리한 공급자입니다. 공급자를 지정하지 않은 경우 `comfy`로 표시될 수 있으며, 이는 Router가 공급자를 선택했다는 뜻입니다.
+- **`X-Comfy-Router-Fallback-Provider`**: 폴백 재시도가 호출을 처리한 경우에만 존재합니다. 호출을 처리한 공급자의 이름을 나타냅니다.
+
+다음 경우에는 공급자 폴백이 꺼져 있습니다.
+
+- 쿼리 매개변수로 `fallback_provider=false`를 보냅니다.
+- 호출이 사용자 자신의 공급자 키로 실행됩니다.
+- 요청 본문이 입력 이미지와 같은 미디어를 포함하는 편집입니다.
+- `strict_mode=true`를 보냅니다.
+- 대기 중 경로를 사용합니다.
+
+폴백이 꺼져 있으면 실패한 호출은 첫 번째 시도의 오류를 그대로 반환합니다.
+
+## 요청을 하나의 공급자에 고정
+
+호출을 처리할 공급자를 선택하려면 `model_provider` 쿼리 매개변수를 추가합니다. 동기 경로와 대기 중 경로 모두에서 작동합니다. 경로의 모델 ID는 그대로 유지되며, 기본적으로 본문은 모델의 네이티브 본문으로 유지됩니다.
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}?model_provider={provider_name}
+```
+
+[제공 공급자](/ko/development/comfy-router/providers)는 각 모델을 제공하는 공급자를 나열합니다. 해당 모델을 제공하지 않는 `model_provider` 값은 `400` 및 `invalid_input`으로 거부됩니다. `default`, `comfy`, `comfyui` 값은 모델 자체의 공급자를 요청합니다.
+
+`model_provider`는 첫 번째 시도의 공급자를 설정합니다. 동기 경로에서는 실패한 시도가 다른 공급자로 폴백할 수 있습니다. 호출을 하나의 공급자에 유지하려면 `fallback_provider=false`도 함께 보냅니다:
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}?model_provider={provider_name}&fallback_provider=false
+```
+
+`strict_mode` 쿼리 매개변수는 지정한 공급자가 어떤 본문을 받을지 결정합니다:
+
+- **`strict_mode=false` (기본값)**: 모델의 네이티브 본문을 보냅니다. Router는 이를 해당 공급자의 형식으로 변환하고, 가능한 경우 결과를 모델의 네이티브 형태로 다시 변환합니다. 필드를 정확히 변환할 수 없을 때 Router는 해당 필드를 삭제하고 `X-Comfy-Router-Dropped-Params` 응답 헤더에 이름을 표시합니다.
+- **`strict_mode=true`**: 해당 공급자 자체 형식으로 본문을 보냅니다. Router는 본문을 변경하지 않고 전달하며, 공급자의 응답도 변경하지 않고 반환합니다.
+
+<Note>
+  `model_provider` 또는 폴백 재시도를 통해 다른 공급자가 처리한 호출은 해당 공급자 자체 요금으로 청구될 수 있으며, 해당 공급자의 결과 형태와 파일 URL을 반환할 수 있습니다.
+</Note>
+
+이제 Router가 공급자를 선택하게 하는 방법, 특정 공급자를 지정하는 방법, 그리고 호출을 해당 공급자에 유지하는 방법을 알게 되었습니다.
+
+## Comfy 크레딧으로 실행 요금 결제
+
+Router는 API 키가 속한 워크스페이스에서 모델 가격에 따라 실행마다 Comfy 크레딧으로 요금을 청구합니다. Comfy 구독이 필요하지 않습니다. 크레딧을 추가하고 실행한 만큼만 지불하면 됩니다. 워크스페이스에 구독이 있는 경우 월간 크레딧도 Router 실행에 사용됩니다.
+
+실행 자금을 마련할 수 없는 워크스페이스는 `402`와 함께 `insufficient_credits`를 받고 아무것도 실행되지 않습니다. 크레딧을 추가하려면 [**Billing** 페이지](https://platform.comfy.org/settings/billing)를 열고 **Add credits**에서 수량을 선택한 다음 **Continue to Stripe**를 클릭하세요. 워크스페이스 소유자만 크레딧을 추가할 수 있습니다. 자체 공급자 키로 실행되는 호출은 크레딧 확인을 건너뜁니다.
+
+<Card title="크레딧 추가" icon="coins" href="https://platform.comfy.org/settings/billing" horizontal>
+  Billing 페이지에서 워크스페이스의 크레딧을 충전하세요.
+</Card>
+
+[Comfy Router 결제](/ko/development/comfy-router/billing) 문서에서는 어떤 실패한 호출에 요금이 청구되는지, 실행을 보내기 전에 비용을 추정하는 방법, 실행 비용을 확인하는 방법을 설명합니다. 모델별 가격은 [router.comfy.org/pricing](https://router.comfy.org/pricing/)에서 확인할 수 있습니다.
+
+## 실패한 호출에서 복구하기
+
+모든 Router 응답은 `X-Comfy-Request-Id` 헤더에 요청 ID를 담고, 모든 오류 응답은 `X-Comfy-Error-Type` 헤더에 오류 버킷을 담습니다. 재시도 여부를 결정하기 이전에 둘 다와 보낸 `Idempotency-Key`를 보관하세요. [오류와 재시도](/ko/development/comfy-router/errors)에서 각 버킷과 추가 요금 없이 재시도하는 방법을 설명합니다.
+
+## Router 가이드 살펴보기
+
+빠른 시작으로 시작한 다음, Router를 사용하는 각 단계에 맞게 이 페이지들을 활용하세요.
+
+<Card title="빠른 시작" icon="rocket" href="/ko/development/comfy-router/quickstart" horizontal>
+  API 키를 생성하고, 무료로 확인한 다음, 첫 이미지 및 비디오 호출을 해보세요.
+</Card>
+
+### 가이드
 
 <CardGroup cols={2}>
   <Card title="모델 찾아보기" icon="magnifying-glass" href="/ko/development/comfy-router/discover-models">
-    카탈로그를 나열하고, 페이지를 넘기며, 모델 하나의 항목을 읽습니다.
+    카탈로그를 나열하고, 필터링하고, 모델이 어떤 입력과 출력을 사용하는지 확인하세요.
   </Card>
   <Card title="스키마와 결과" icon="brackets-curly" href="/ko/development/comfy-router/schemas">
-    모델의 입력 및 출력 스키마를 가져오고 결과를 읽습니다.
+    모델의 입력 및 출력 스키마를 가져오고, URL, base64 또는 바이너리 결과를 읽으세요.
   </Card>
-  <Card title="대기 중인 요청" icon="list-check" href="/ko/development/comfy-router/queue">
-    지금 실행을 제출하고, 나중에 폴링, 수집 또는 취소합니다.
+  <Card title="대기 중 요청" icon="list-check" href="/ko/development/comfy-router/queue">
+    실행을 제출한 다음, 상태를 폴링하고, 결과를 수집하거나 취소하세요.
+  </Card>
+  <Card title="출력 저장" icon="floppy-disk" href="/ko/development/comfy-router/save-outputs">
+    대기 중 실행의 파일을 워크스페이스에 보관하고, 결과 URL이 얼마나 오래 유효한지 확인하세요.
   </Card>
   <Card title="오류와 재시도" icon="rotate" href="/ko/development/comfy-router/errors">
-    오류 응답을 읽고 두 번 과금되지 않고 재시도합니다.
-  </Card>
-  <Card title="결제" icon="receipt" href="/ko/development/comfy-router/billing">
-    과금 대상, 정책 거부 시 결제, 사용량 대조 방법입니다.
+    어떤 오류를 재시도해야 하는지 알아보고, 동일한 `Idempotency-Key`로 추가 청구 없이 재시도하세요.
   </Card>
 </CardGroup>
 
-## 모델별 예시
+### 결제와 지출
 
-- [Google Gemini](/ko/development/comfy-router/models/google/gemini/code)
-- [Nano Banana 2](/ko/development/comfy-router/models/google/nano-banana-2/code)
-- [Nano Banana 2 Lite](/ko/development/comfy-router/models/google/nano-banana-2-lite/code)
-- [Nano Banana Pro](/ko/development/comfy-router/models/google/nano-banana-pro/code)
-- [FLUX 1.1 Pro Ultra](/ko/development/comfy-router/models/black-forest-labs/flux-1-1-pro-ultra-image/code)
-- [FLUX Kontext](/ko/development/comfy-router/models/black-forest-labs/flux-1-kontext/code)
-- [FLUX Video Upscale](/ko/development/comfy-router/models/black-forest-labs/flux-video-upscale/code)
-- [FLUX 3 Video](/ko/development/comfy-router/models/black-forest-labs/flux-3-video/code)
-- [Ideogram 4](/ko/development/comfy-router/models/ideogram/ideogram-v4/code)
+<CardGroup cols={2}>
+  <Card title="결제" icon="receipt" href="/ko/development/comfy-router/billing">
+    실행이 언제 청구되는지 확인하고, 실행 비용을 추정하고, 실행에 든 비용을 확인하세요.
+  </Card>
+  <Card title="LiteLLM" icon="chart-line" href="/ko/development/comfy-router/litellm">
+    LiteLLM Proxy 뒤에 Router를 두고 각 실행의 USD 비용을 기록하세요.
+  </Card>
+  <Card title="가격" icon="tag" href="https://router.comfy.org/pricing/">
+    router.comfy.org에서 모든 모델의 가격을 확인하세요.
+  </Card>
+</CardGroup>
 
-## 다음
+### 모델
 
-- [빠른 시작](/ko/development/comfy-router/quickstart): 설치, 호출, 이미지 저장.
-- [모델](/ko/development/comfy-router/models): 카탈로그를 찾아보고 모델별 요청 예시를 확인합니다.
-- [헤더](/ko/development/comfy-router/headers): 인증, 멱등성, 요청 ID, 재시도 간격 조정.
-- [API 레퍼런스](/ko/development/comfy-router/reference): 엔드포인트 파라미터, 스키마, 응답 코드.
-- [실시간 음성](/ko/development/comfy-router/realtime): Grok Voice WebSocket 세션을 열고 초 단위로 과금됩니다.
+<CardGroup cols={2}>
+  <Card title="모든 모델" icon="grid-2" href="/ko/development/comfy-router/models">
+    모든 모델의 ID를 확인하고, 각 모델에 대한 동작하는 요청 예시를 보세요.
+  </Card>
+  <Card title="서빙 제공자" icon="server" href="/ko/development/comfy-router/providers">
+    각 모델을 서빙하는 제공자를 확인하세요.
+  </Card>
+  <Card title="Seedance 비디오 입력" icon="film" href="/ko/development/comfy-router/seedance-video-inputs">
+    첫 프레임, 참조 이미지, 비디오, 오디오를 Seedance 2.0과 2.5로 보내세요.
+  </Card>
+  <Card title="Kling 4.0 요소와 음성" icon="user" href="/ko/development/comfy-router/kling-4-0-elements-voices">
+    `kling/kling-4.0` 요청에 요소와 음성 항목을 보내세요.
+  </Card>
+  <Card title="실시간 모델" icon="microphone" href="/ko/development/comfy-router/realtime">
+    WebSocket 또는 WebRTC를 통해 실시간 모델과 라이브 세션을 여세요.
+  </Card>
+  <Card title="Stability API에서 이전하기" icon="arrow-right-arrow-left" href="/ko/development/comfy-router/stability-migration">
+    호환성 서비스 또는 Router를 통해 Stability API 호출을 Comfy로 옮기세요.
+  </Card>
+</CardGroup>
+
+### 참조
+
+<CardGroup cols={2}>
+  <Card title="API 참조" icon="book" href="/ko/development/comfy-router/reference">
+    모든 엔드포인트, 파라미터, 응답 본문, 오류 버킷.
+  </Card>
+  <Card title="헤더" icon="heading" href="/ko/development/comfy-router/headers">
+    모든 Router 모델이 공유하는 요청 및 응답 헤더를 확인하세요.
+  </Card>
+  <Card title="기능과 제한" icon="gauge" href="/ko/development/comfy-router/limitations">
+    빌드하기 전에 시간 제한, 요청 크기, 속도 제한을 확인하세요.
+  </Card>
+</CardGroup>

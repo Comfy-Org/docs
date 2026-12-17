@@ -2,227 +2,76 @@
 title: "Comfy Router 请求排队"
 sidebarTitle: "排队的请求"
 description: "提交一次 Comfy Router 运行并轮询其状态，稍后用队列路由或 Python 和 TypeScript SDK 收集或取消该运行。"
-translationSourceHash: 8ded9cb3
+translationSourceHash: f4a6e4a6
 translationFrom: development/comfy-router/queue.mdx
 translationBlockHashes:
-  "_intro": bb9adff0
-  "Choose a delivery mode": 04a18c01
-  "Queue routes": e666df87
-  "Submit and collect a request": 8e776a91
-  "Queue response shapes": 5d24692b
-  "Save outputs to your workspace": 457a3264
-  "Idempotency and billing": 13db3c04
-  "Queue error responses": 20a13cff
-  "Next": af716b3d
+  "_intro": 1134ffbc
+  "Choose a delivery mode": 7a364dcd
+  "Before you start": cff03149
+  "Submit a request": 6d1380a3
+  "Check the status": fd9dc856
+  "Collect the result": 15bfee97
+  "Cancel a request": 42a06f46
+  "Collect results without a long-running process": 5c0313f4
+  "Idempotency and billing": 7568dac3
+  "Handle a request that didn't succeed": 1871c40f
+  "Fix a refused queue request": a75fdf03
+  "Next": 96c82ff0
 ---
 
-
-`POST /v2/models/{provider}/{model}` 会一直保持连接，直到模型完成。队列投递使用相同的模型 ID 和相同的原生请求体，但只要 Router 接纳了本次运行就会立即返回。你会立刻拿到一个 `request_id`，并在结果就绪时获取它，可以在同一个进程中，也可以在另一个进程中。
-
-**同步路由有 10 分钟的上限。** Router 的默认截止时间可按部署配置。同步调用一旦达到该时限就会被切断，返回 `504` / `deadline_exceeded`，不论提供商是否仍在工作。如果一次运行可能超过该截止时间，或者调用方无法将连接保持打开那么久，就请使用队列。关于截止时间对计费会说明什么、不会说明什么，请参阅[调用会在服务器截止时间被中断](/zh/development/comfy-router/limitations#调用会在服务器截止时间被中断)。
-
-在以下情况使用队列：一次生成可能超出你能保持的连接时长；Web 请求必须立即返回；你在一个进程中提交、在另一个进程中收集结果；或者你希望同时进行多次生成。排序、接纳、重试、超时、计费和过期都由服务器决定。SDK 只是在其上增加了轮询和易用性封装，别无其他。
+使用 Comfy Router，你可以在队列上运行模型，而不必一直保持连接打开：你提交请求后立即拿回一个 `request_id`。之后，你可以从同一个进程或另一个进程收集结果。同步路由 `POST /v2/models/{provider}/{model}` 会保持连接，直到模型完成。默认情况下，Router 会在 10 分钟后关闭连接。本页介绍队列投递：你提交请求、检查其状态、收集结果或取消请求，并处理未能成功的请求。
 
 ## 选择交付模式
+
+两种模式接受相同的模型 ID 和相同的请求体。排队路由在 Router 受理该运行后立即返回。
 
 | | 同步 | 排队 |
 | --- | --- | --- |
 | 路由 | `POST /v2/models/{provider}/{model}` | `POST /v2/models/{provider}/{model}/requests` |
 | 应答 | `200`，返回模型的原生输出 | `201`，附带 `request_id` 和三个 URL |
-| 结果 | 在响应中返回 | 稍后收集，输出逐字节相同 |
-| 时间限制 | Router 的[10 分钟截止时间](/zh/development/comfy-router/limitations#调用会在服务器截止时间被中断)，随后是 `504` / `deadline_exceeded` | 运行本身没有限制。已完成的结果会[保留 24 小时](#幂等性与计费) |
+| 结果 | 在响应中返回 | 稍后收集，与同步路由返回的输出相同 |
+| 时间限制 | 默认 10 分钟，随后是 `504` / `deadline_exceeded` | 在队列中最多等待 6 小时，随后是 `queue_timeout` |
 
-SDK（`comfy-sdk` 和 `@comfyorg/sdk`，0.3.0 或更高版本）在 `run` 旁边将队列暴露为三个方法：
+当运行可能超过 10 分钟、调用方无法保持那么久的连接，或者你在一个进程中提交而在另一个进程中收集时，请使用排队方式。
 
-- **`submit(model, body)`** 立即发送请求并返回一个句柄。该句柄提供 `status()`、`get()`、`cancel()` 以及一个事件迭代器（Python 中为 `iter_events()`，TypeScript 中为 `events()`）。
-- **`subscribe(model, body, ...)`** 在一次调用中完成提交、轮询和收集，并带有进度回调。
-- **`handle(model, request_id)`** 在另一个进程中根据这两个 ID 重建句柄，不会发起任何调用。
+Python SDK 的 `client.models.submit()` 发送排队提交并返回一个句柄。关于各 SDK 的队列辅助方法的行为，参见 [`events()` 不是 `subscribe()`](/zh/development/api-development/sdks#events-不是-subscribe)。
 
-这两个 ID 在任何地方都必不可少，因为两者都用于定位该请求：路由是 `/v2/models/{provider}/{model}/requests/{request_id}`。
+## 开始之前
 
-<Note>
-  这里的 `events()` **不是** Comfy Cloud 客户端的 `job.events()`。这里的 `events()` 会轮询状态路由，并为 Router 请求产生队列观察结果（状态和队列位置）。Cloud 的那个则是 ComfyUI 工作流任务的实时 SSE 流，携带进度、预览和输出。`subscribe()` 又是第三种东西：它根本不是迭代器，而是把提交、轮询和收集合并成一次调用。参见 [`events()` 不是 `subscribe()`](/zh/development/api-development/sdks#events-不是-subscribe)。
-</Note>
+在提交请求之前，请确保你已具备：
 
-## 队列路由
+- **归属于某个 Comfy 工作区的 Comfy API 密钥**：队列的作用域是该密钥背后的工作区。
+- **密钥已放入 `COMFY_API_KEY` 环境变量**：本页的示例会从该变量中读取密钥。通过 `export` 导出的变量仅在当前终端会话中有效，因此请将它添加到 shell 配置文件中以便持久保留。
+- **带有 `curl` 和 `uuidgen` 的兼容 Bash 的终端**。
 
-| 路由 | 响应 |
-| --- | --- |
-| `POST /v2/models/{provider}/{model}/requests` | `201`，包含 `request_id`、`status`、`queue_position`、`status_url`、`response_url`、`cancel_url` |
-| `GET /v2/models/{provider}/{model}/requests/{request_id}/status` | `200`，包含当前的 `status` 和 `queue_position`，以及一个 `Retry-After` 提示 |
-| `GET /v2/models/{provider}/{model}/requests/{request_id}` | 完成后返回 `200` 及模型的原生输出；未完成时返回 `202` 及状态响应体 |
-| `PUT /v2/models/{provider}/{model}/requests/{request_id}/cancel` | `202` `CANCELLATION_REQUESTED`，或 `409` `ALREADY_COMPLETED` |
+在提交之前，请检查你的密钥是否可以免费使用队列。读取一个不存在的请求 ID 的状态：
 
-`status` 为 `IN_QUEUE`、`IN_PROGRESS` 或 `COMPLETED` 之一。不存在单独的失败或已取消状态：未成功的请求会是携带 `error_type` 的 `COMPLETED`，因此请根据该字段是否存在来分支处理，而不是根据第四种状态值。SDK 已为你处理这一点：`get()` 会以类型化的 Router 错误抛出或拒绝，而不是把失败作为结果返回。
-
-没有进度事件、webhook 或优先级级别：状态路由就是你跟踪请求的方式。[API 参考](/zh/development/comfy-router/reference#端点) 包含了每个路由的完整约定。
-
-## 提交并收集请求
-
-这会排队与[快速入门](/zh/development/comfy-router/quickstart)发送的相同请求，并收集图像。请先将你的密钥导出为 `COMFY_API_KEY`。
-
-<CodeGroup>
-```python Python
-from comfy_sdk import Comfy
-
-# 从环境中读取 COMFY_API_KEY。
-# 每次 submit() 调用都会生成自己的 Idempotency-Key，并在自动重试时复用它。
-with Comfy() as client:
-    handle = client.models.submit(
-        "bfl/flux-2-pro",
-        {"prompt": "a red teapot on a windowsill, morning light"},
-    )
-    print("request_id:", handle.request_id)  # 配合模型 ID，就是另一个进程所需的全部信息
-
-    # 轮询直到请求完成，按服务器指定的 Retry-After 等待。
-    for update in handle.iter_events():
-        print(update.status, update.queue_position)
-
-    # 提供商自己的负载，与 models.run() 返回的值相同。
-    # 失败或已取消的请求会在这里抛出类型化的 Router 错误。
-    result = handle.get()
-
-print("image:", result["result"]["sample"])
+```bash
+curl -i "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/00000000-0000-0000-0000-000000000000/status" \
+  -H "X-API-Key: $COMFY_API_KEY"
 ```
 
-```typescript TypeScript
-import { comfy } from "@comfyorg/sdk";
+当密钥可用时，Router 会返回 `404` 以及 `X-Comfy-Error-Type: request_not_found`，因为没有任何请求使用该 ID。`401` 表示密钥无效。带有 `not_enabled` 的 `403` 表示该密钥无法使用队列。
 
-// 从环境中读取 COMFY_API_KEY。
-// 每次 submit() 调用都会生成自己的 Idempotency-Key，并在自动重试时复用它。
-type FluxResult = { result: { sample: string } };
-const handle = await comfy.models.submit<FluxResult>("bfl/flux-2-pro", {
-  prompt: "a red teapot on a windowsill, morning light",
-});
-console.log("requestId:", handle.requestId); // 配合模型 ID，就是另一个进程所需的全部信息
+## 提交请求
 
-// 轮询直到请求完成，按服务器指定的 Retry-After 等待。
-for await (const update of handle.events()) {
-  console.log(update.status, update.queuePosition);
-}
+提交会将此次运行放入你工作区的队列，并返回后续每一步都需要的 `request_id`。
 
-// models.run() 返回的相同结果。失败或已取消的请求会在这里拒绝。
-const result = await handle.get();
-if (result.kind !== "json") throw new Error("expected a JSON result");
+<Warning>
+  提交请求会运行模型并消耗积分。
+</Warning>
 
-console.log("image:", result.data.result.sample);
-```
+将模型的原生请求体发送到排队路由，并附带一个新的 `Idempotency-Key`：
 
-```bash cURL
-BASE="https://api.comfy.org/v2/models/bfl/flux-2-pro"
-
-# 1. 提交。Router 以 201 应答，包含 request_id、status_url、response_url 和 cancel_url。
-curl "$BASE/requests" \
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests" \
   -H "X-API-Key: $COMFY_API_KEY" \
   -H "Idempotency-Key: $(uuidgen)" \
   -H "Content-Type: application/json" \
   -d '{"prompt": "a red teapot on a windowsill, morning light"}'
-
-# 2. 轮询直到状态为 COMPLETED，每个响应都按指定的 Retry-After 秒数等待。
-REQUEST_ID="<request_id from the 201 body>"
-curl -i "$BASE/requests/$REQUEST_ID/status" -H "X-API-Key: $COMFY_API_KEY"
-
-# 3. 收集。返回 200 及模型的原生输出；仍在运行时返回 202 及状态正文。
-curl "$BASE/requests/$REQUEST_ID" -H "X-API-Key: $COMFY_API_KEY"
-
-# 4. 取消尚未完成的请求。这是请求，不是保证。
-curl -X PUT "$BASE/requests/$REQUEST_ID/cancel" -H "X-API-Key: $COMFY_API_KEY"
-```
-</CodeGroup>
-
-每个[模型页面](/zh/development/comfy-router/models)都会在自己的模型下、**排队并稍后收集**中带有这种形式，与同步代码片段并列。
-
-### 在一次调用中跟踪进度并收集
-
-当你确实想要等待，同时也想显示进度时，`subscribe` 会将提交、轮询和收集合并为一次调用：
-
-<CodeGroup>
-```python Python
-def on_update(update):
-    print(update.status, update.queue_position)
-
-result = client.models.subscribe(
-    "bfl/flux-2-pro",
-    {"prompt": "a red teapot on a windowsill, morning light"},
-    on_queue_update=on_update,
-    timeout=300,
-)
 ```
 
-```typescript TypeScript
-const result = await comfy.models.subscribe<FluxResult>(
-  "bfl/flux-2-pro",
-  { prompt: "a red teapot on a windowsill, morning light" },
-  {
-    onQueueUpdate: (update) => console.log(update.status, update.queuePosition),
-    timeoutMs: 300_000,
-  },
-);
-```
-</CodeGroup>
-
-超时是客户端侧的界限，在服务器端没有含义。超时后，`subscribe` 会在抛出异常前进行一次尽力而为的取消。取消只对尚未开始运行的请求生效：已经在合作伙伴处进行中的生成会完成并被计费，无论是否有人收集它。当请求应当比调用方存活更久时，请使用 `submit`。
-
-### 从另一个进程收集
-
-将 `request_id` 与模型 ID 一起存储。重建句柄两者都需要，在你使用它之前不会发起任何调用。
-
-<CodeGroup>
-```python Python
-handle = client.models.handle("bfl/flux-2-pro", request_id)
-result = handle.get()
-```
-
-```typescript TypeScript
-const handle = comfy.models.handle<FluxResult>("bfl/flux-2-pro", requestId);
-const result = await handle.get();
-```
-</CodeGroup>
-
-### 检查状态或取消
-
-`status()` 是一次轮询，返回当前状态。`cancel()` 请求服务器停止尚未完成的请求。这是一个请求，不是保证：已经在合作伙伴处开始执行的运行可能仍会完成，而下一次 `status()` 才是真实情况。
-
-<CodeGroup>
-```python Python
-update = handle.status()
-print(update.status, update.queue_position, update.error_type)
-
-handle.cancel()
-```
-
-```typescript TypeScript
-const update = await handle.status();
-console.log(update.status, update.queuePosition, update.errorType);
-
-await handle.cancel();
-```
-</CodeGroup>
-
-### 异步 Python
-
-`AsyncComfy` 镜像了每个名称、参数和参数顺序。没有 `submit_async`，原因与没有 `run_async` 相同。
-
-```python
-from comfy_sdk import AsyncComfy
-
-async with AsyncComfy() as client:
-    handle = await client.models.submit(
-        "bfl/flux-2-pro",
-        {"prompt": "a red teapot on a windowsill, morning light"},
-    )
-    async for update in handle.iter_events():
-        print(update.status, update.queue_position)
-    result = await handle.get()
-```
-
-### SDK 抛出的错误
-
-已完成但未成功的请求会报告为 `COMPLETED` 并带有 `error_type`。`get()` 和 `subscribe()` 会将其转换为该类别对应的类型化 Router 错误：Python 中是 `comfy_sdk.router_exceptions` 中的类，TypeScript 中是 `routerErrors.*`。事件迭代器在这种情况下不会抛出异常，因为它是队列进度的视图：带有 `error_type` 的完成会作为最后一条观察结果产出，而收集工作由 `get()` 完成。提交时的 `403` `not_enabled` 会以 `NotEnabled` 形式到达，并且是终端错误，因此 SDK 不会重试它。
-
-## 队列响应形状
-
-**提交，`201`。** 此时 `status` 始终为 `IN_QUEUE`。这三个 URL 都是绝对地址，并使用与提交相同的密钥进行鉴权。
+默认情况下，Router 在将运行排入队列之前，会依据模型的输入 schema 校验请求体，因此模型会拒绝的请求体会立即以 `422` 被拒。当 Router 接受该运行时，会返回 `201`：
 
 ```json
 {
@@ -235,22 +84,32 @@ async with AsyncComfy() as client:
 }
 ```
 
-`request_id` 同时也是提交请求的 `X-Comfy-Request-Id` 头的值。请把它与模型 ID 放在一起：该请求需要二者共同定位。
+将响应体中的 `request_id` 与模型 ID（此处为 `bfl/flux-2-pro`）一起保存。每个队列路由都通过这两者来定位请求。不要改用 `X-Comfy-Request-Id` 请求头：它标识的是本次 HTTP 调用，而不是排队的请求。这三个 URL 是后续小节要使用的路由，它们使用与提交时相同的密钥。
 
-**状态，`200`。** 形状相同，但包含当前状态。`queue_position` 统计排在你前面的请求数量，当运行位于队首时其值为 `0`。此响应上的 `Retry-After` 是 Router 对何时再次轮询才值得这一趟往返的预估。它只是提示，不是硬性限制，排在队列末尾的请求被告知要等待的时间会比已经在运行的请求更长。轮询得更快并不会让你更早获知任何信息，只会消耗你自己的速率限制额度。
+设置后续示例要用的 shell 变量：
 
-```json
-{
-  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
-  "status": "IN_PROGRESS",
-  "queue_position": 0,
-  "status_url": "...",
-  "response_url": "...",
-  "cancel_url": "..."
-}
+```bash
+REQUEST_ID="<request_id from the 201 body>"
 ```
 
-一个已完成但未成功的请求为 `COMPLETED`，并带有 `error_type`，其中携带的粗粒度分类与读取结果时放在 `X-Comfy-Error-Type` 上的相同。该字段在成功时是缺失的，而不是 `null`。
+## 检查状态
+
+状态读取会告诉你请求是在等待、运行中还是已完成，而不会传输结果。持续轮询，直到 `status` 为 `COMPLETED`：
+
+```bash
+curl -i "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/status" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Router 以与提交时相同的形状返回 `200`。`status` 是以下三个值之一：
+
+| `status` | 含义 |
+| --- | --- |
+| `IN_QUEUE` | 等待槽位。`queue_position` 统计排在你前面的请求数，`0` 表示下一个就是你。 |
+| `IN_PROGRESS` | 运行中。不存在 `queue_position`。 |
+| `COMPLETED` | 已完成。如果请求未成功，响应体会携带 `error_type`。 |
+
+没有单独的失败或已取消状态。未成功的请求状态为 `COMPLETED`，并带有 `error_type`。成功时，`error_type` 不会出现，而不是 `null`，因此请检查该字段是否存在：
 
 ```json
 {
@@ -263,74 +122,135 @@ async with AsyncComfy() as client:
 }
 ```
 
-**结果。** `200` 携带模型自身的原生输出，与同一模型和输入的同步路由所返回的内容逐字节一致，并使用提供商自己的 `Content-Type`。当请求尚未完成时，读取会返回 `202` 和上面的状态响应体，因此只轮询结果 URL 的客户端只需解析一种类型。失败的请求会作为错误响应返回，并设置 `X-Comfy-Error-Type`，其分类与同步路由相同。
+[处理未成功的请求](#处理未成功的请求) 列出了每种 `error_type` 以及相应的处理方式。
 
-**取消。** `202` 加 `CANCELLATION_REQUESTED` 表示取消请求已被接受，并不表示运行已经停止。已经发往合作伙伴处运行的请求仍可能完成，而合作伙伴已完成的一次生成无论是否有人取回都会被计费。之后请读取状态：生效的取消会显示为 `COMPLETED`，并带有 `error_type: cancelled`。在能够运行之前就已超时的请求会以同样方式显示 `queue_timeout`。已经完成的请求会返回 `409`，并带有 `ALREADY_COMPLETED`。
+在请求尚未完成时，响应会携带 `Retry-After` 头。用它来控制轮询节奏：
 
-## 将输出保存到工作区 {#save-outputs-to-your-workspace}
+- **包含的内容**：再次轮询之前需要等待的秒数。
+- **取值范围**：默认为 2 到 10 秒之间。
+- **为何要等待**：状态读取会计入你的[每个调用方的请求速率](/zh/development/comfy-router/limitations#请求按调用方进行速率限制)，因此请等待 `Retry-After` 指定的秒数，而不是按较短的固定间隔轮询。
 
-排队结果链接会在 24 小时后过期。若要将已生成的文件保留在 Comfy Cloud 工作区中，请在排队提交时发送 `persist_outputs=true`：
+Router 没有完成 webhook，因此状态读取是你跟踪请求的方式。
 
-```bash
-curl "$BASE/requests?persist_outputs=true" \
-  -H "X-API-Key: $COMFY_API_KEY" \
-  -H "Idempotency-Key: $(uuidgen)" \
-  -H "Content-Type: application/json" \
-  -d '{"prompt": "a red teapot on a windowsill, morning light"}'
-```
+## 收集结果 {#collect-the-result}
 
-使用与[提交并收集请求](#提交并收集请求)相同的 `$BASE`：`https://api.comfy.org/v2/models/{provider}/{model}`。请求体保持不变。
-
-运行成功后，Router 会将每个已生成的媒体文件复制到该工作区的资产中。文件命名为 `output-1.jpg`、`output-2.png` 等。数字表示该输出在结果中的位置，扩展名与文件一致。每个资产都标记为 `source:router-api`，并带有 `router` 元数据（`model`、`request_id` 和 `output_index`），以便你能将其对应回原请求。这些文件会像其他工作区输出资产一样被保留；它们不会随 24 小时结果链接一起过期。
-
-若要列出已保存的文件，请使用同一个 API 密钥，通过 Comfy Cloud assets API 按该标签过滤工作区的资产：
+状态变为 `COMPLETED` 后，从 `response_url` 收集结果：
 
 ```bash
-curl "https://cloud.comfy.org/api/assets?include_tags=source:router-api" \
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID" \
   -H "X-API-Key: $COMFY_API_KEY"
 ```
 
-列表默认每页返回 20 个资产，按最新优先排序。当响应中带有 `has_more: true` 时，通过添加 `offset` 来请求下一页（例如 `&offset=20`，然后 `&offset=40`），直到 `has_more` 为 `false`。你可以用 `limit` 提高每页数量，最多 500。基于 offset 的分页不是快照：如果你在翻页过程中某个资产被删除，后面的页会前移并可能漏掉一个。当你需要全部资产时，请从头重新列出。
+成功的请求会返回 `200` 以及该模型的原生输出，内容与同步路由针对同一模型和输入返回的文档相同。对于 `bfl/flux-2-pro`，图片网址位于 `result.sample`。在请求尚未完成时，该路由返回 `202`、状态正文以及 `Retry-After` 响应头，因此你可以单独轮询该路由。
 
-生成计费与不带该标志的排队运行相同。保存操作在请求已经完成并已计费之后才开始执行，因此保存失败不会改变费用、请求状态或你收集到的结果。状态响应和结果响应不包含资产 ID，也不包含保存状态，因此请求读取为 `COMPLETED` 之后，保存仍可能正在进行中。请根据资产 `router` 元数据中的 `request_id` 将其与本次请求对应起来，因为列表中也会包含更早请求保存的文件。如果你在收集结果后立刻没有发现任何资产带有本次请求的 `request_id`，请先等待并重新列出，再断定保存失败。如果你仍需要这些短期链接，请尽快收集结果。
+未成功的请求则返回错误响应：HTTP 状态码、正文中的 `error_type`，以及 `X-Comfy-Error-Type` 响应头中的相同值。
 
-保存功能适用于已完成输出中包含已生成媒体 URL 的排队运行。有些模型无法通过这种方式保存，包括只返回内联字节的模型。如果某次运行无法保存，生成仍会完成，并且仍可照常收集。每个请求最多保存 16 个文件，每个文件最大 512 MiB。
+收集结果时，请下载结果所链接的每个文件，而不要存储 URL。结果中的 URL 会过期：
 
-省略该参数，或设为 `false`（默认值）：不保存任何内容。仅接受 `true` 和 `false`；其他任何值都会返回 `400`，并附带 `error_type: invalid_input`。同步路由不支持该选项：在 `POST /v2/models/{provider}/{model}` 上使用 `persist_outputs=true` 会返回 `400`，并附带 `error_type: invalid_input`。请使用排队提交。
+- **Comfy 存储上的 URL**：它会过期。[结果资产](/zh/development/comfy-router/reference#result-assets)列出了各模型的 URL 有效期。
+- **提供商自己的 URL**：当 Router 无法将文件复制到 Comfy 存储时，结果会保留提供商自己的 URL。对于此类结果，收集操作会在请求完成后 5 分钟返回 `410` 和 `result_expired`。
 
-启用了零数据保留的工作区永远无法保存输出，会返回 `403`，并附带 `error_type: persist_outputs_forbidden`。不会有任何内容进入排队或产生费用。请在不带 `persist_outputs` 的情况下重新提交，以在不保存的情况下运行请求，或向工作区管理员咨询该工作区的保留设置。如果暂时无法确认工作区的保留设置，提交会返回 `503`，并附带 `error_type: service_unavailable`；请使用退避策略重试。
+若要在你的 Comfy Cloud 工作区中保留一次运行的文件，请参阅[将 Router 输出保存到你的工作区](/zh/development/comfy-router/save-outputs)。
 
-使用相同 `Idempotency-Key` 重新提交时，必须发送与原始请求相同的 `persist_outputs` 值，否则会返回 `409`。
+## 取消请求 {#cancel-a-request}
 
-Python 和 TypeScript SDK 的 `submit()` 辅助方法不接受该选项。请像上面的 curl 示例那样，在排队提交时将其作为查询参数发送。
+当不再需要某个请求的结果时，可以取消该请求。
 
-[API 参考](/zh/development/comfy-router/reference#端点)记录了排队提交中的该参数。
+<Warning>
+  取消一个 `IN_PROGRESS` 请求并不能保证你不会被扣费。提供商可能已经完成了生成，而已经完成的生成是会被扣费的。
+</Warning>
+
+向 `cancel_url` 发送 `PUT` 请求：
+
+```bash
+curl -X PUT "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/cancel" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Router 会返回以下两种响应之一：
+
+- **`202` 与 `CANCELLATION_REQUESTED`**：该请求尚未完成，Router 已将其标记为已取消。
+- **`409` 与 `ALREADY_COMPLETED`**：该请求已经完成，因此没有需要取消的内容。
+
+```json
+{
+  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+  "status": "CANCELLATION_REQUESTED"
+}
+```
+
+你可以取消处于 `IN_QUEUE` 或 `IN_PROGRESS` 状态的请求。取消操作会停止哪些环节取决于请求所处的状态：
+
+- **`IN_QUEUE`**：请求永远不会到达提供商，你也不会被扣费。
+- **`IN_PROGRESS`**：Router 会停止等待结果，但提供商可能仍会完成生成，而已经完成的生成是会被扣费的。
+
+取消之后，读取状态会显示 `COMPLETED`，并带有 `error_type: cancelled`。收集一个已取消的请求会返回 `409` 与 `cancelled`，除非提供商已经完成了生成并因此扣费：这种情况下，收集操作会返回你已经付费的结果。
+
+## 无需长期运行的进程即可收集结果
+
+提交运行的进程不必是收集结果的进程，因此那些函数很快就会结束的应用（例如无服务器应用）仍然可以收集长时间运行的任务。只要进程拥有同一工作区的密钥，就可以读取状态并收集结果，因为队列通过工作区、模型 ID 和 `request_id` 来定位请求。要从无服务器应用收集结果：
+
+1. 在处理用户请求的函数中，提交运行。
+2. 将 `request_id` 连同模型 ID 一起存入你的数据库。
+3. 运行一个定时任务 worker（例如 cron 作业），由它读取每个已存储请求的状态。
+4. 当状态为 `COMPLETED` 时，收集结果。
+5. 下载结果的文件。
+6. 在数据库中把该请求标记为已完成。
+7. 当状态为 `IN_QUEUE` 或 `IN_PROGRESS` 时，把该请求留到 worker 下一次运行时处理。
+
+Router 会在已完成请求完成后的 24 小时内保持其结果可读。请以足够高的频率调度 worker，以便在这 24 小时内收集每个结果；对于包含提供商 URL 的结果，还应更早收集。
 
 ## 幂等性与计费
 
-- **与同步路由收取相同费用。** 提供商向 Comfy 计费时即向你计费。在队列中等待的时间不计费。
-- **每次提交使用一个 `Idempotency-Key`。** SDK 会为每次 `submit` 调用生成一个新键，因此对相同输入的两次有意提交就是两个请求。以相同键重试同一次调用不会再排队一次运行：它会返回原始句柄，并带上 `Idempotent-Replayed: true`。当响应丢失可能让你失去 `request_id` 时，请传入你自己的键。参见[请求头](/zh/development/comfy-router/headers)。
-- **结果会过期。** 已完成的请求会在完成后保留 24 小时。之后，状态读取和结果读取会返回 `410`，结果已不存在。请及时收集，并下载输出中携带的任何资产 URL。若要将文件保留在工作区中，请参见[将输出保存到你的工作区](#save-outputs-to-your-workspace)。
-- **轮询也是请求。** 状态读取和结果读取会计入[每个调用方的请求速率](/zh/development/comfy-router/limitations#请求按调用方进行速率限制)。请遵守 `Retry-After`，而不要按固定的短间隔轮询。
+`Idempotency-Key` 让重试的提交变得安全，并且队列会将已完成的结果保留有限时间。
 
-## 队列错误响应
+- **重试同一次提交时复用该键。** 如果某次提交的响应丢失，请使用相同的键再次发送相同的请求。Router 不会排队第二次运行：它会返回原始请求的句柄，并带上 `Idempotent-Replayed: true`。键在工作区内由所有人共享，Router 会在你提交请求之后保留该键 24 小时。每次新的运行请使用新的键。关于该键的完整规则，请参见[请求头](/zh/development/comfy-router/headers)。
+- **你支付的费用与同步路由相同。** 排队运行按照与同步路由上相同请求体相同的方式进行计量。在队列中超时的请求永远不会到达提供商，也不会向你收费。有关价格与额度，请参见 [Comfy Router 定价](https://router.comfy.org/pricing/)。
+- **及时收集。** 对于 Router 不再保留的结果，会返回 `410` 和 `result_expired`。若要再次运行该模型，请提交新的请求。有关 Router 保留结果多长时间，请参见[在没有长时间运行进程的情况下收集结果](#无需长期运行的进程即可收集结果)。
 
-| 状态 | `X-Comfy-Error-Type` | 含义 |
+## 处理未成功的请求
+
+从状态响应体中读取 `error_type`，或者在收集结果时从 `X-Comfy-Error-Type` 响应头中读取。响应体中的 `detail` 会补充一句关于此请求的说明，例如超时请求等待了多长时间。
+
+| `error_type` | 发生了什么 | 该怎么做 |
 | --- | --- | --- |
-| `402` | `insufficient_credits` | 工作区无法支付本次运行的费用。不会排队，也不会扣费；一旦工作区有资金，就可以重新发送相同的 `Idempotency-Key`。 |
-| `403` | `not_enabled` | 此调用方无法使用队列：没有关联工作区的密钥（早于工作区出现的传统密钥）、自带密钥请求，或队列无法运行的模型。当 `persist_outputs=true` 且此环境未开启保存输出时，也会返回同一类错误；不带该标志再次提交，即可在不保存的情况下运行该请求。对该请求而言是终止状态，不要重试。 |
-| `403` | `persist_outputs_forbidden` | 工作区已启用零数据保留，因此无法保存输出。不会排队，也不会扣费。不带 `persist_outputs` 再次提交，或向工作区管理员询问工作区的保留设置。 |
-| `404` | `model_not_found` | `{provider}/{model}` ID 解析不到任何 Router 模型。 |
-| `404` | `request_not_found` | 对于此调用方和模型，不存在具有该 ID 的请求。 |
-| `409` | `concurrency_limit_exceeded` | 相同的 `Idempotency-Key` 仍在进行准入处理。等待 `Retry-After` 指定的时间，然后重新发送相同的密钥，以获取原始句柄。 |
-| `409` | `invalid_input` | 该 `Idempotency-Key` 已被另一个请求占用。请用新密钥发送此请求。 |
-| `409` | 响应体中的 `ALREADY_COMPLETED` | 仅限取消路由：该请求已经完成，因此没有可取消的内容。 |
-| `410` | | 该请求曾存在，但已超过其保留窗口，即在其完成 24 小时之后。对该 ID 而言是永久性的。 |
-| `422` | `invalid_input` | 模型拒绝了输入。响应体会携带逐字段的详细信息，与同步路由上完全一致。 |
+| `cancelled` | 请求已取消。 | 如果你仍需要结果，请提交新请求。关于已取消的请求何时会被收费，请参阅[取消请求](#cancel-a-request)。 |
+| `queue_timeout` | 请求等待了 6 小时仍未开始。它从未到达提供商，因此你不会被收费。 | 提交新请求。 |
+| `insufficient_credits` | 轮到该请求时，工作区的积分不足以支付它。你不会被收费。 | 向工作区添加积分，然后提交新请求。 |
+| `budget_exceeded` | 轮到该请求时，工作区预算已达到上限。 | 一旦工作区预算允许，请提交新请求。 |
+| `content_policy_violation` | 提供商基于内容政策拒绝了该请求。再次发送相同的输入仍会以相同方式失败。 | 更改提示词或输入文件，然后提交新请求。 |
+| `invalid_input` | 提供商拒绝了输入。 | 读取 `detail`，以及响应体中包含的 `upstream_detail`，修正输入，然后提交新请求。 |
+| `provider_error` | 提供商报告了失败，或返回了 Router 无法解析为结果的响应。 | 提交新请求。 |
+| `provider_timeout` | 提供商未在其截止时间内响应。 | 提交新请求。 |
+| `forbidden` | 轮到该请求时，Router 拒绝了它，例如因为该模型不再通过 Router 提供。 | 读取 `detail`。当模型不可用时，`detail` 会指明该模型的 `/proxy/` 路由，该路由仍可提供该模型。 |
+| `not_enabled` | Router 无法在队列上运行此模型或能力。 | 读取 `detail`，其中会说明是稍后重新提交，还是以其他方式运行该模型。 |
+| `internal_error` | Router 本身发生了故障。 | 提交新请求。如果再次失败，请使用响应中的 `X-Comfy-Request-Id` 联系支持。 |
 
-每个错误响应都会携带 `X-Comfy-Request-Id`。联系支持时请附上该 ID。
+完整集合中的其他值也可能出现，例如 `service_unavailable` 或 `rate_limited`。有关每个值的说明，请参阅[错误类别](/zh/development/comfy-router/reference#error-buckets)。
+
+## 修复被拒绝的队列请求
+
+队列路由会在任何内容进入队列之前拒绝某些请求。每个错误响应都带有 `X-Comfy-Error-Type` 和 `X-Comfy-Request-Id`。联系支持时请提供 `X-Comfy-Request-Id`。
+
+| 状态 | `X-Comfy-Error-Type` | 含义与处理方式 |
+| --- | --- | --- |
+| `401` | `unauthorized` | 请求未携带可用的密钥。请检查 `COMFY_API_KEY`。 |
+| `402` | `insufficient_credits` | 工作区的积分不足，无法运行该模型。请添加积分后重新提交。 |
+| `403` | `not_enabled` | 此密钥或此模型无法使用队列：没有工作区的密钥、自带密钥（bring-your-own-key）的请求，或队列无法运行的模型。请阅读 `detail`，其中说明了原因。不要重试同一请求。请在同步路由上运行队列无法运行的模型。 |
+| `404` | `model_not_found` | `{provider}/{model}` ID 未指向任何 Router 模型。请检查模型 ID。 |
+| `404` | `request_not_found` | 该工作区和模型下不存在使用此 ID 的请求。请检查 URL 中的模型 ID 是否与你提交的一致。 |
+| `409` | `concurrency_limit_exceeded` | 使用此 `Idempotency-Key` 的原始提交仍在处理中。请等待 `Retry-After` 指定的时间，并使用相同的密钥再次发送，以获取原始句柄。 |
+| `409` | `invalid_input` | 此 `Idempotency-Key` 已用于其他请求。请使用新密钥发送此请求。 |
+| `409` | 响应体中的 `ALREADY_COMPLETED` | 仅限取消路由：该请求已完成。 |
+| `410` | `result_expired` | 请求已完成，但 Router 已不再保留其结果。不要重试读取。请提交新请求以再次运行该模型。 |
+| `422` | `invalid_input` | 模型的输入 Schema 拒绝了请求体。响应体列出了每个校验失败的字段。 |
+| `429` | `queue_backlog_full` | 你未完成的排队请求已达到允许的上限：默认情况下为你的并发上限加 100。请等其中一些完成后再次提交。 |
+| `429` | `rate_limited` | 你在一个时间窗口内发送了过多请求。请等待 `Retry-After` 指定的时间。 |
 
 ## 接下来
 
+在你能将运行加入队列并收集结果之后，以下页面将介绍重试、完整约定以及保存输出。
+
 - [错误与重试](/zh/development/comfy-router/errors)：了解错误响应，并在不产生第二次扣费的情况下重试。
 - [API 参考](/zh/development/comfy-router/reference#端点)：每条队列路由的完整约定。
+- [将 Router 输出保存到你的工作区](/zh/development/comfy-router/save-outputs)：将排队运行的文件保存在你的 Comfy Cloud 工作区中。

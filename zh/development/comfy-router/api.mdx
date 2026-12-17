@@ -1,49 +1,231 @@
 ---
-title: "Comfy Router API 概览"
-sidebarTitle: "概览"
-description: "Comfy Router API 的工作方式：每个模型 ID 对应一个路由，并提供关于发现模型、schema、排队请求、错误和计费的指南。"
-translationSourceHash: cb493feb
+title: "Comfy Router 的工作方式"
+sidebarTitle: "Router 的工作方式"
+description: "通过 Comfy Router 调用托管模型：模型 ID、原生请求体、同步投递与队列投递、身份验证、提供商回退以及计费。"
+translationSourceHash: 86369627
 translationFrom: development/comfy-router/api.mdx
+translationBlockHashes:
+  "_intro": d29cca9a
+  "Call a model by its model ID": fd1ffe45
+  "Send the model's native request body": c7f7a20f
+  "Authenticate with an API key": 622f8a83
+  "Choose synchronous or queued delivery": 11acd143
+  "Know what happens when a provider fails": fc0e1929
+  "Pin a request to one provider": c14a34a1
+  "Pay for runs with Comfy Credits": 430b0e99
+  "Recover from a failed call": 13f00312
+  "Explore the Router guides": 359e5e67
 ---
+Comfy Router 可让你在自己的代码中调用托管的图像、视频、音频、3D 和文本模型，例如通过 `bfl/flux-2-pro` 生成图像，或通过 Seedance 模型生成视频。每个模型都保留各自的请求格式。这些模型运行在 Comfy 的提供商之上，因此你无需 ComfyUI Instance 或 GPU。可在 [router.comfy.org](https://router.comfy.org/) 上浏览模型、排行榜和价格。本页说明 Router 请求的结构、如何进行身份验证、应使用哪种交付模式、Router 如何处理失败的提供商，以及运行如何计费。
 
-选择一个模型，检查其 schema，然后调用 `POST /v2/models/{provider}/{model}`。路由和身份验证在所有模型间保持一致。每个模型都接受其原生的请求体，并返回其原生的结果。
+## 通过模型 ID 调用模型
 
-## 指南
+每个 Router 模型都有一个形如 `{provider}/{model}` 的模型 ID，例如 `bfl/flux-2-pro`。两部分均为小写。提供商部分指明该模型所属的公司，因此它可能与文档页面 URL 中的提供商名称不同：`bfl/flux-2-pro` 的文档页面位于 `black-forest-labs` 下。
+
+模型 ID 就是路由。要运行某个模型，请向以下地址发送请求：
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}
+```
+
+例如，`POST https://api.comfy.org/v2/models/bfl/flux-2-pro` 会运行 `bfl/flux-2-pro`。你可以从目录 `GET /v2/models` 的 `id` 字段中复制模型 ID，也可以从 [模型](/zh/development/comfy-router/models) 中该模型的页面复制。实时模型是例外：带有 `realtime` 块的目录条目会改为开启一个实时会话，具体说明见 [实时](/zh/development/comfy-router/realtime)。
+
+现在你已经知道每个模型调用的去向：一个主机，以及每个模型 ID 对应的一条路由。
+
+## 发送模型的原生请求体
+
+Router 不会用共享格式包装模型。请求体是模型自身提供商所接受的 JSON，成功响应则是该提供商自身的结果。两个模型可能在不同位置返回输出，因此在解析之前，请先阅读每个模型的结果形状。
+
+每个模型都会将其输入和输出 Schema 发布为一份 OpenAPI 文档。在模型的路由后追加 `/openapi.json` 即可获取，例如 `GET https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json`。Router 在调用提供商之前，会使用相同的输入 Schema 校验你的请求体。
+
+大多数模型以 JSON 作答。若某个模型的提供商以文件作答，例如返回 `audio/mpeg` 的音频模型，则该模型会返回这些字节以及提供商自己的 `Content-Type`。在将响应体解码为 JSON 之前，请先检查响应的 `Content-Type`。
+
+当提供商的 API 在请求体中指定模型名称时，Router 会将该字段设置为路由中的模型。指定了其他模型的请求体将被拒绝，并返回 `invalid_input`。
+
+现在你已经知道要发送什么以及会返回什么。[Schema 与结果](/zh/development/comfy-router/schemas) 展示了如何解读 Schema 与结果。
+
+## 使用 API 密钥进行身份验证
+
+Router 使用你 Comfy 工作区中的 Comfy API 密钥对每个请求进行身份验证。按照快速入门中的说明[创建 API 密钥](/zh/development/comfy-router/quickstart#create-an-api-key)。密钥以 `comfyui-` 开头。请在 `X-API-Key` 请求头中发送它：
+
+```text
+X-API-Key: comfyui-...
+```
+
+Router 也接受将该密钥作为 `Authorization: Bearer comfyui-...` 发送。如果请求同时发送这两个请求头，Router 会使用 `X-API-Key`。
+
+要在花费积分之前检查密钥是否可用，请运行[检查你的密钥](/zh/development/comfy-router/quickstart#verify-your-key)中的免费调用。
+
+## 选择同步还是队列投递
+
+每个模型在两条路由上都接受相同的模型 ID 和相同的请求体。区别在于你的代码等待结果的时间长短。
+
+| | 同步 | 排队 |
+| --- | --- | --- |
+| 路由 | `POST /v2/models/{provider}/{model}` | `POST /v2/models/{provider}/{model}/requests` |
+| 响应 | 模型的结果，在同一连接上 | `201`，并带有 `request_id` 以及用于轮询、收集和取消运行的 URL |
+| 何时返回 | 运行完成时；或默认在 10 分钟后返回 `504` 和 `deadline_exceeded` | Router 接纳该运行后立即返回 |
+
+当模型能在时间限制内完成，并且你的代码可以等待该连接时，请同步运行模型。Router 会运行模型并返回其结果。
+
+在以下情况下将请求排队：
+
+- 一次运行可能比同步路由保持连接的时间更长。
+- 你的代码无法等待该连接。
+- 一个进程提交运行，另一个进程收集结果。
+
+有些模型仅在排队路由上运行。对其中某个模型发起同步调用会被拒绝，返回 `403` 和 `not_enabled`，并且错误的 `detail` 会指明应将相同请求体提交到哪条排队路由。
+
+<Note>
+  排队路由需要属于某个 Comfy 工作区的 API 密钥，因为每个工作区都有自己的队列。没有工作区的密钥在排队路由上会收到 `403` 和 `not_enabled`。
+</Note>
+
+在两条路由上，都要发送一个 `Idempotency-Key` 头，其值由你生成，例如 UUID。在 24 小时内使用相同的键重试不会再次计费。Router 会根据第一次调用的记录作答，重放的响应会带有 `Idempotent-Replayed: true`。
+
+现在你已经知道哪条路由适合你的调用。[排队请求](/zh/development/comfy-router/queue) 介绍了如何提交、轮询、收集和取消一次排队运行。
+
+## 了解提供商失败时会发生什么
+
+有些模型可以由多个提供商提供服务。当你没有指定提供商时，Router 会选择由哪个提供商来服务你的调用。在同步路由上，Router 默认还会在另一个提供商上重试失败的调用。这种重试称为提供商回退。
+
+Router 最多重试一次调用，且仅针对部分失败：
+
+- **会重试**：提供商侧或 Router 侧的失败，例如提供商错误、提供商超时或提供商自身的速率限制。
+- **从不重试**：由你的请求或你的账户导致的失败，例如 `invalid_input`、`content_policy_violation` 或 `insufficient_credits`，以及可能已经到达提供商的生成请求。
+
+要判断是哪个提供商服务了成功的同步调用，请读取以下响应头：
+
+- **`X-Comfy-Router-Provider`**：为该调用提供服务的提供商。当你没有指定提供商时，该值可能为 `comfy`，表示由 Router 选择了提供商。
+- **`X-Comfy-Router-Fallback-Provider`**：仅当由回退重试为该调用提供服务时出现。它给出实际提供服务的提供商。
+
+以下情况下提供商回退处于关闭状态：
+
+- 你通过查询参数发送 `fallback_provider=false`。
+- 调用使用你自己的提供商密钥运行。
+- 请求体是携带媒体（例如输入图像）的编辑请求。
+- 你发送 `strict_mode=true`。
+- 你使用排队路由。
+
+回退关闭时，失败的调用会返回首次尝试自身的错误。
+
+## 将请求固定到单个提供商
+
+要选择由哪个提供商处理某次调用，请添加 `model_provider` 查询参数。它对同步路由和排队路由都有效。路由中的模型 ID 保持不变，默认情况下请求体仍使用模型的原生格式。
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}?model_provider={provider_name}
+```
+
+[服务提供商](/zh/development/comfy-router/providers)列出了每个模型由哪些提供商提供服务。如果 `model_provider` 的取值不提供该模型的服务，请求会被拒绝，返回 `400` 和 `invalid_input`。取值 `default`、`comfy` 和 `comfyui` 表示请求模型自身的提供商。
+
+`model_provider` 设定首次尝试所使用的提供商。在同步路由上，失败的尝试仍可能回退到另一个提供商。要让调用始终停留在同一个提供商上，还需发送 `fallback_provider=false`：
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}?model_provider={provider_name}&fallback_provider=false
+```
+
+`strict_mode` 查询参数决定你所指定的提供商接收到哪种请求体：
+
+- **`strict_mode=false`（默认值）**：发送模型的原生请求体。Router 会将其转换为该提供商的格式，并在能够做到时把结果转换回模型的原生形状。当某个字段无法被精确转换时，Router 会丢弃该字段，并在 `X-Comfy-Router-Dropped-Params` 响应头中列出该字段。
+- **`strict_mode=true`**：以该提供商自身的格式发送请求体。Router 原样转发请求，并原样返回提供商的响应。
+
+<Note>
+  由另一个提供商处理的调用（无论是通过 `model_provider` 还是回退重试），可能按该提供商自身的费率计费，并可能返回该提供商的结果形状和文件 URL。
+</Note>
+
+现在你已经了解了如何让 Router 选择提供商、如何指定某个提供商，以及如何让调用固定在该提供商上。
+
+## 使用 Comfy 积分支付运行费用
+
+Router 会按模型的价格，从你的 API 密钥所属的工作区中扣除每次运行所需的 Comfy 积分。你不需要 Comfy 订阅：添加积分，只为实际运行的内容付费。如果工作区已有订阅，其每月积分也可用于支付 Router 运行费用。
+
+无法为运行提供资金的工作区会收到 `402` 和 `insufficient_credits`，且不会执行任何运行。要添加积分，请打开 [**账单**页面](https://platform.comfy.org/settings/billing)，在 **添加积分** 下选择数量，然后点击 **继续前往 Stripe**。只有工作区所有者才能添加积分。使用你自己的提供商密钥运行的调用会跳过积分检查。
+
+<Card title="添加积分" icon="coins" href="https://platform.comfy.org/settings/billing" horizontal>
+  在账单页面为工作区充值积分。
+</Card>
+
+[Comfy Router 计费](/zh/development/comfy-router/billing) 说明了哪些失败调用会被收费、如何在发送运行前估算费用，以及如何查看一次运行的花费。各模型的价格见 [router.comfy.org/pricing](https://router.comfy.org/pricing/)。
+
+## 从失败的调用中恢复
+
+每个 Router 响应都会在 `X-Comfy-Request-Id` 响应头中携带一个请求 ID，而每个错误响应都会在 `X-Comfy-Error-Type` 响应头中携带一个错误桶（error bucket）。在你决定是否重试之前，请保存这两个响应头，并保留你发送的 `Idempotency-Key`。[错误与重试](/zh/development/comfy-router/errors) 说明了每个错误桶的含义，以及如何在不产生第二次扣费的情况下重试。
+
+## 探索 Router 指南
+
+从快速入门开始，然后根据使用 Router 的各个环节查阅以下页面。
+
+<Card title="快速入门" icon="rocket" href="/zh/development/comfy-router/quickstart" horizontal>
+  创建 API 密钥，免费进行校验，并发起你的第一次图像和视频调用。
+</Card>
+
+### 指南
 
 <CardGroup cols={2}>
   <Card title="发现模型" icon="magnifying-glass" href="/zh/development/comfy-router/discover-models">
-    列出目录、翻页浏览，并读取单个模型的条目。
+    列出模型目录、对其进行过滤，并查看某个模型接受哪些输入和输出。
   </Card>
   <Card title="Schema 与结果" icon="brackets-curly" href="/zh/development/comfy-router/schemas">
-    获取模型的输入和输出 schema，并读取其结果。
+    获取模型的输入和输出 schema，并读取 URL、base64 或二进制结果。
   </Card>
   <Card title="排队请求" icon="list-check" href="/zh/development/comfy-router/queue">
-    立即提交一次运行，之后再轮询、收集或取消它。
+    提交运行任务，然后轮询其状态、收集结果或取消它。
+  </Card>
+  <Card title="保存输出" icon="floppy-disk" href="/zh/development/comfy-router/save-outputs">
+    将排队运行任务的文件保存到你的工作区，并了解结果 URL 的有效期。
   </Card>
   <Card title="错误与重试" icon="rotate" href="/zh/development/comfy-router/errors">
-    读取错误响应，并在不产生二次计费的情况下重试。
-  </Card>
-  <Card title="计费" icon="receipt" href="/zh/development/comfy-router/billing">
-    哪些内容会计费、策略拒绝的计费方式，以及用量对账。
+    了解哪些错误需要重试，并使用同一个 `Idempotency-Key` 重试而不会产生二次计费。
   </Card>
 </CardGroup>
 
-## 各模型示例
+### 计费与花费
 
-- [Google Gemini](/zh/development/comfy-router/models/google/gemini/code)
-- [Nano Banana 2](/zh/development/comfy-router/models/google/nano-banana-2/code)
-- [Nano Banana 2 Lite](/zh/development/comfy-router/models/google/nano-banana-2-lite/code)
-- [Nano Banana Pro](/zh/development/comfy-router/models/google/nano-banana-pro/code)
-- [FLUX 1.1 Pro Ultra](/zh/development/comfy-router/models/black-forest-labs/flux-1-1-pro-ultra-image/code)
-- [FLUX Kontext](/zh/development/comfy-router/models/black-forest-labs/flux-1-kontext/code)
-- [FLUX Video Upscale](/zh/development/comfy-router/models/black-forest-labs/flux-video-upscale/code)
-- [FLUX 3 Video](/zh/development/comfy-router/models/black-forest-labs/flux-3-video/code)
-- [Ideogram 4](/zh/development/comfy-router/models/ideogram/ideogram-v4/code)
+<CardGroup cols={2}>
+  <Card title="计费" icon="receipt" href="/zh/development/comfy-router/billing">
+    了解一次运行何时计费、估算运行成本，并查看一次运行的实际花费。
+  </Card>
+  <Card title="LiteLLM" icon="chart-line" href="/zh/development/comfy-router/litellm">
+    将 Router 部署在 LiteLLM Proxy 之后，并记录每次运行的美元成本。
+  </Card>
+  <Card title="价格" icon="tag" href="https://router.comfy.org/pricing/">
+    查看每个模型的价格，位于 router.comfy.org。
+  </Card>
+</CardGroup>
 
-## 下一步
+### 模型
 
-- [快速开始](/zh/development/comfy-router/quickstart)：安装、调用以及保存图像。
-- [模型](/zh/development/comfy-router/models)：浏览目录并查看各模型专属的请求示例。
-- [请求头](/zh/development/comfy-router/headers)：身份验证、幂等性、请求 ID 以及重试节奏。
-- [API 参考](/zh/development/comfy-router/reference)：端点参数、schema 以及响应码。
-- [实时语音](/zh/development/comfy-router/realtime)：打开 Grok Voice WebSocket 会话，按秒计费。
+<CardGroup cols={2}>
+  <Card title="全部模型" icon="grid-2" href="/zh/development/comfy-router/models">
+    查找每个模型的 ID，并附上可直接使用的请求示例。
+  </Card>
+  <Card title="服务提供商" icon="server" href="/zh/development/comfy-router/providers">
+    查看哪些提供商提供各个模型的服务。
+  </Card>
+  <Card title="Seedance 视频输入" icon="film" href="/zh/development/comfy-router/seedance-video-inputs">
+    向 Seedance 2.0 和 2.5 发送首帧、参考图像、视频和音频。
+  </Card>
+  <Card title="Kling 4.0 元素与语音" icon="user" href="/zh/development/comfy-router/kling-4-0-elements-voices">
+    在 `kling/kling-4.0` 请求中发送元素和语音项。
+  </Card>
+  <Card title="实时模型" icon="microphone" href="/zh/development/comfy-router/realtime">
+    通过 WebSocket 或 WebRTC 与实时模型建立实时会话。
+  </Card>
+  <Card title="从 Stability API 迁移" icon="arrow-right-arrow-left" href="/zh/development/comfy-router/stability-migration">
+    通过兼容服务或 Router，将 Stability API 调用迁移到 Comfy。
+  </Card>
+</CardGroup>
+
+### 参考
+
+<CardGroup cols={2}>
+  <Card title="API 参考" icon="book" href="/zh/development/comfy-router/reference">
+    每个端点、参数、响应体以及错误分类。
+  </Card>
+  <Card title="请求头" icon="heading" href="/zh/development/comfy-router/headers">
+    查阅所有 Router 模型共用的请求头和响应头。
+  </Card>
+  <Card title="能力与限制" icon="gauge" href="/zh/development/comfy-router/limitations">
+    在开始构建之前，检查时间上限、请求大小和速率限制。
+  </Card>
+</CardGroup>
