@@ -3,18 +3,58 @@
 type Url = { start: number; end: number; value: string; kind: "bare" | "angle" | "destination" };
 export type LinkIssue = { line: number; message: string; fixable: boolean };
 
-// Labels and inline code can wrap on soft breaks, but cannot continue into
-// a new list item, quote, heading, thematic break or paragraph.
-const blockStart = /[ \t]*(?:\r?\n|#{1,6}(?=[ \t]|$)|>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|[=-]+[ \t]*$)/;
-const inlineCode = new RegExp(
-  String.raw`(?<!\x60)(?<ticks>\x60+)(?!\x60)(?:[^\n]|\n(?!${blockStart.source}|[ \t]*(?:\x60{3,}|~{3,})))*?(?<!\x60)\k<ticks>(?!\x60)`,
-);
+// Labels and code spans can wrap within a paragraph. Repeated quote markers
+// continue the same container. Only a list starting at 1 can interrupt prose,
+// but later items in an existing ordered list also start new blocks.
+function* blockStarts(text: string) {
+  let depth = 0;
+  let ordered = "";
+  let paragraph = false;
+  for (const line of text.matchAll(/^(?<!\r)[^\r\n]*/gm)) {
+    const quote = /^(?:[ \t]*>)+/.exec(line[0])?.[0] ?? "";
+    const level = quote.replace(/[ \t]/g, "").length;
+    const body = line[0].slice(quote.length).trim();
+    const marker = /^(\d{1,9})([.)])(?:[ \t]|$)/.exec(body);
+    const container = level > 0 && level !== depth;
+    const block = !body || /^(?:#{1,6}(?:[ \t]|$)|`{3,}|~{3,}|[-+*][ \t]|[=-]+$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|(?:-[ \t]*){3,}$)/.test(body);
+    const item = marker && (!paragraph || container || Number(marker[1]) === 1 || marker[2] === ordered);
+    if (container || block || item || !paragraph) yield line.index;
+    if (container || block) ordered = "";
+    if (item) ordered = marker[2]!;
+    paragraph = !!body && !/^#{1,6}(?:[ \t]|$)/.test(body);
+    if (level || block || item) depth = level;
+  }
+}
+
+// Strip only the enclosing container on each line. A fence ends when its
+// quote or list ends, even if no closing delimiter was supplied.
+function fenceEnd(text: string, start: number, prefix: string, fence: string) {
+  const closing = new RegExp("^" + fence[0] + "{" + fence.length + ",}[ \\t]*$");
+  const containers = prefix.match(/>|(?:[-+*]|\d{1,9}[.)])[ \t]+/g) ?? [];
+  const lines = /[^\n]*(?:\n|$)/gy;
+  lines.lastIndex = start;
+  while (lines.lastIndex < text.length) {
+    const line = lines.exec(text)!;
+    let body = line[0].replace(/\r?\n$/, "");
+    for (const container of containers) {
+      if (container === ">") {
+        const quote = /^[ \t]*>[ \t]?/.exec(body);
+        if (!quote) return line.index;
+        body = body.slice(quote[0].length);
+      } else if (body.trim()) {
+        if (body.search(/\S/) < container.length) return line.index;
+        body = body.slice(container.length);
+      }
+    }
+    if (closing.test(body.trimStart())) return lines.lastIndex;
+  }
+  return text.length;
+}
+
 const tokens = new RegExp([
-  /^[ \t]*(?<backticks>`{3,})(?!`)[^\n]*\n[\s\S]*?^[ \t]*\k<backticks>`*[ \t]*\r?$/,
-  /^[ \t]*(?<tildes>~{3,})(?!~)[^\n]*\n[\s\S]*?^[ \t]*\k<tildes>~*[ \t]*\r?$/,
+  /^(?<prefix>(?:[ \t]*>|[ \t]*(?:[-+*]|\d{1,9}[.)])(?=[ \t]))*[ \t]*)(?<fence>`{3,}(?!`)(?=[^`\n]*$)|~{3,})[^\n]*(?:\n|$)/,
   /<!--[\s\S]*?-->|\{\/\*[\s\S]*?\*\/\}/,
-  inlineCode,
-  new RegExp(String.raw`(?<boundary>^(?<!\r)${blockStart.source})`),
+  /(?<!`)(?<ticks>`+)(?!`)(?:[^\n]|\n(?![ \t]*(?:\r?\n|`{3,}|~{3,})))*?(?<!`)\k<ticks>(?!`)/,
   /<(?<angle>https?:\/\/[^\s<>]+)>/,
   /<\/?[A-Za-z][\w.:-]*(?:\s+(?:"[^"]*"|'[^']*'|[^"'<>])*)?\/?>/,
   /^[ \t]*\[[^\]\n]+\]:[ \t]*(?<ref>https?:\/\/\S+)/,
@@ -61,10 +101,22 @@ function urls(text: string): Url[] {
   // Track open labels rather than jumping over them. A linked image has two
   // destinations. Bare URLs and angle autolinks in labels are display text.
   const labels: number[] = [];
+  const blocks = blockStarts(text);
+  let next = blocks.next().value ?? Infinity;
   let match;
   while ((match = scanner.exec(text))) {
-    const { angle, open, close, ref, bare, boundary, backticks, tildes } = match.groups!;
-    if (boundary !== undefined || backticks || tildes) {
+    const { angle, open, close, ref, bare, ticks, prefix, fence } = match.groups!;
+    while (next <= match.index) {
+      labels.length = 0;
+      next = blocks.next().value ?? Infinity;
+    }
+    if (ticks && scanner.lastIndex > next) {
+      // This opener has no closer in its block. Rescan the following prose.
+      scanner.lastIndex = match.index + ticks.length;
+      continue;
+    }
+    if (fence) {
+      scanner.lastIndex = fenceEnd(text, scanner.lastIndex, prefix!, fence);
       labels.length = 0;
       continue;
     }

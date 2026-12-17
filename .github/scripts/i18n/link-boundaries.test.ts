@@ -78,8 +78,8 @@ test("translation CLI delimits bare links and refuses a changed destination befo
     cpSync(import.meta.dir, join(cwd, ".github/scripts/i18n"), { recursive: true });
     mkdirSync(join(cwd, "snippets"));
     writeFileSync(join(cwd, "snippets/login.mdx"), `Please visit the [login page](${url}) and log in with your account.`);
-    const run = () => Bun.spawn(
-      ["bun", ".github/scripts/i18n/translate-i18n.ts", "--snippets", "--force", "--lang", "ko", "login.mdx"],
+    const run = (force = true) => Bun.spawn(
+      ["bun", ".github/scripts/i18n/translate-i18n.ts", "--snippets", ...(force ? ["--force"] : []), "--lang", "ko", "login.mdx"],
       { cwd, stdout: "ignore", stderr: "ignore", env: {
         PATH: process.env.PATH, TRANSLATE_API_KEY: "test", TRANSLATE_API_BASE_URL: server.url.origin,
       } }
@@ -91,6 +91,11 @@ test("translation CLI delimits bare links and refuses a changed destination befo
     response = response.replace(url, url + "/changed");
     expect(await run()).toBe(1);
     expect(readFileSync(path, "utf8")).toBe(good);
+    expect(await run(false)).toBe(1);
+    response = response.replace(url + "/changed", url);
+    expect(await run(false)).toBe(0);
+    response = response.replace(url, url + "/changed");
+    expect(await run(false)).toBe(0);
   } finally {
     server.stop(true);
     rmSync(cwd, { recursive: true, force: true });
@@ -125,6 +130,8 @@ test("inline code spans close only on a matching run of backticks", () => {
 test("PR checks scope to changed files unless the checker changed", () => {
   expect(auditScope(["ko/a.mdx", "snippets/zh/test.md"])).toEqual(new Set(["ko/a.mdx", "snippets/zh/test.md"]));
   expect(auditScope([".github/scripts/i18n/link-boundaries.ts"])).toBeUndefined();
+  expect(auditScope([".github/scripts/i18n/translation-config.json"])).toBeUndefined();
+  expect(auditScope([".github/scripts/i18n/i18n-config.mjs"])).toBeUndefined();
   expect(auditScope([".github/workflows/translated-link-boundaries.yml"])).toBeUndefined();
 });
 
@@ -160,13 +167,27 @@ test("an ordinary run retries only the rejected section after a forced refresh",
     expect(await run("--force")).toBe(1);
     const saved = () => readFileSync(join(cwd, "ko/guide.mdx"), "utf8");
     expect(saved()).toContain(`[Login](${url})`);
-    expect(saved()).toContain('"Login": pending');
+    expect(saved()).toContain('"Login": 00000000');
     requests.length = 0;
     corrupt = false;
     expect(await run()).toBe(0);
     expect(requests).toHaveLength(1);
     expect(requests[0]).toContain("## Login");
-    expect(saved()).not.toContain('"Login": pending');
+    expect(saved()).not.toContain('"Login": 00000000');
+
+    // Insert a failing block between two current sections. A second rejection
+    // must keep the final section aligned with its own saved translation.
+    writeFileSync(join(cwd, "guide.mdx"), source.replace("## Help", `## New\n\n[New](${url})\n\n${paragraph}\n\n## Help`));
+    writeFileSync(join(cwd, "ko/guide.mdx"), saved().replace("## Help", "## 도움말"));
+    corrupt = true;
+    for (let i = 0; i < 2; i++) {
+      requests.length = 0;
+      expect(await run()).toBe(1);
+      expect(saved()).toContain('"New": 00000000');
+      expect(saved()).toContain("## 도움말");
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toContain("## New");
+    }
   } finally {
     server.stop(true);
     rmSync(cwd, { recursive: true, force: true });
@@ -218,7 +239,7 @@ test("angle URLs in labels are display text while real destinations remain prote
 });
 
 test("unmatched labels and code spans stop at Markdown block boundaries", () => {
-  for (const marker of ["- ", "+ ", "* ", "1. ", "2) ", "> ", ">quote ", "  - ", "---\n", "## "]) {
+  for (const marker of ["- ", "+ ", "* ", "1. ", "1) ", "> ", ">quote ", "  - ", "---\n", "## "]) {
     const source = "[unfinished\r\n" + marker + "<" + url + ">\nend](/guide)";
     expect(() => protectProseUrls(source, source.replace(url, url + "/wrong"))).toThrow();
     expect(checkLinkBoundaries(source, source.replace(url, url + "。")).issues[0]?.fixable).toBe(false);
@@ -227,4 +248,30 @@ test("unmatched labels and code spans stop at Markdown block boundaries", () => 
   }
   const label = "[wrapped\n<" + url + ">](/guide)";
   expect(protectProseUrls(label, "[계정](/guide)")).toBe("[계정](/guide)");
+});
+
+test("continued quotes and noninitial numbers in prose preserve wrapped labels and code", () => {
+  for (const [prefix, next] of [["> ", "> "], ["> > ", ">> "], ["", "2) "], ["", "42. "]] as const) {
+    const label = prefix + "[read\n" + next + url + "](/guide)";
+    expect(protectProseUrls(label, label)).toBe(label);
+    expect(protectProseUrls(label, label.replace(url, "계정"))).toBe(label.replace(url, "계정"));
+    const code = prefix + "`literal\r\n" + next + url + "`";
+    expect(protectProseUrls(code, code)).toBe(code);
+  }
+  for (const [prefix, next] of [["1) ", "2) "], ["1. ", "2. "], ["> ", ">> "], ["> ", ">\n> "]] as const) {
+    const source = prefix + "[unfinished\n" + next + "<" + url + ">](/guide)";
+    expect(() => protectProseUrls(source, source.replace(url, url + "/wrong"))).toThrow();
+  }
+});
+
+test("fences in quotes and lists stop at their own closing delimiter or container end", () => {
+  for (const [open, next] of [["> ", "> "], ["> > ", ">> "], ["- ", "  "], ["> 1. ", ">    "]] as const) {
+    for (const char of ["~", "`"]) {
+      const block = [open + char.repeat(4) + "js", next + char.repeat(3), next + url,
+        next + char.repeat(5), next + url].join("\r\n");
+      expect(protectProseUrls(block, block)).toBe(block.slice(0, -url.length) + linked);
+      const unclosed = open + char.repeat(3) + "\n" + next + url + "\n";
+      expect(protectProseUrls(unclosed + url, unclosed + url)).toBe(unclosed + linked);
+    }
+  }
 });

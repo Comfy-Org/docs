@@ -45,7 +45,7 @@
  */
 
 import { checkLinkBoundaries, protectProseUrls } from "./link-boundaries.ts";
-import { readdir, readFile, writeFile, mkdir } from "fs/promises";
+import { readdir, readFile, writeFile, mkdir, rm } from "fs/promises";
 import { createHash } from "crypto";
 import { join, dirname, relative } from "path";
 import {
@@ -832,8 +832,8 @@ async function translateChunkedFile(
     if (!slot.content?.trim()) continue;
     if (!pendingLabels.has(slot.label)) {
       hashesForMeta[slot.label] = enBlockHashes[slot.label]!;
-    } else if (oldBlockHashes[slot.label]) {
-      hashesForMeta[slot.label] = oldBlockHashes[slot.label]!;
+    } else {
+      hashesForMeta[slot.label] = oldBlockHashes[slot.label] ?? retryHash(enBlockHashes[slot.label]!);
     }
   }
   const failedLabels: string[] = [];
@@ -915,14 +915,10 @@ async function translateChunkedFile(
         `    [FAIL] Block ${blockTag}: truncated or invalid (finish_reason=${blockResult.finishReason ?? "n/a"}); leaving pending`
       );
       slot.content = existingBlock.trim() ? existingBlock : enBlock.content;
-      if (oldBlockHashes[slot.label] === enBlockHashes[slot.label]) {
-        // Keep the previous translation and its position, but retry on the next ordinary run.
-        hashesForMeta[slot.label] = "pending";
-      } else if (oldBlockHashes[slot.label]) {
-        hashesForMeta[slot.label] = oldBlockHashes[slot.label]!;
-      } else {
-        delete hashesForMeta[slot.label];
-      }
+      // Every saved slot needs a label, including a new English fallback.
+      const previous = oldBlockHashes[slot.label];
+      const current = enBlockHashes[slot.label]!;
+      hashesForMeta[slot.label] = previous && previous !== current ? previous : retryHash(current);
       failedLabels.push(slot.label);
     } else {
       slot.content = translatedBlock;
@@ -977,6 +973,17 @@ async function translateChunkedFile(
 // ---------------------------------------------------------------------------
 // Translate a single file for one language
 // ---------------------------------------------------------------------------
+
+// Older readers only retain labels with an eight-digit hex hash. Store a
+// deliberately stale value so they preserve section positions on retry too.
+function retryHash(current: string): string {
+  return current === "00000000" ? "00000001" : "00000000";
+}
+
+function retryPath(target: string): string {
+  const key = createHash("sha256").update(relative(ROOT, target)).digest("hex");
+  return join(ROOT, ".github/i18n-logs/link-retries", key);
+}
 
 async function translateFile(
   relPath: string,
@@ -1046,7 +1053,8 @@ async function translateFile(
 
   const hash = sourceHash(enContent);
 
-  if (!force && existingContent && getExistingHash(existingContent) === hash) {
+  if (!force && existingContent && getExistingHash(existingContent) === hash &&
+      (await readFileOr(retryPath(targetPath))) !== hash) {
     return { mismatches: [], status: "up-to-date" };
   }
 
@@ -1067,7 +1075,17 @@ async function translateFile(
       : await translateWithLLM(enContent, existingContent, lang, relPath);
 
   let output = sanitizeMdxFrontmatter(cleanModelOutput(result.content));
-  output = localizeMdxPaths(protectProseUrls(enContent, output), lang, config.languages);
+  try {
+    output = protectProseUrls(enContent, output);
+  } catch (error) {
+    if (force && existingContent && getExistingHash(existingContent) === hash) {
+      const path = retryPath(targetPath);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, hash);
+    }
+    throw error;
+  }
+  output = localizeMdxPaths(output, lang, config.languages);
 
   // Non-chunked pages used to be written without structural validation. A
   // model response could therefore be accepted after being cut short even
@@ -1094,6 +1112,7 @@ async function translateFile(
 
   await mkdir(dirname(targetPath), { recursive: true });
   await writeFile(targetPath, output);
+  await rm(retryPath(targetPath), { force: true });
 
   return { mismatches: result.mismatches, status: "translated" };
 }
@@ -1277,7 +1296,8 @@ async function runTranslatePhase(options: {
       }
 
       const hash = sourceHash(enContent);
-      if (existing && getExistingHash(existing) === hash) upToDate.push(job);
+      if (existing && getExistingHash(existing) === hash &&
+          (await readFileOr(retryPath(targetPath))) !== hash) upToDate.push(job);
       else pending.push(job);
     }
   }

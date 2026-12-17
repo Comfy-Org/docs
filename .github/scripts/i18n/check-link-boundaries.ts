@@ -8,6 +8,7 @@ import { checkLinkBoundaries } from "./link-boundaries.ts";
 // exercise the full corpus, as do pushes to main and manual local runs.
 export function auditScope(paths: string[]): Set<string> | undefined {
   if (paths.some((p) => p === ".github/workflows/translated-link-boundaries.yml" ||
+    p === ".github/scripts/i18n/translation-config.json" || p === ".github/scripts/i18n/i18n-config.mjs" ||
     /^\.github\/scripts\/i18n\/[^/]*link-boundaries[^/]*\.ts$/.test(p))) return;
   return new Set(paths);
 }

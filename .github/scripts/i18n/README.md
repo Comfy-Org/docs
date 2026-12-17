@@ -156,8 +156,9 @@ pnpm translate:router:check          # offline Router locale freshness
 
 Run `pnpm translate:check-links` to scan localized Markdown and MDX pages and
 snippets. The read-only Translated Link Boundaries workflow checks changed localized files
-on pull requests. Changes to the checker or its workflow and pushes to main
-run the full scan. The checker uses
+on pull requests. Changes to the checker, workflow, translation configuration
+or config loader run the full scan. On main, pushes touching those files or
+Markdown and MDX files also run the full scan. The checker uses
 English URLs to detect attached text, including full-width punctuation and
 Korean particles. It does not request external sites.
 
@@ -170,7 +171,11 @@ fixing those cases manually.
 
 New translations check HTTP and HTTPS destinations before writing a page,
 snippet, section or Router prose cache entry. Changed, added or missing URLs
-fail validation. A failed section remains pending for the next run. The check
+fail validation. A failed section remains pending for the next run. If a forced
+refresh of a current page or snippet fails URL validation, the translator
+records a retry in the ignored `.github/i18n-logs/link-retries/` directory.
+A normal rerun in the same checkout retries it without changing the previous
+translation. In a fresh checkout, repeat the forced refresh. The check
 skips frontmatter, code examples, comments and JSX tags. Existing internal
 path localization and anchor repair run separately.
 
