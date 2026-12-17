@@ -119,6 +119,32 @@ export function backtickLiteralsChanged(english: string, translated: string): st
   return null;
 }
 
+// GFM autolinks can swallow full-width punctuation or an adjacent Korean
+// particle. Take the URL boundary from the English source, not the translation.
+// Leave code examples and existing Markdown links alone.
+export function protectProseUrls(english: string, translated: string): string {
+  if (!/https?:\/\//.test(english + translated)) return translated;
+  const tokens = /```[\s\S]*?```|`[^`]*`|\[[^\]\n]*\]\((https?:\/\/[^\s)]+)\)|<(https?:\/\/[^\s>]+)>|(https?:\/\/[^\s<>`"()\[\]]+)/g;
+  const urls: string[] = [];
+  for (const [, link, auto, bare] of english.matchAll(tokens)) {
+    const url = link ?? auto ?? bare?.replace(/[.,;:!?]+$/, "");
+    if (url) urls.push(url);
+  }
+  // Prefer the longest match when two URLs share a prefix.
+  urls.sort((a, b) => b.length - a.length);
+  const result = translated.replace(tokens, (token, link, auto, bare) => {
+    if (!link && !auto && !bare) return token;
+    const index = urls.findIndex((url) => bare
+      ? bare.startsWith(url) && /^(?:$|[.,;:!?]|[^\x00-\x7f])/.test(bare.slice(url.length))
+      : url === (link ?? auto));
+    if (index < 0) throw new Error("Unexpected external URL in translated prose");
+    const [url] = urls.splice(index, 1);
+    return bare ? `[${url}](${url})${bare.slice(url.length)}` : token;
+  });
+  if (urls.length) throw new Error("Missing external URL in translated prose");
+  return result;
+}
+
 /** Target max chars per API piece for long prose (sentence/paragraph chunking). */
 export const PROSE_CHUNK_MAX_CHARS = 1500;
 
@@ -310,6 +336,11 @@ export function proseTranslationLooksBad(
       return `suspiciously short (${trTrim.length} vs ${enTrim.length} English chars)`;
     }
   }
+  try {
+    protectProseUrls(english, translated);
+  } catch (error) {
+    return (error as Error).message;
+  }
   const bt = backtickLiteralsChanged(english, translated);
   if (bt) return bt;
   return null;
@@ -413,8 +444,8 @@ export async function fillProseCache(
       continue;
     }
 
-    // Backtick-drift after retry: do not cache; leave the key missing for a later run.
-    if (bad && /backticked literal/.test(bad)) {
+    // Never persist altered literals or external links after a failed retry.
+    if (bad && /backticked literal|external URL/.test(bad)) {
       if (cache[key] !== undefined) {
         delete cache[key];
         saveProseCache(lang, cache, root);

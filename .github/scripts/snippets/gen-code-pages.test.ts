@@ -1264,7 +1264,7 @@ describe("locale-aware code page generation", () => {
   });
 
   test("localized prose follows translated anchors and leaves external URLs alone", () => {
-    const source = "note";
+    const source = "[Queue](/development/comfy-router/queue#idempotency-and-billing) [API](https://example.org)";
     const cache = { [proseCacheKey("zh", source)]: "[队列](/development/comfy-router/queue#idempotency-and-billing) [API](https://example.org)" };
     const text = withLocaleCtx(createLocaleCtx("zh", { cache }), () => prose(source));
     expect(text).toContain("/zh/development/comfy-router/queue#幂等性与计费");

@@ -12,6 +12,7 @@ import {
   PROSE_CHUNK_MAX_CHARS,
   proseCacheEntryNeedsRepair,
   proseCacheKey,
+  protectProseUrls,
   proseTranslationLooksBad,
   saveProseCache,
   splitProseForTranslation,
@@ -252,4 +253,23 @@ test("fenced examples do not turn surrounding prose into code literals", () => {
   const source = "```json\n{}\n```\nUse `size`.";
   expect(backtickLiteralsChanged(source, source.replace("Use", "使用"))).toBeNull();
   expect(backtickLiteralsChanged(source, source.replace("size", "尺寸"))).toContain("size");
+});
+
+describe("external links in localized Router prose", () => {
+  const url = "https://docs.byteplus.com/en/docs/byteplusvoice/audiotags";
+  test("BytePlus URLs stop before CJK punctuation and Korean particles (#2873)", () => {
+    for (const suffix of ["）。每个汉字按", "）。各漢字は", "；有关端点", "、次", "를 참조하세요."]) {
+      expect(protectProseUrls(`See (${url}).`, `参照（${url}${suffix}`))
+        .toBe(`参照（[${url}](${url})${suffix}`);
+    }
+  });
+  test("keeps explicit links and inline code intact", () => {
+    const text = `[${url}](${url}) and \`${url}\``;
+    expect(protectProseUrls(text, text)).toBe(text);
+  });
+  test("rejects missing, added or changed destinations", () => {
+    expect(() => protectProseUrls(url, "无链接")).toThrow("Missing external URL");
+    expect(() => protectProseUrls("none", url)).toThrow("Unexpected external URL");
+    expect(proseTranslationLooksBad(url, url + "/other", "zh")).toContain("external URL");
+  });
 });

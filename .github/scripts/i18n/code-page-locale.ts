@@ -16,6 +16,7 @@ import {
   type ProseCache,
   loadProseCache,
   lookupProse,
+  protectProseUrls,
   MissingProseCacheError,
   proseCacheEntryNeedsRepair,
   proseCacheKey,
@@ -87,8 +88,9 @@ export function prose(english: string): string {
     // During --fill-translations, also queue existing bad entries for repair.
     if (active.fillMode === true && proseCacheEntryNeedsRepair(active.lang, english, hit)) {
       active.pending.add(english);
+      return english;
     }
-    return hit.replace(/\]\((\/(?:development|tutorials)\/[^\s)]+)\)/g,
+    return protectProseUrls(english, hit).replace(/\]\((\/(?:development|tutorials)\/[^\s)]+)\)/g,
       (_, path) => `](${docsHref(path)})`
     );
   } catch (e) {
