@@ -201,3 +201,18 @@ test("unmatched backticks cannot hide a URL in a later block", () => {
   const soft = "``example\n" + url + " and `code``` end``";
   expect(protectProseUrls(soft, soft)).toBe(soft);
 });
+
+test("angle URLs in labels are display text while real destinations remain protected", () => {
+  const image = "https://example.org/preview.png";
+  for (const source of [
+    `[<${url}>](/guide)`, `![<${url}>](${image})`, `[![<${url}>](${image})](${url})`,
+  ]) {
+    const translated = source.replace(`<${url}>`, "계정");
+    expect(protectProseUrls(source, translated)).toBe(translated);
+    if (source.includes(image)) {
+      expect(() => protectProseUrls(source, translated.replace(image, image + "/wrong"))).toThrow();
+    }
+  }
+  expect(() => protectProseUrls(`<${url}>`, "계정")).toThrow();
+  expect(() => protectProseUrls(`[계정](<${url}>)`, "[계정](/guide)")).toThrow();
+});

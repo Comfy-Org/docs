@@ -1,6 +1,6 @@
 // A translated sentence can attach punctuation or a Korean particle to a bare
 // URL. Only the English source tells us where an international URL ends.
-type Url = { start: number; end: number; value: string; bare: boolean };
+type Url = { start: number; end: number; value: string; kind: "bare" | "angle" | "destination" };
 export type LinkIssue = { line: number; message: string; fixable: boolean };
 
 // Inline code can span soft line breaks, but cannot cross a paragraph,
@@ -55,7 +55,7 @@ function urls(text: string): Url[] {
   const scanner = new RegExp(tokens);
   scanner.lastIndex = start;
   // Track open labels rather than jumping over them. A linked image has two
-  // destinations, but a bare URL used as display text is not a destination.
+  // destinations. Bare URLs and angle autolinks in labels are display text.
   const labels: number[] = [];
   let match;
   while ((match = scanner.exec(text))) {
@@ -74,16 +74,16 @@ function urls(text: string): Url[] {
       const link = inlineLinkTail(text, scanner.lastIndex);
       if (!link) continue;
       const nested = found.splice(first);
-      for (const item of nested) if (!item.bare) found.push(item);
+      for (const item of nested) if (item.kind === "destination") found.push(item);
       scanner.lastIndex = link.end;
       if (/^https?:\/\//.test(link.destination)) {
-        found.push({ start: match.index, end: link.end, value: link.destination, bare: false });
+        found.push({ start: match.index, end: link.end, value: link.destination, kind: "destination" });
       }
       continue;
     }
     const value = angle ?? ref ?? bare?.replace(/[.,;:!?]+$/, "");
     if (!value) continue;
-    found.push({ start: match.index, end: match.index + value.length, value, bare: !!bare });
+    found.push({ start: match.index, end: match.index + value.length, value, kind: bare ? "bare" : angle ? "angle" : "destination" });
   }
   return found;
 }
@@ -100,7 +100,8 @@ export function checkLinkBoundaries(english: string, translated: string, strict 
   let text = "";
   let cursor = 0;
   for (const target of targets) {
-    const { start, end, value, bare } = target;
+    const { start, end, value } = target;
+    const bare = target.kind === "bare";
     const index = remaining.findIndex((url) => value === url ||
       (value.startsWith(url) && suffix.test(value.slice(url.length))));
     const source = remaining[index];
