@@ -171,7 +171,9 @@ fixing those cases manually.
 
 New translations check HTTP and HTTPS destinations before writing a page,
 snippet, section or Router prose cache entry. Changed, added or missing URLs
-fail validation. A failed section remains pending for the next run. If a forced
+fail validation. Keep reference IDs and definitions intact. The check counts
+written destinations, so expanding a shared definition into multiple inline
+links can fail validation. A failed section remains pending for the next run. If a forced
 refresh of a current page or snippet fails URL validation, the translator
 records a retry in the ignored `.github/i18n-logs/link-retries/` directory.
 A normal rerun in the same checkout retries it without changing the previous

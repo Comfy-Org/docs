@@ -3,34 +3,58 @@
 type Url = { start: number; end: number; value: string; kind: "bare" | "angle" | "destination" };
 export type LinkIssue = { line: number; message: string; fixable: boolean };
 
-// Labels and code spans can wrap within a paragraph. Repeated quote markers
-// continue the same container. Only a list starting at 1 can interrupt prose,
-// but later items in an existing ordered list also start new blocks.
+// An empty marker or noninitial number cannot interrupt plain prose. At
+// sibling indentation it can start a new item, even after a quoted list.
 function* blockStarts(text: string) {
   let depth = 0;
-  let ordered = "";
+  const lists: number[] = [];
   let paragraph = false;
+  let skipTo = 0;
   for (const line of text.matchAll(/^(?<!\r)[^\r\n]*/gm)) {
-    const quote = /^(?:[ \t]*>)+/.exec(line[0])?.[0] ?? "";
+    if (line.index < skipTo) continue;
+    const quote = /^(?:[ \t]*>[ \t]?)+/.exec(line[0])?.[0] ?? "";
     const level = quote.replace(/[ \t]/g, "").length;
-    const body = line[0].slice(quote.length).trim();
-    const marker = /^(\d{1,9})([.)])(?:[ \t]|$)/.exec(body);
+    const content = line[0].slice(quote.length).replace(/\t/g, "    ");
+    const body = content.trimStart();
+    const indent = content.length - body.length;
     const container = level > 0 && level !== depth;
-    const block = !body || /^(?:#{1,6}(?:[ \t]|$)|`{3,}|~{3,}|[-+*][ \t]|[=-]+$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|(?:-[ \t]*){3,}$)/.test(body);
-    const item = marker && (!paragraph || container || Number(marker[1]) === 1 || marker[2] === ordered);
-    if (container || block || item || !paragraph) yield line.index;
-    if (container || block) ordered = "";
-    if (item) ordered = marker[2]!;
-    paragraph = !!body && !/^#{1,6}(?:[ \t]|$)/.test(body);
+    const leavingQuote = level < depth;
+    const listIndent = lists.at(-1) ?? 0;
+    const sibling = leavingQuote || (listIndent > 0 && indent < listIndent);
+    const offset = container || leavingQuote ? 0 : lists.findLast((n) => n <= indent) ?? 0;
+    const marker = indent < offset + 4 && /^(?:([-+*])|(\d{1,9})[.)])( +|$)/.exec(body);
+    const item = marker && (!paragraph || container || sibling ||
+      (body.length > marker[0].length && (marker[1] || Number(marker[2]) === 1)));
+    const heading = /^#{1,6}(?: |$)/.test(body);
+    const block = !body || heading || /^(?:`{3,}|~{3,}|[=-]+ *$|(?:\* *){3,}$|(?:_ *){3,}$|(?:- *){3,}$)/.test(body);
+    if (container || (leavingQuote && (block || item))) lists.length = 0;
+    if (body && (block || item || !paragraph)) {
+      while (lists.length && lists.at(-1)! > indent) lists.pop();
+    }
+    if (marker && item) lists.push(indent + marker[0].length);
+
+    const opener = /^((?:[ \t]*>|[ \t]*(?:[-+*]|\d{1,9}[.)])(?=[ \t]))*[ \t]*)(`{3,}(?!`)(?=[^`]*$)|~{3,})/.exec(line[0]);
+    if (opener) {
+      const start = line.index + line[0].length;
+      const after = start + (text[start] === "\r" ? 2 : 1);
+      skipTo = fenceEnd(text, Math.min(after, text.length), opener[1]!, opener[2]!, lists.at(-1) ?? 0);
+    }
+    if (container || block || item || opener || !paragraph) {
+      yield { start: line.index, end: opener ? skipTo : line.index };
+    }
+    paragraph = !opener && !!body && !heading && !(item && marker && marker[0] === body);
     if (level || block || item) depth = level;
   }
 }
 
 // Strip only the enclosing container on each line. A fence ends when its
 // quote or list ends, even if no closing delimiter was supplied.
-function fenceEnd(text: string, start: number, prefix: string, fence: string) {
+function fenceEnd(text: string, start: number, prefix: string, fence: string, listIndent: number) {
   const closing = new RegExp("^" + fence[0] + "{" + fence.length + ",}[ \\t]*$");
-  const containers = prefix.match(/>|(?:[-+*]|\d{1,9}[.)])[ \t]+/g) ?? [];
+  const containers: string[] = prefix.match(/>|(?:[-+*]|\d{1,9}[.)])[ \t]+/g) ?? [];
+  // A continuation fence can inherit indentation without repeating a marker.
+  const explicit = containers.reduce((n, token) => n + (token === ">" ? 0 : token.length), 0);
+  if (listIndent > explicit) containers.push(" ".repeat(listIndent - explicit));
   const lines = /[^\n]*(?:\n|$)/gy;
   lines.lastIndex = start;
   while (lines.lastIndex < text.length) {
@@ -52,7 +76,6 @@ function fenceEnd(text: string, start: number, prefix: string, fence: string) {
 }
 
 const tokens = new RegExp([
-  /^(?<prefix>(?:[ \t]*>|[ \t]*(?:[-+*]|\d{1,9}[.)])(?=[ \t]))*[ \t]*)(?<fence>`{3,}(?!`)(?=[^`\n]*$)|~{3,})[^\n]*(?:\n|$)/,
   /<!--[\s\S]*?-->|\{\/\*[\s\S]*?\*\/\}/,
   /(?<!`)(?<ticks>`+)(?!`)(?:[^\n]|\n(?![ \t]*(?:\r?\n|`{3,}|~{3,})))*?(?<!`)\k<ticks>(?!`)/,
   /<(?<angle>https?:\/\/[^\s<>]+)>/,
@@ -102,22 +125,23 @@ function urls(text: string): Url[] {
   // destinations. Bare URLs and angle autolinks in labels are display text.
   const labels: number[] = [];
   const blocks = blockStarts(text);
-  let next = blocks.next().value ?? Infinity;
+  let next = blocks.next().value;
   let match;
   while ((match = scanner.exec(text))) {
-    const { angle, open, close, ref, bare, ticks, prefix, fence } = match.groups!;
-    while (next <= match.index) {
+    const { angle, open, close, ref, bare, ticks } = match.groups!;
+    let skipTo = 0;
+    while (next && next.start <= match.index) {
+      skipTo = next.end;
       labels.length = 0;
-      next = blocks.next().value ?? Infinity;
+      next = blocks.next().value;
     }
-    if (ticks && scanner.lastIndex > next) {
-      // This opener has no closer in its block. Rescan the following prose.
-      scanner.lastIndex = match.index + ticks.length;
+    if (skipTo > match.index) {
+      scanner.lastIndex = skipTo;
       continue;
     }
-    if (fence) {
-      scanner.lastIndex = fenceEnd(text, scanner.lastIndex, prefix!, fence);
-      labels.length = 0;
+    if (ticks && next && scanner.lastIndex > next.start) {
+      // This opener has no closer in its block. Rescan the following prose.
+      scanner.lastIndex = match.index + ticks.length;
       continue;
     }
     if (open) {

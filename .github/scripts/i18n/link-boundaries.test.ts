@@ -275,3 +275,37 @@ test("fences in quotes and lists stop at their own closing delimiter or containe
     }
   }
 });
+
+test("empty list siblings split blocks while indented continuations preserve spans", () => {
+  for (const marker of ["*", "+", "-", "1."]) {
+    for (const gap of ["", "  "]) {
+      const start = marker + " [open\n" + marker + gap + "\n";
+      const source = start + "<" + url + ">](/guide)";
+      expect(() => protectProseUrls(source, source.replace(url, url + "/wrong"))).toThrow();
+      const code = start.replace("[", "`") + url + "`";
+      expect(() => protectProseUrls(code, code.replace(url, url + "/wrong"))).toThrow();
+    }
+  }
+  for (const [prefix, next] of [["", "*\n"], ["", "+\n"], ["", "1.\n"], ["1. ", "   2. "],
+    ["> 1. ", "    2. "], ["> 1. ", ">    2. "]] as const) {
+    const text = prefix + "[open\n" + next + url + "](/guide)";
+    expect(protectProseUrls(text, text)).toBe(text);
+    const code = prefix + "`open\n" + next + url + "`";
+    expect(protectProseUrls(code, code)).toBe(code);
+  }
+  const separate = "> 1. [open\n2. <" + url + ">](/guide)";
+  expect(() => protectProseUrls(separate, separate.replace(url, url + "/wrong"))).toThrow();
+});
+
+test("dedenting ends nested list labels and unclosed continuation fences", () => {
+  const source = "1. parent\n   - [unfinished\n2. <" + url + ">](/guide)";
+  expect(() => protectProseUrls(source, source.replace(url, url + "/wrong"))).toThrow();
+  for (const prefix of ["- item\n  ", "1. parent\n   - item\n     ", "> - item\n>   "]) {
+    const indent = prefix.split("\n").at(-1);
+    const block = prefix + "~~~text\n" + indent + url + "\n";
+    const out = prefix.startsWith(">") ? "> " : "";
+    const text = block + out + url;
+    expect(protectProseUrls(text, text)).toBe(block + out + linked);
+    expect(checkLinkBoundaries(text, text + "에").text).toBe(block + out + linked + "에");
+  }
+});

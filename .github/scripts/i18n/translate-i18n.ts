@@ -457,6 +457,7 @@ function buildTranslationInstructions(lang: LangConfig): string {
     `Translate the English source into ${lang.name}.`,
     "The English source is authoritative — always follow it for meaning.",
     "If a current translation is provided, use it as context: preserve wording where the English is unchanged; only update sections that differ from the English.",
+    "Keep Markdown reference definitions and their reference IDs unchanged. Do not expand repeated references into inline links.",
     "Keep external URLs unchanged. Preserve Markdown link destinations and translate only their labels. Keep punctuation and particles outside URLs.",
     "Preserve ALL MDX/JSX syntax exactly: component tags, import statements, code blocks, URLs, frontmatter YAML structure.",
     "Preserve every inline code span and numeric value exactly as written. They may contain model IDs, prices, API fields, or version numbers.",
@@ -1112,7 +1113,11 @@ async function translateFile(
 
   await mkdir(dirname(targetPath), { recursive: true });
   await writeFile(targetPath, output);
-  await rm(retryPath(targetPath), { force: true });
+  try {
+    await rm(retryPath(targetPath), { force: true });
+  } catch (error) {
+    console.warn(`  Saved ${targetPath}, but could not clear the local retry record:`, error);
+  }
 
   return { mismatches: result.mismatches, status: "translated" };
 }
