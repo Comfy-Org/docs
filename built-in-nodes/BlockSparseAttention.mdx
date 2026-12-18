@@ -15,14 +15,20 @@ The **Block Sparse Attention** node modifies a model so its attention layers foc
 | Parameter | Description | Data Type | Required | Range |
 |-----------|-------------|-----------|----------|-------|
 | `model` | The model to patch. | MODEL | Yes | N/A |
-| `selection` | Method used to choose key blocks for full token-level attention (displayed as `method`). <br />`sol-attn`: Sparsifying Online Attention uses a training-free adaptive threshold for each attention head and query block.<br />`sla`: Sparse-Linear Attention keeps a fixed percentage of the highest-scoring key blocks; use only with model weights trained for this pattern.<br />`vsa`: Video Sparse Attention (FastVideo) uses 3D video-cube tiling and a learned coarse attention branch; requires FastH3 model weights. | DYNAMIC_COMBO | Yes | `"sol-attn"`<br />`"sla"`<br />`"vsa"` |
-| `start_percent` | Percentage point when sparse attention begins. Before this point, attention stays dense. Default: 0.2. | FLOAT | No | min: 0.0, max: 1.0, step: 0.01 |
+| `selection` | Method used to choose key blocks for full token-level attention (displayed as `method`). <br />`spark-attn`: Spark-Attn (arXiv:2611.24256) is training-free; it regroups each head's tokens so every block holds similar keys, keeps a fixed percentage of key blocks exactly and summarizes the rest per query row.<br />`sol-attn`: Sparsifying Online Attention uses a training-free adaptive threshold for each attention head and query block.<br />`sla`: Sparse-Linear Attention keeps a fixed percentage of the highest-scoring key blocks; use only with model weights trained for this pattern.<br />`vsa`: Video Sparse Attention (FastVideo) uses 3D video tiling and a learned coarse attention branch; requires model weights trained with VSA, such as FastH3. | DYNAMIC_COMBO | Yes | `"spark-attn"`<br />`"sol-attn"`<br />`"sla"`<br />`"vsa"` |
+| `start_percent` | Percentage point when sparse attention begins. Before this point, attention stays dense. Default: 0.0. | FLOAT | No | min: 0.0, max: 1.0, step: 0.01 |
 | `end_percent` | Percentage point when sparse attention ends. After this point, attention returns to dense. Default: 1.0. | FLOAT | No | min: 0.0, max: 1.0, step: 0.01 |
 | `dense_blocks` | Transformer blocks that always run dense, e.g. '0, 1, 47-49'. Default: "" (empty). Advanced input. | STRING | No | Default: "" |
 | `min_tokens` | Sequences shorter than this stay dense. Default: 12288. Advanced input. | INT | No | min: 0, max: 1048576, step: 512 |
-| `extra_tokens` | Extra top-scoring tokens each query block attends beyond its selected blocks. Closer to dense for more attention time; 256 recommended, 0 disables. Ignored for VSA. Default: 256. Advanced input. | INT | No | min: 0, max: 256, step: 64 |
-| `sink_conditioning` | MiniMax-H3 only. `exact_kv`: every query attends the packed text/audio/reference rows exactly (about 3% cost). `exact_kv_and_rows`: additionally runs the target-audio query rows dense (keeps generated audio intact). `off` disables this behavior. Default: "exact_kv_and_rows". Advanced input. | COMBO | No | `"exact_kv"`<br />`"exact_kv_and_rows"`<br />`"off"` |
+| `extra_tokens` | Extra top-scoring tokens each query block attends beyond its selected blocks. Closer to dense for more attention time; 256 recommended, 0 disables. Used by sol-attn and sla; ignored by spark-attn and vsa. Default: 256. Advanced input. | INT | No | min: 0, max: 256, step: 64 |
+| `sink_conditioning` | MiniMax-H3 only. `exact_kv`: every query attends the packed text/audio/reference rows exactly (about 3% cost). `exact_kv_and_rows`: additionally runs the target-audio query rows dense (keeps generated audio intact); with spark-attn every conditioning row. `text_and_audio`: as `exact_kv_and_rows` for text and audio only, so reference images/videos and guide frames go sparse with the target video (faster with large references). `off` disables this behavior. Default: "exact_kv_and_rows". Advanced input. | COMBO | No | `"exact_kv"`<br />`"exact_kv_and_rows"`<br />`"text_and_audio"`<br />`"off"` |
 | `verbose` | Logs whether each attention shape used sparse attention or why it stayed dense. Default: False. Advanced input. | BOOLEAN | No | Default: False |
+
+### spark-attn Inputs
+
+| Parameter | Description | Data Type | Required | Range |
+|-----------|-------------|-----------|----------|-------|
+| `keep_percent` | Percent of key blocks each query block keeps exactly; every other block reaches each query row as one weighted summary key. Higher is closer to dense. Default: 20.0. | FLOAT | No | min: 0.5, max: 95.0, step: 0.5 |
 
 ### sol-attn Inputs
 
@@ -40,7 +46,7 @@ The **Block Sparse Attention** node modifies a model so its attention layers foc
 
 | Parameter | Description | Data Type | Required | Range |
 |-----------|-------------|-----------|----------|-------|
-| `keep_percent` | Percent of video cubes each query cube keeps; FastH3-VSA checkpoints are trained at 10. Uses the model's `to_gate_compress` layers for the coarse branch when present. Default: 10.0. | FLOAT | No | min: 0.5, max: 95.0, step: 0.5 |
+| `keep_percent` | Percent of video tiles each query tile keeps; VSA-trained checkpoints such as FastH3-VSA use 10. Uses the model's `to_gate_compress` layers for the coarse branch when present. Default: 10.0. | FLOAT | No | min: 0.5, max: 95.0, step: 0.5 |
 
 **Note:** Only the parameters belonging to the currently selected method are shown in the interface.
 
@@ -53,12 +59,12 @@ The **Block Sparse Attention** node modifies a model so its attention layers foc
 ## Constraints and Limitations
 
 - Sequences shorter than `min_tokens`, blocks listed in `dense_blocks`, and sampling steps outside the `start_percent` to `end_percent` window fall back to the dense model attention backend selected by the Model Attention Backend node.
-- `extra_tokens` is ignored when the `vsa` method is selected. A message is logged because VSA weights were trained against their sparse pattern.
-- The `vsa` method requires a MiniMax-H3 model; any other model raises an error. If the model lacks `to_gate_compress` layers, the fine stage runs without the coarse branch and a warning is logged.
+- `extra_tokens` is ignored when the `spark-attn` or `vsa` method is selected: spark-attn replaces those tokens with the per-row summary of the unselected blocks, and VSA weights were trained against their sparse pattern. A message is logged for VSA.
+- The `vsa` method requires a MiniMax-H3 or PAN2 model; any other model raises an error. If the model lacks `to_gate_compress` layers, the fine stage runs without the coarse branch and a warning is logged.
 - `dense_blocks` is ignored for models that do not report block indices, which is noted in the log when `verbose` is enabled.
 - `sink_conditioning` applies only to MiniMax-H3 models that report a layout matching the current sequence length.
 
 > This documentation was AI-generated. If you find any errors or have suggestions for improvement, please feel free to contribute! [Edit on GitHub](https://github.com/Comfy-Org/embedded-docs/blob/main/comfyui_embedded_docs/docs/BlockSparseAttention/en.md)
 
 ---
-**Source fingerprint (SHA-256):** `0c34876b49a04db0ab265526e2bb5f784e150591aab631713ad2ab420a3327c4`
+**Source fingerprint (SHA-256):** `0c381b1377639dec7c5d1fbf01e35db2bc90af26ceab5f9dfd6ac42a76bd0c6d`
