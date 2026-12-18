@@ -25,10 +25,10 @@
  *   npm run translate:sync-docs-json -- --lang ko    # sync docs.json paths only (labels preserved)
  *   npm run translate:sync-docs-json -- --translate-nav-labels  # also translate new English nav labels
  *
- * docs.json is NOT synced after translate by default. Path/label navigation sync
+ * Only the Router model group syncs on a full translation. Site-wide navigation sync
  * is a separate concern (new pages, renames, casing). Use
  * `pnpm translate:sync-docs-json` or pass `--with-docs-json` when the EN nav tree
- * actually changed. `--no-sync-docs-json` is kept as a no-op for older scripts.
+ * actually changed. `--no-sync-docs-json` skips Router navigation too.
  *
  * Requires Bun: https://bun.sh
  *
@@ -44,7 +44,8 @@
  *   TRANSLATE_CONCURRENCY     - Parallel requests (default: 5)
  */
 
-import { readdir, readFile, writeFile, mkdir } from "fs/promises";
+import { checkLinkBoundaries, protectProseUrls } from "./link-boundaries.ts";
+import { readdir, readFile, writeFile, mkdir, rm } from "fs/promises";
 import { createHash } from "crypto";
 import { join, dirname, relative } from "path";
 import {
@@ -456,6 +457,8 @@ function buildTranslationInstructions(lang: LangConfig): string {
     `Translate the English source into ${lang.name}.`,
     "The English source is authoritative — always follow it for meaning.",
     "If a current translation is provided, use it as context: preserve wording where the English is unchanged; only update sections that differ from the English.",
+    "Keep Markdown reference definitions and their reference IDs unchanged. Do not expand repeated references into inline links.",
+    "Keep external URLs unchanged. Preserve Markdown link destinations and translate only their labels. Keep punctuation and particles outside URLs.",
     "Preserve ALL MDX/JSX syntax exactly: component tags, import statements, code blocks, URLs, frontmatter YAML structure.",
     "Preserve every inline code span and numeric value exactly as written. They may contain model IDs, prices, API fields, or version numbers.",
     "For Markdown headings, preserve custom anchor syntax like {#workflow-id} exactly. Never convert it to visible inline code such as (`workflow_id`). The {#...} anchor must remain outside the translated heading text.",
@@ -830,8 +833,8 @@ async function translateChunkedFile(
     if (!slot.content?.trim()) continue;
     if (!pendingLabels.has(slot.label)) {
       hashesForMeta[slot.label] = enBlockHashes[slot.label]!;
-    } else if (oldBlockHashes[slot.label]) {
-      hashesForMeta[slot.label] = oldBlockHashes[slot.label]!;
+    } else {
+      hashesForMeta[slot.label] = oldBlockHashes[slot.label] ?? retryHash(enBlockHashes[slot.label]!);
     }
   }
   const failedLabels: string[] = [];
@@ -896,13 +899,15 @@ async function translateChunkedFile(
       `${relPath}#${blockTag}`
     );
 
-    let translatedBlock = cleanModelOutput(blockResult.content);
-    translatedBlock = localizeMdxPaths(translatedBlock, lang, config.languages);
+    const links = checkLinkBoundaries(enBlock.content, cleanModelOutput(blockResult.content), true);
+    const linkError = links.issues.find((issue) => !issue.fixable);
+    if (linkError) console.error(`    [${blockTag}:${linkError.line}] ${linkError.message}`);
+    let translatedBlock = localizeMdxPaths(links.text, lang, config.languages);
     if (strategy === "update_blocks") {
       translatedBlock = syncUpdateBlockDescription(translatedBlock, enBlock, lang.code);
     }
 
-    const valid = validateTranslatedBlock(strategy, enBlock, translatedBlock, {
+    const valid = !linkError && validateTranslatedBlock(strategy, enBlock, translatedBlock, {
       finishReason: blockResult.finishReason,
     });
 
@@ -911,11 +916,10 @@ async function translateChunkedFile(
         `    [FAIL] Block ${blockTag}: truncated or invalid (finish_reason=${blockResult.finishReason ?? "n/a"}); leaving pending`
       );
       slot.content = existingBlock.trim() ? existingBlock : enBlock.content;
-      if (oldBlockHashes[slot.label]) {
-        hashesForMeta[slot.label] = oldBlockHashes[slot.label]!;
-      } else {
-        delete hashesForMeta[slot.label];
-      }
+      // Every saved slot needs a label, including a new English fallback.
+      const previous = oldBlockHashes[slot.label];
+      const current = enBlockHashes[slot.label]!;
+      hashesForMeta[slot.label] = previous && previous !== current ? previous : retryHash(current);
       failedLabels.push(slot.label);
     } else {
       slot.content = translatedBlock;
@@ -971,6 +975,17 @@ async function translateChunkedFile(
 // Translate a single file for one language
 // ---------------------------------------------------------------------------
 
+// Older readers only retain labels with an eight-digit hex hash. Store a
+// deliberately stale value so they preserve section positions on retry too.
+function retryHash(current: string): string {
+  return current === "00000000" ? "00000001" : "00000000";
+}
+
+function retryPath(target: string): string {
+  const key = createHash("sha256").update(relative(ROOT, target)).digest("hex");
+  return join(ROOT, ".github/i18n-logs/link-retries", key);
+}
+
 async function translateFile(
   relPath: string,
   lang: LangConfig,
@@ -978,6 +993,13 @@ async function translateFile(
   snippetsMode: boolean
 ): Promise<{ mismatches: string[]; status: "translated" | "skipped" | "up-to-date" | "failed"; blocksTranslated?: number }> {
   const { enPath, targetPath, enRel } = makeMapping(lang, relPath, snippetsMode);
+
+  if (!snippetsMode && isGeneratedRouterOwnedPath(relPath)) {
+    console.log(
+      `  skip generated Router page ${lang.code}/${relPath} (use npm run translate:router)`
+    );
+    return { mismatches: [], status: "skipped" };
+  }
 
   const enContent = await readFileOr(enPath);
   if (!enContent) {
@@ -1032,7 +1054,8 @@ async function translateFile(
 
   const hash = sourceHash(enContent);
 
-  if (!force && existingContent && getExistingHash(existingContent) === hash) {
+  if (!force && existingContent && getExistingHash(existingContent) === hash &&
+      (await readFileOr(retryPath(targetPath))) !== hash) {
     return { mismatches: [], status: "up-to-date" };
   }
 
@@ -1053,6 +1076,16 @@ async function translateFile(
       : await translateWithLLM(enContent, existingContent, lang, relPath);
 
   let output = sanitizeMdxFrontmatter(cleanModelOutput(result.content));
+  try {
+    output = protectProseUrls(enContent, output);
+  } catch (error) {
+    if (force && existingContent && getExistingHash(existingContent) === hash) {
+      const path = retryPath(targetPath);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, hash);
+    }
+    throw error;
+  }
   output = localizeMdxPaths(output, lang, config.languages);
 
   // Non-chunked pages used to be written without structural validation. A
@@ -1080,6 +1113,11 @@ async function translateFile(
 
   await mkdir(dirname(targetPath), { recursive: true });
   await writeFile(targetPath, output);
+  try {
+    await rm(retryPath(targetPath), { force: true });
+  } catch (error) {
+    console.warn(`  Saved ${targetPath}, but could not clear the local retry record:`, error);
+  }
 
   return { mismatches: result.mismatches, status: "translated" };
 }
@@ -1224,7 +1262,8 @@ async function runTranslatePhase(options: {
 
   console.log(`\n=== ${phaseLabel} ===`);
 
-  const files = await collectEnglishFiles(snippetsMode, fileArgs);
+  const files = (await collectEnglishFiles(snippetsMode, fileArgs))
+    .filter((path) => snippetsMode || !isGeneratedRouterOwnedPath(path));
   if (files.length === 0) {
     console.log(`No ${phaseLabel} files to process.`);
     return { translatedJobs: [], failed: 0 };
@@ -1262,7 +1301,8 @@ async function runTranslatePhase(options: {
       }
 
       const hash = sourceHash(enContent);
-      if (existing && getExistingHash(existing) === hash) upToDate.push(job);
+      if (existing && getExistingHash(existing) === hash &&
+          (await readFileOr(retryPath(targetPath))) !== hash) upToDate.push(job);
       else pending.push(job);
     }
   }
@@ -1416,6 +1456,7 @@ async function main() {
   const force = args.includes("--force") || repairTruncated;
   const snippetsOnly = args.includes("--snippets") || args.includes("--snippets-only");
   const pagesOnly = args.includes("--pages-only") || args.includes("--no-snippets");
+  const noRouter = args.includes("--no-router");
   const selectedLangs = parseLangArg(args);
   let fileArgs = args.filter(
     (a, i) => !a.startsWith("--") && args[i - 1] !== "--lang"
@@ -1468,7 +1509,7 @@ async function main() {
     return;
   }
 
-  if (!API_KEY) {
+  if (!dryRun && !API_KEY) {
     console.error(
       "No API key. Set TRANSLATE_API_KEY or DEEPSEEK_API_KEY in .env.local"
     );
@@ -1518,6 +1559,41 @@ async function main() {
     }
   }
 
+  // Dedicated Router flow after pages/snippets: chrome + prose cache, no MDX rewrite.
+  // Skip when --no-router, snippets-only, or the user named only non-Router paths.
+  // Normalize localized paths (ja/..., optional .mdx) before ownership checks and --paths.
+  const routerPathCandidates = fileArgs.map((f) => {
+    const stripped = stripLangPrefix(f, config.languages).replace(/\\/g, "/");
+    return stripped.endsWith(".mdx") ? stripped : `${stripped.replace(/\/$/, "")}.mdx`;
+  });
+  const routerPaths = routerPathCandidates.filter((f) => isGeneratedRouterOwnedPath(f));
+  const runRouter =
+    !noRouter &&
+    !snippetsOnly &&
+    (fileArgs.length === 0 || routerPaths.length > 0);
+  if (runRouter) {
+    console.log("");
+    // Forward English-relative paths (no locale prefix) so the generator can match pages.
+    const forwardPaths = routerPaths;
+    const routerArgs = [
+      join(ROOT, ".github/scripts/i18n/translate-router.ts"),
+      "--lang",
+      selectedLangs.map((l) => l.code).join(","),
+      ...(dryRun ? ["--dry-run"] : []),
+      ...(skipDocsJsonSync || runDocsJsonAfter ? ["--no-sync-docs-json"] : []),
+      ...(force ? ["--force"] : []),
+      ...(forwardPaths.length ? ["--paths", forwardPaths.join(",")] : []),
+    ];
+    const proc = Bun.spawn(["bun", ...routerArgs], {
+      stdout: "inherit",
+      stderr: "inherit",
+      env: process.env,
+    });
+    const code = await proc.exited;
+    if (code !== 0) totalFailed += 1;
+  }
+
+  if (totalFailed > 0) process.exitCode = 1;
   if (dryRun) {
     if (runDocsJsonAfter) {
       console.log("");
@@ -1565,7 +1641,53 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+/**
+ * Translate a free prose string for the code-page prose cache.
+ * Reuses the same API + glossary/instructions path as block translation.
+ * Long English prose is chunked at sentence/paragraph boundaries
+ * ({@link translateProseByChunks}); `finish_reason=length` retries once per piece.
+ */
+export async function translateProseString(
+  english: string,
+  langCode: string
+): Promise<string> {
+  const lang = config.languages.find((l) => l.code === langCode);
+  if (!lang) throw new Error(`Unknown language code: ${langCode}`);
+  if (!API_KEY) {
+    throw new Error(
+      "No API key. Set TRANSLATE_API_KEY or DEEPSEEK_API_KEY (load .env.local before --fill-translations)."
+    );
+  }
+  const { translateProseByChunks } = await import("./code-page-prose.ts");
+  const pathTag = `code-page-prose:${langCode}`;
+  return translateProseByChunks(
+    english,
+    (piece) => translateBlockContent(piece, "", lang, pathTag),
+    { langCode }
+  );
+}
+
+/** Router model code pages owned by the dedicated Router i18n flow. */
+export function isGeneratedRouterCodePage(relPath: string): boolean {
+  return isGeneratedRouterOwnedPath(relPath);
+}
+
+/**
+ * Paths the Router flow owns (chrome + prose cache). The generic translator skips these.
+ * Snippets under `snippets/comfy-router/` stay on the generic snippet phase.
+ */
+export function isGeneratedRouterOwnedPath(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (normalized === "development/comfy-router/models.mdx") return true;
+  if (normalized === "development/comfy-router/providers.mdx") return true;
+  return /(^|\/)development\/comfy-router\/models\/[^/]+\/[^/]+\/code\.mdx$/.test(
+    normalized
+  );
+}
+
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

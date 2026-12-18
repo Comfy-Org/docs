@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import {
   isOpaqueBody,
   isQueuedOnly,
@@ -15,6 +16,7 @@ import {
   modelsNav,
   opaqueOutputExample,
   outputContent,
+  catalogSummary,
   outputSchemaFields,
   providerCoverage,
   providerRelationRows,
@@ -24,11 +26,69 @@ import {
   renderDerivedPage,
   renderDocsJson,
   renderModelsIndex,
+  renderPage,
   renderProvidersPage,
   servingProvidersSection,
+  withTranslationMeta,
+  type Spec,
 } from "./gen-code-pages.ts";
+import {
+  createLocaleCtx,
+  englishSourceHash,
+  localePageContentStale,
+  localePageNeedsRender,
+  pageMatchesOnly,
+  parseOnlyArg,
+  prose,
+  partitionOnlyArg,
+  readTranslationSourceHash,
+  withLocaleCtx,
+} from "../i18n/code-page-locale.ts";
+import {
+  loadProseCache,
+  proseCacheKey,
+  saveProseCache,
+  type ProseCache,
+} from "../i18n/code-page-prose.ts";
 
 const ROOT = join(import.meta.dir, "../../..");
+
+/** Assert generated MDX has no welded ParamField/Tab markup and balanced tags. */
+function assertNoWeldedMarkup(mdx: string) {
+  for (const line of mdx.split("\n")) {
+    expect(line).not.toMatch(/<\/[A-Z][A-Za-z0-9]*>\S/);
+    expect(line).not.toMatch(/<\/Tab><Tab/);
+    // Doubled closing paren after a markdown link (common weld from bad templates).
+    expect(line).not.toMatch(/\]\([^)\n]+\)\)/);
+    if (/^<(ParamField|ResponseField)\b/.test(line.trim())) {
+      expect(line.trim().endsWith(">")).toBe(true);
+      expect(line.trim()).toMatch(/>$/);
+      // Opening tag line must not carry prose after `>`
+      expect(line.trim()).toMatch(/^<(ParamField|ResponseField)\b[^>]*>$/);
+    }
+  }
+  for (const tag of ["ParamField", "ResponseField", "Tab", "Tabs", "Note", "Warning"]) {
+    const open = [...mdx.matchAll(new RegExp(`<${tag}\\b`, "g"))].length;
+    const close = [...mdx.matchAll(new RegExp(`</${tag}>`, "g"))].length;
+    expect(close).toBe(open);
+  }
+}
+
+function cacheFromPairs(lang: string, pairs: [string, string][]): ProseCache {
+  const cache: ProseCache = {};
+  for (const [en, tr] of pairs) cache[proseCacheKey(lang, en)] = tr;
+  return cache;
+}
+
+/** Collect every English prose string a locale render needs, then seed a fake cache (offline). */
+function seedProseCacheFromRender(lang: string, render: () => void): ProseCache {
+  const collect = createLocaleCtx(lang, { cache: {}, fillMode: true });
+  withLocaleCtx(collect, render);
+  return cacheFromPairs(
+    lang,
+    [...collect.pending].map((en) => [en, `${lang.toUpperCase()}:${en}`] as [string, string])
+  );
+}
 
 /**
  * A miniature of `ElevenLabsAudioResult`: the component declares
@@ -847,6 +907,24 @@ describe("renderModelsIndex: modality columns and Find by output", () => {
     expect(bare).not.toContain("AccordionGroup");
   });
 
+  test("the intro states the unique-model total and the per-output counts above the existing intro", () => {
+    const summary =
+      "Comfy Router serves 3 models, all listed on this page. By output: 1 video, 1 image, 1 audio. " +
+      "A model with more than one output, such as video with audio, counts once in the total and once under each of its outputs. " +
+      "1 model publishes no output modality and is not counted by output.";
+    expect(index).toContain(`\n\n${summary}\n\nEvery model below`);
+  });
+
+  test("catalogSummary counts each model ID once, keeps 3D upper case, and drops the overlap note when no model has two outputs", () => {
+    const single = [
+      { model: "a/one", page: "p/a", title: "A", output: ["image"] },
+      { model: "a/one", page: "p/a2", title: "A again", output: ["image"] },
+      { model: "b/two", page: "p/b", title: "B", output: ["3d"] },
+    ];
+    expect(catalogSummary(single)).toBe("Comfy Router serves 2 models, all listed on this page. By output: 1 image, 1 3D.");
+    expect(catalogSummary([{ model: OLD, page: OLD_PAGE, title: "MiniMax Old" }])).toBe("Comfy Router serves 1 model, listed on this page.");
+  });
+
   test("the description names the modality columns", () => {
     expect(index).toContain('description: "Every model available through Comfy Router, grouped by provider, with the input and output modality of each."');
   });
@@ -993,5 +1071,307 @@ describe("queued-only models", () => {
       expect(page).toContain(queuedOnlyNotice([model]));
       expect(page).toContain(`**Endpoint:** \`POST https://api.comfy.org/v2/models/${model}/requests\``);
     }
+  });
+});
+
+describe("locale-aware code page generation", () => {
+  test("--only/--paths matches model ids at path boundaries, not substrings", () => {
+    const only = parseOnlyArg([
+      "--only",
+      "hi3d/embroidery,google/gemini,development/comfy-router/models.mdx",
+    ]);
+    const { modelOnly, writeModels, writeProviders } = partitionOnlyArg(only);
+    expect(writeModels).toBe(true);
+    expect(writeProviders).toBe(false);
+    expect([...modelOnly!]).toEqual(["hi3d/embroidery", "google/gemini"]);
+    expect(
+      pageMatchesOnly(
+        "development/comfy-router/models/google/gemini/code",
+        "vertexai/gemini-3.1-pro-preview",
+        modelOnly
+      )
+    ).toBe(true);
+    expect(
+      pageMatchesOnly(
+        "development/comfy-router/models/google/gemini-4-neon/code",
+        "vertexai/gemini-4-neon",
+        modelOnly
+      )
+    ).toBe(false);
+    expect(
+      pageMatchesOnly(
+        "development/comfy-router/models/hi3d/embroidery/code",
+        "hi3d/embroidery",
+        modelOnly
+      )
+    ).toBe(true);
+  });
+
+  test("English --check path stays fresh at 354 (smoke via committed pages)", () => {
+    // Full CLI check is the gate; this asserts the embroidery English page still
+    // matches a fresh render so locale changes did not drift the default path.
+    const model = "hi3d/embroidery";
+    const rendered = renderDerivedPage(model, loadModelSchema(model)!);
+    const committed = readFileSync(
+      join(ROOT, "development/comfy-router/models/hi3d/embroidery/code.mdx"),
+      "utf8"
+    );
+    expect(rendered).toBe(committed);
+  });
+
+  test("a locale render has no welded markup and balanced tags", () => {
+    // Derived page: seed the prose cache from a fillMode collect pass (offline, no network).
+    const model = "hi3d/embroidery";
+    const schema = loadModelSchema(model)!;
+    const renderDerived = () => renderDerivedPage(model, schema);
+    const derivedCache = seedProseCacheFromRender("es", renderDerived);
+    expect(Object.keys(derivedCache).length).toBeGreaterThan(0);
+    const derived = withLocaleCtx(createLocaleCtx("es", { cache: derivedCache, fillMode: false }), renderDerived);
+    expect(derived).toContain("## Inicio rápido");
+    expect(derived).toContain("**ID del modelo:**");
+    expect(derived).toContain("**Entrada:**");
+    expect(derived).toContain("/snippets/es/comfy-router/model-code-footer.mdx");
+    expect(derived).toContain("/es/development/comfy-router/queue");
+    assertNoWeldedMarkup(derived);
+
+    // Curated page: same weld rules on a code.yaml-backed render.
+    const curatedRel = "development/comfy-router/models/google/gemini/code.yaml";
+    const curatedSpec = Bun.YAML.parse(readFileSync(join(ROOT, curatedRel), "utf8")) as Spec;
+    const curatedDir = "development/comfy-router/models/google/gemini";
+    const renderCurated = () => renderPage(curatedSpec, curatedDir);
+    const curatedCache = seedProseCacheFromRender("es", renderCurated);
+    expect(Object.keys(curatedCache).length).toBeGreaterThan(0);
+    const curated = withLocaleCtx(createLocaleCtx("es", { cache: curatedCache, fillMode: false }), renderCurated);
+    expect(curated).toContain("## Inicio rápido");
+    expect(curated).toContain("/snippets/es/comfy-router/model-code-footer.mdx");
+    assertNoWeldedMarkup(curated);
+  });
+
+  test("missing prose cache entry fails offline with a named error", () => {
+    const model = "hi3d/embroidery";
+    const ctx = createLocaleCtx("es", { cache: {}, fillMode: false });
+    expect(() => withLocaleCtx(ctx, () => renderDerivedPage(model, loadModelSchema(model)!))).toThrow(
+      /Missing prose cache entry for locale "es"/
+    );
+  });
+
+  test("fillMode records pending strings instead of throwing", () => {
+    const model = "hi3d/embroidery";
+    const ctx = createLocaleCtx("es", { cache: cacheFromPairs("es", []), fillMode: true });
+    withLocaleCtx(ctx, () => renderDerivedPage(model, loadModelSchema(model)!));
+    expect(ctx.pending.size).toBeGreaterThan(0);
+    expect([...ctx.pending].some((s) => /thread colors/i.test(s))).toBe(true);
+  });
+
+  test("pageMatchesOnly matches any curated variant model id", () => {
+    const only = new Set(["vertexai/gemini-2.5-flash"]);
+    expect(
+      pageMatchesOnly(
+        "development/comfy-router/models/google/gemini/code",
+        [
+          "vertexai/gemini-3.1-pro-preview",
+          "vertexai/gemini-3.5-flash",
+          "vertexai/gemini-2.5-pro",
+          "vertexai/gemini-2.5-flash",
+        ],
+        only
+      )
+    ).toBe(true);
+    expect(
+      pageMatchesOnly(
+        "development/comfy-router/models/google/gemini/code",
+        ["vertexai/gemini-3.1-pro-preview"],
+        only
+      )
+    ).toBe(false);
+  });
+
+  test("ja/zh setup without request example does not duplicate the snippet sentence", () => {
+    // Pick a derived model with no request example (unauthored / no example body).
+    const candidates = ["openai/gpt-image-1", "bfl/flux-pro", "hi3d/embroidery"];
+    let found = false;
+    for (const model of candidates) {
+      const schema = loadModelSchema(model);
+      if (!schema) continue;
+      // Force the no-example branch by clearing the example if present via a local copy.
+      const s = { ...schema, inputExample: undefined as undefined };
+      for (const lang of ["ja", "zh"] as const) {
+        const cache = seedProseCacheFromRender(lang, () => renderDerivedPage(model, s as typeof schema));
+        const page = withLocaleCtx(createLocaleCtx(lang, { cache, fillMode: false }), () =>
+          renderDerivedPage(model, s as typeof schema)
+        );
+        const snippetClause =
+          lang === "ja"
+            ? "Python と TypeScript のスニペット"
+            : "Python 和 TypeScript 代码片段";
+        const clientsClause =
+          lang === "ja" ? "Python では `pip install" : "Python 请运行 `pip install";
+        const snippetHits = page.split(snippetClause).length - 1;
+        expect(snippetHits).toBe(0);
+        expect(page).toContain(clientsClause);
+        found = true;
+      }
+      if (found) break;
+    }
+    expect(found).toBe(true);
+  });
+
+  test("opaque output descriptions route through prose()", () => {
+    const english = "Raw audio bytes. The encoding follows the requested output_format.";
+    const schema = modelSchema(BINARY_200);
+    expect(isOpaqueBody(schema.output, schema.components)).toBe(true);
+    const cache = cacheFromPairs("es", [[english, "ES_OPAQUE_DESC"]]);
+    const fields = withLocaleCtx(createLocaleCtx("es", { cache, fillMode: false }), () =>
+      outputSchemaFields(schema)
+    );
+    expect(fields).toContain("ES_OPAQUE_DESC");
+    expect(fields).not.toContain(english);
+  });
+
+  test("localePageNeedsRender: up-to-date hash is untouched; missing file needs render", () => {
+    const en = "---\ntitle: T\n---\n\nHello.\n";
+    const hash = englishSourceHash(en);
+    const root = mkdtempSync(join(tmpdir(), "locale-fresh-"));
+    try {
+      const out = join(root, "es/page.mdx");
+      expect(localePageNeedsRender(out, en)).toBe(true);
+      mkdirSync(dirname(out), { recursive: true });
+      writeFileSync(out, `---\ntranslationSourceHash: ${hash}\ntitle: T\n---\n\nHola.\n`);
+      expect(readTranslationSourceHash(readFileSync(out, "utf8"))).toBe(hash);
+      expect(localePageNeedsRender(out, en)).toBe(false);
+      expect(localePageNeedsRender(out, en, { force: true })).toBe(true);
+      expect(localePageNeedsRender(out, en + "\nchanged\n")).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("translation metadata follows the original title and page fields", () => {
+    const header = ['title: "模型"', 'description: "模型说明"', 'sidebarTitle: "模型"'].join("\n");
+    const mdx = `---\n${header}\n---\n\n正文\n---\n更多内容\n`;
+    const result = withTranslationMeta(mdx, "---\ntitle: Model\n---\n\nBody", "models.mdx");
+    expect(result.startsWith(`---\n${header}\ntranslationSourceHash: `)).toBe(true);
+    expect(result).toContain("translationFrom: models.mdx");
+    expect(result.endsWith("---\n\n正文\n---\n更多内容\n")).toBe(true);
+  });
+
+  test("catalog counts and modality changes need no translations", () => {
+    const ctx = createLocaleCtx("zh", { cache: {} });
+    const page = { model: "a", page: "a", title: "A", output: ["video", "audio"] };
+    const summary = withLocaleCtx(ctx, () => catalogSummary([page, { ...page, model: "b" }]));
+    expect(summary).toContain("2 个模型");
+    expect(summary).toContain("视频 (2)");
+  });
+
+  test("localized prose follows translated anchors and leaves external URLs alone", () => {
+    const source = "[Queue](/development/comfy-router/queue#idempotency-and-billing) [API](https://example.org)";
+    const cache = { [proseCacheKey("zh", source)]: "[队列](/development/comfy-router/queue#idempotency-and-billing) [API](https://example.org)" };
+    const text = withLocaleCtx(createLocaleCtx("zh", { cache }), () => prose(source));
+    expect(text).toContain("/zh/development/comfy-router/queue#幂等性与计费");
+    expect(text).toContain("https://example.org");
+  });
+
+  test("generated snippets translate both whole-line and trailing comments", () => {
+    const ctx = createLocaleCtx("zh");
+    const model = "hi3d/embroidery";
+    const text = withLocaleCtx(ctx, () => renderDerivedPage(model, loadModelSchema(model)!));
+    expect(text).toContain("# 从环境变量中读取 COMFY_API_KEY。");
+    expect(text).toContain("// 加上模型 ID，就是另一个进程所需的全部信息");
+    expect(text).not.toContain("with the model ID, all another process needs");
+  });
+
+  test("catalog path selection is symmetric", () => {
+    for (const index of ["models", "providers"]) {
+      const only = parseOnlyArg(["--paths", `development/comfy-router/${index}.mdx`]);
+      expect(partitionOnlyArg(only)).toEqual({
+        modelOnly: new Set(), writeModels: index === "models", writeProviders: index === "providers",
+      });
+    }
+  });
+
+  test("missing cache skips offline, fails checks and explicit fills, and dry-run never writes", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "router-cli-"));
+    try {
+      for (const dir of [".github/scripts/i18n", ".github/scripts/snippets"]) {
+        cpSync(join(ROOT, dir), join(cwd, dir), { recursive: true });
+      }
+      const spec = "development/comfy-router/models/google/nano-banana-pro/code.yaml";
+      cpSync(join(ROOT, spec), join(cwd, spec));
+      const schema = "router-schemas/hi3d/embroidery.json";
+      cpSync(join(ROOT, schema), join(cwd, schema));
+      saveProseCache("ja", {}, cwd);
+      const run = (...flags: string[]) => Bun.spawnSync(
+        ["bun", ".github/scripts/snippets/gen-code-pages.ts", "--lang", "ja", "--only", "hi3d/embroidery", ...flags],
+        { cwd, env: { PATH: process.env.PATH }, stdout: "pipe", stderr: "pipe" }
+      );
+      const skip = run();
+      expect(skip.exitCode, skip.stderr.toString()).toBe(0);
+      expect(skip.stderr.toString()).toContain("missing prose cache");
+      expect(run("--check-cache").exitCode).toBe(1);
+      expect(run("--check").exitCode).toBe(1);
+      const failed = run("--fill-translations");
+      expect(failed.exitCode).toBe(1);
+      expect(failed.stderr.toString()).toContain("No API key");
+      expect(run("--fill-translations", "--dry-run").exitCode).toBe(0);
+      expect(loadProseCache("ja", cwd)).toEqual({});
+      expect(existsSync(join(cwd, "ja"))).toBe(false);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("locale freshness uses rendered content: cache drift fails --check", () => {
+    const gen = join(ROOT, ".github/scripts/snippets/gen-code-pages.ts");
+    const cachePath = join(ROOT, ".github/scripts/i18n/cache/code-pages.es.json");
+    const english = "created, queueing, processing, success or failed.";
+    const key = proseCacheKey("es", english);
+    const original = readFileSync(cachePath, "utf8");
+    try {
+      const cache = loadProseCache("es");
+      expect(cache[key]).toBeDefined();
+      cache[key] = `${cache[key]} CACHE_DRIFT_MARKER`;
+      saveProseCache("es", cache);
+
+      const check = Bun.spawnSync(
+        ["bun", gen, "--lang", "es", "--only", "hi3d/embroidery", "--check"],
+        { cwd: ROOT, stdout: "pipe", stderr: "pipe" }
+      );
+      expect(check.exitCode).toBe(1);
+      const out = `${check.stdout.toString()}${check.stderr.toString()}`;
+      expect(out).toMatch(/stale|embroidery/i);
+    } finally {
+      writeFileSync(cachePath, original);
+    }
+  });
+
+  test("localePageContentStale compares expected bytes", () => {
+    const root = mkdtempSync(join(tmpdir(), "locale-content-"));
+    try {
+      const out = join(root, "es/page.mdx");
+      expect(localePageContentStale(out, "a")).toBe(true);
+      mkdirSync(dirname(out), { recursive: true });
+      writeFileSync(out, "a");
+      expect(localePageContentStale(out, "a")).toBe(false);
+      expect(localePageContentStale(out, "b")).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("localized providers link uses andWord, not English and", () => {
+    const rows = [
+      {
+        provider: "fal",
+        model: "hi3d/embroidery",
+        aliasId: "",
+        page: "development/comfy-router/models/hi3d/embroidery/code",
+        title: "Embroidery",
+      },
+    ];
+    const page = withLocaleCtx(createLocaleCtx("ja", { cache: {}, fillMode: true }), () =>
+      renderProvidersPage(rows)
+    );
+    expect(page).toContain("`strict_mode` および `fallback_provider`");
+    expect(page).not.toContain("`strict_mode` and `fallback_provider`");
   });
 });
