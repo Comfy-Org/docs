@@ -152,6 +152,35 @@ pnpm translate:router:dry-run        # list Router targets; no writes; no networ
 pnpm translate:router:check          # offline Router locale freshness
 ```
 
+## URL boundaries in translations
+
+Run `pnpm translate:check-links` to scan localized Markdown and MDX pages and
+snippets. The read-only Translated Link Boundaries workflow checks changed localized files
+on pull requests. Changes to the checker, workflow, translation configuration
+or config loader run the full scan. On main, pushes touching those files or
+Markdown and MDX files also run the full scan. The checker uses
+English URLs to detect attached text, including full-width punctuation and
+Korean particles. It does not request external sites.
+
+Run `pnpm translate:fix-links` to delimit affected bare URLs with Markdown
+link syntax. For example, `https://example.org/login에` becomes
+`[https://example.org/login](https://example.org/login)에`. Review the diff.
+When the destination is ambiguous or inside an existing link, the command
+reports the file and line and exits nonzero. Check the English source before
+fixing those cases manually.
+
+New translations check HTTP and HTTPS destinations before writing a page,
+snippet, section or Router prose cache entry. Changed, added or missing URLs
+fail validation. Keep reference IDs and definitions intact. The check counts
+written destinations, so expanding a shared definition into multiple inline
+links can fail validation. A failed section remains pending for the next run. If a forced
+refresh of a current page or snippet fails URL validation, the translator
+records a retry in the ignored `.github/i18n-logs/link-retries/` directory.
+A normal rerun in the same checkout retries it without changing the previous
+translation. In a fresh checkout, repeat the forced refresh. The check
+skips frontmatter, code examples, comments and JSX tags. Existing internal
+path localization and anchor repair run separately.
+
 ## Router flow
 
 Router **model code pages** and the catalog indexes are not LLM-translated as MDX.
