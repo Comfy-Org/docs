@@ -1,0 +1,89 @@
+---
+title: "Comfy Router の出力をワークスペースに保存する"
+sidebarTitle: "出力を保存"
+description: "キュー中の実行で persist_outputs を使って Comfy Router の出力を保持する方法と、結果 URL の有効期間、Comfy が入力と出力について保持する内容を説明します。"
+translationSourceHash: 08fd1796
+translationFrom: development/comfy-router/save-outputs.mdx
+translationBlockHashes:
+  "_intro": 9cc2b875
+  "Save a run's outputs to your workspace": e9f9ef63
+  "Find saved outputs in your workspace": 8586f53e
+  "Handle a refused save": 7ed6a2a8
+  "Download results before their URLs expire": 3913e42f
+  "Know what Comfy keeps": 1e236a4f
+---
+Comfy Router でモデルを実行すると、結果は生成済みファイルそのものではなく、ファイルへのリンクを返すことが多く、そのリンクは期限切れになります。[キュー中のリクエスト](/ja/development/comfy-router/queue)の結果はリクエスト完了後 24 時間は読み取れますが、ファイルリンクはそれより早く期限切れになることがあります。ファイルを保持するには、結果を取得するときにダウンロードするか、実行を送信するときに Router で Comfy Cloud ワークスペースへ保存するよう指定してください。
+
+<Note>
+  Router がファイルを保存するのは、結果が生成済みファイルへのリンクを含むモデルのみです:
+
+  - **Black Forest Labs**: `bfl/flux-2-pro`、`bfl/flux-2-max`、`bfl/flux-pro-1.1`、`bfl/flux-pro-1.1-ultra`、`bfl/flux-kontext-pro`、`bfl/flux-kontext-max`、`bfl/flux-pro-1.0-expand`、`bfl/flux-pro-1.0-fill`。
+  - **xAI**: すべての `xai/*` Grok Imagine 画像およびビデオモデル。
+  - **HeyGen**: `heygen/starfish`。
+
+  それ以外のモデルでは、実行は通常どおり完了し、何も保存されません。
+</Note>
+
+## 実行の出力をワークスペースに保存する
+
+保存すると、実行の生成済みファイルがワークスペースのアセットにコピーされ、結果のリンクと一緒に期限切れになることはなくなります。この指定はキュー中の送信時に行うため、[キュー中のリクエスト](/ja/development/comfy-router/queue#始める前に)と同じセットアップが必要です。キュー中の送信の URL に `persist_outputs=true` を追加し、指定しない場合と同じリクエストボディを送信します:
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests?persist_outputs=true" \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "a red teapot on a windowsill, morning light"}'
+```
+
+Router は、ほかのキュー中の送信と同じハンドルを返して `201` で応答します。リクエストの追跡は[キュー中のリクエスト](/ja/development/comfy-router/queue#ステータスを確認する)で説明している方法に従ってください。保存を行っても、実行の課金額は変わりません。料金とクレジット額については、[Comfy Router の料金](https://router.comfy.org/pricing/)を参照してください。
+
+このオプションを送信する際は、次のルールに注意してください:
+
+- `persist_outputs` は `true` または `false` のみを受け付けます。それ以外の値は `400` と `invalid_input` で拒否されます。省略した場合は `false` と同じです。
+- これを受け付けるのはキュー中の送信だけです。同期ルート `POST /v2/models/{provider}/{model}` は `persist_outputs=true` を `400` と `invalid_input` で拒否し、何も実行しません。
+- 同じ `Idempotency-Key` での再試行では、オリジナルと同じ `persist_outputs` の値を送信する必要があります。異なる値は `409` で拒否されます。
+
+## ワークスペースで保存された出力を確認する
+
+Router は、リクエストの完了後、APIキーの対象となるワークスペースのアセットにファイルを保存します。各ファイルは出力アセットです。
+
+- **名前**: `output-1`、`output-2` などの順に、結果にファイルが表示される順で付き、`output-1.png` のようにファイルに一致する拡張子が付きます。
+- **タグ**: `source:router-api`。
+- **メタデータ**: `model`、`request_id`、`output_index` を持つ `router` オブジェクト。これにより、アセットをそのリクエストに照合できます。
+
+保存されたファイルを一覧表示するには、同じ APIキーを使って、Comfy Cloud のアセット API でワークスペースのアセットをそのタグでフィルタします。
+
+```bash
+curl "https://cloud.comfy.org/api/assets?include_tags=source:router-api" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+一覧はデフォルトで1ページあたり 20 アセットを、最新のものから返します。レスポンスに `has_more: true` が含まれる場合は、`has_more` が `false` になるまで、`offset` を追加して次のページをリクエストします（たとえば `&offset=20`、その後 `&offset=40`）。`limit` でページサイズを最大 500 まで増やせます。オフセットによるページングはスナップショットではありません。ページを進めている間にアセットが削除されると、後続のページがずれて1つスキップされる可能性があります。すべてのアセットが必要な場合は、最初から再度一覧表示してください。一覧には以前のリクエストで保存されたファイルも含まれるため、各アセットは `router` メタデータ内の `request_id` でこのリクエストに照合してください。
+
+Router は1回のリクエストにつき最大 16 ファイルを保存し、各ファイルは最大 512 MiB です。保存されたアセットに有効期限はないため、削除するまでワークスペースに残ります。
+
+ステータスの取得と結果では、保存が成功したかどうかは報告されず、アセット ID も含まれていません。保存を確認するには、ワークスペースのアセットを一覧表示してください。リクエストが `COMPLETED` と表示された後も保存がまだ実行中の場合があるため、結果を取得した直後にどのアセットにもリクエストの `request_id` が付いていない場合は、保存に失敗したと判断する前に待ってから再度一覧表示してください。保存に失敗しても、リクエストのステータス、課金、取得する結果は変わりません。そのため、通常どおり結果を取得し、ファイルがワークスペースに不足している場合はダウンロードしてください。
+
+## 拒否された保存への対処
+
+Router はリクエストをキューに入れる前に `persist_outputs=true` をチェックするため、拒否された送信は何もキューに入れず、料金も発生しません。
+
+- **`403` と `persist_outputs_forbidden`**: ワークスペースでゼロデータ保持が有効になっているため、出力を保存できません。`persist_outputs` を付けずに再度送信して、保存せずにリクエストを実行するか、ワークスペース管理者にワークスペースの保持設定について確認してください。
+- **`503` と `service_unavailable`**: Router はワークスペースの保持設定をまだ確認できませんでした。少し待ってから送信を再試行してください。
+
+## URL の有効期限が切れる前に結果をダウンロードする
+
+結果のファイル URL は、結果自体ほど長くは保持されません。Router は一部のモデルのファイルを Comfy ストレージにコピーし、結果に署名付き Comfy URL を入れます。その URL の有効期間は、Router が署名した時点から最大 24 時間で、`minimax/*` などの一部のモデルでは 12 時間です。プロバイダーがホストする URL は、プロバイダー独自の有効期限に従い、はるかに短い場合もあります。
+
+キュー中のリクエストでは、プロバイダーの URL をまだ保持している結果は、リクエスト完了後 5 分間だけ収集できます。その後、収集は `410` と `result_expired` を返します。
+
+結果を収集するときに、URL を保存するのではなく、各ファイルをダウンロードしてください。[結果アセット](/ja/development/comfy-router/reference#結果アセット) には、Router がコピーするモデルのファイルと、各 URL の有効期間が一覧されています。
+
+## Comfy が保持するもの
+
+Comfy は、キュー中のリクエストの入力と結果を、そのリクエストを実行して結果をあなたに返すために必要な間だけ保持します：
+
+- **入力と結果**: Router はリクエスト完了後 24 時間、それらを保持します。その後、両方をクリアします。ステータスの読み取りは引き続き応答し、collect は `410` と `result_expired` を返します。
+- **ゼロデータ保持**: ワークスペースでゼロデータ保持が有効になっている場合、Router はリクエスト完了時にキュー中のリクエストの入力をクリアします。結果は、最初に収集してから 10 分後、または収集しない場合はリクエスト完了から 1 時間後にクリアします。結果は初回収集時に手元に保存してください。
+- **保存されたアセット**: `persist_outputs` で保存したファイルは、削除するまでワークスペースに残ります。
