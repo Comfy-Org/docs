@@ -2,227 +2,79 @@
 title: "Comfy Router リクエストのキューイング"
 sidebarTitle: "キューのリクエスト"
 description: "Comfy Router の実行を送信してステータスをポーリングし、後からキューのルートまたは Python / TypeScript SDK で結果を収集またはキャンセルします。"
-translationSourceHash: 8ded9cb3
+translationSourceHash: f738f9f1
 translationFrom: development/comfy-router/queue.mdx
 translationBlockHashes:
-  "_intro": bb9adff0
-  "Choose a delivery mode": 04a18c01
-  "Queue routes": e666df87
-  "Submit and collect a request": 8e776a91
-  "Queue response shapes": 5d24692b
-  "Save outputs to your workspace": 457a3264
-  "Idempotency and billing": 13db3c04
-  "Queue error responses": 20a13cff
-  "Next": af716b3d
+  "_intro": 1134ffbc
+  "Choose a delivery mode": 7a364dcd
+  "Before you start": cff03149
+  "Submit a request": 6d1380a3
+  "Check the status": fd9dc856
+  "Collect the result": 70ee54d4
+  "Cancel a request": 42a06f46
+  "Collect results without a long-running process": 5c0313f4
+  "Idempotency and billing": 7568dac3
+  "Handle a request that didn't succeed": 1871c40f
+  "Fix a refused queue request": a75fdf03
+  "Next": 96c82ff0
 ---
 
 
-`POST /v2/models/{provider}/{model}` は、モデルの処理が完了するまで接続を保持します。キュー配信は同じモデル ID と同じネイティブなリクエストボディを受け取りますが、Router が実行を受理した時点で応答を返します。`request_id` をすぐに受け取り、準備ができたときに同じプロセスまたは別のプロセスから結果を取得します。
 
-**同期ルートには 10 分の上限があります。** Router のデフォルトのデッドラインはデプロイごとに設定できます。同期呼び出しがこのデッドラインに達すると、プロバイダーがまだ処理を続けていても `504` / `deadline_exceeded` で打ち切られます。実行がデッドラインを超える可能性がある場合、または呼び出し元がそれほど長く接続を開いたままにできない場合は、その実行をキューに入れてください。デッドラインが課金について何を伝え、何を伝えないかについては、[サーバーのデッドラインで呼び出しが打ち切られます](/ja/development/comfy-router/limitations#サーバーのデッドラインで呼び出しが打ち切られます) を参照してください。
 
-キューは、1 回の生成が自分が保持できる接続より長引く可能性がある場合、Web リクエストが今すぐ応答を返す必要がある場合、あるプロセスで送信して別のプロセスで結果を取得する場合、あるいは多数の生成を同時に進行させたい場合に使用します。順序付け、受付、リトライ、タイムアウト、課金、有効期限はすべてサーバー側で決定されます。SDK はその上にポーリングと使いやすさを追加するだけで、それ以外は何も行いません。
+Comfy Router では、接続を開いたままにする代わりに、モデルをキューで実行できます。リクエストを送信すると、すぐに `request_id` が返ります。結果は後で、同じプロセスまたは別のプロセスから取得します。同期ルート `POST /v2/models/{provider}/{model}` は、モデルの処理が完了するまで接続を保持します。デフォルトでは、Router は 10 分後に接続を閉じます。このページではキュー配信について説明します。リクエストを送信し、ステータスを確認し、結果を取得するかリクエストをキャンセルし、成功しなかったリクエストを処理します。
 
 ## 配信モードを選択する
+
+どちらのモードも、同じモデル ID と同じリクエストボディを受け取ります。キュー中のルートは、Router が実行を受理するとすぐに返ります。
 
 | | 同期 | キュー中 |
 | --- | --- | --- |
 | ルート | `POST /v2/models/{provider}/{model}` | `POST /v2/models/{provider}/{model}/requests` |
-| 応答 | モデルのネイティブ出力を含む `200` | `request_id` と 3 つの URL を含む `201` |
-| 結果 | レスポンス内 | 後で収集される。バイト単位で同一の出力 |
-| 時間制限 | Router の[10 分のデッドライン](/ja/development/comfy-router/limitations#サーバーのデッドラインで呼び出しが打ち切られます)、その後 `504` / `deadline_exceeded` | 実行には制限なし。完了した結果は[24 時間保持されます](#冪等性と課金) |
+| 応答 | モデルのネイティブ出力を伴う `200` | `request_id` と 3 つの URL を伴う `201` |
+| 結果 | レスポンス内 | 後で収集される。同期ルートが返すのと同じ出力 |
+| 時間制限 | 既定では 10 分。その後 `504` と `deadline_exceeded` | キューで最大 6 時間待機し、その後 `queue_timeout` |
 
-SDK（`comfy-sdk` と `@comfyorg/sdk`、0.3.0 以降）は、キューを `run` の隣にある 3 つのメソッドとして公開しています：
+実行に 10 分より長くかかる場合、呼び出し元がその時間は接続を保持できない場合、またはあるプロセスで送信して別のプロセスで収集する場合には、実行をキューに入れます。
 
-- **`submit(model, body)`** はリクエストを送信し、すぐにハンドルを返します。ハンドルは `status()`、`get()`、`cancel()` とイベントイテレータ（Python では `iter_events()`、TypeScript では `events()`）を備えています。
-- **`subscribe(model, body, ...)`** は送信、ポーリング、収集を 1 回の呼び出しにまとめたもので、進捗コールバックを備えています。
-- **`handle(model, request_id)`** は 2 つの ID から別のプロセスでハンドルを再構築します。呼び出しは行われません。
+Python SDK の `client.models.submit()` はキュー中の送信リクエストを送り、ハンドルを返します。SDK のキュー用ヘルパーの動作については、[`events()` は `subscribe()` ではありません](/ja/development/api-development/sdks#events-は-subscribe-ではない) を参照してください。
 
-どちらの ID もリクエストを指定するために使われるため、どこでも両方の ID が必要です。ルートは `/v2/models/{provider}/{model}/requests/{request_id}` です。
+## 始める前に
 
-<Note>
-  ここでの `events()` は、Comfy Cloud クライアントの `job.events()` では**ありません**。こちらはステータスルートをポーリングし、Router リクエストのキューの観測値（ステータスとキュー位置）を返します。Cloud の方は、進捗、プレビュー、出力を伴う ComfyUI ワークフロージョブのライブ SSE ストリームです。`subscribe()` はまた別のもので、イテレータでは一切なく、送信、ポーリング、収集を 1 回の呼び出しにまとめたものです。詳しくは [`events()` は `subscribe()` ではありません](/ja/development/api-development/sdks#events-は-subscribe-ではない) を参照してください。
-</Note>
+リクエストを送信する前に、以下を用意してください。
 
-## キュールート
+- **Comfy ワークスペースに属する Comfy APIキー**: キューは、キーが紐づくワークスペース単位でスコープされます。
+- **`COMFY_API_KEY` 環境変数に設定されたキー**: このページの例では、そこからキーを読み取ります。`export` した変数は現在のターミナルセッションでのみ有効なので、保持するにはシェルプロフィールに追加してください。
+- **`curl` と `uuidgen` を備えた Bash 互換のターミナル**。
 
-| ルート | 応答 |
-| --- | --- |
-| `POST /v2/models/{provider}/{model}/requests` | `201` と `request_id`、`status`、`queue_position`、`status_url`、`response_url`、`cancel_url` |
-| `GET /v2/models/{provider}/{model}/requests/{request_id}/status` | `200` と現在の `status` および `queue_position`、さらに `Retry-After` ヒント |
-| `GET /v2/models/{provider}/{model}/requests/{request_id}` | 完了時はモデルのネイティブ出力とともに `200`、未完了時はステータスボディとともに `202` |
-| `PUT /v2/models/{provider}/{model}/requests/{request_id}/cancel` | `202` `CANCELLATION_REQUESTED`、または `409` `ALREADY_COMPLETED` |
+送信する前に、キーでキューを無料で利用できることを確認してください。存在しないリクエスト ID のステータスを取得します。
 
-`status` は `IN_QUEUE`、`IN_PROGRESS`、`COMPLETED` のいずれかです。失敗やキャンセル済みという独立したステータスはありません。成功しなかったリクエストは `error_type` を持つ `COMPLETED` となるため、4 つ目のステータス値ではなく、このフィールドの有無で分岐してください。SDK はこれを自動で処理します。`get()` は失敗を結果として返すのではなく、型付きの Router エラーを発生させるか reject します。
-
-進捗イベント、Webhook、優先度レベルはありません。リクエストを追跡する方法はステータスルートです。[API リファレンス](/ja/development/comfy-router/reference#エンドポイント) に各ルートの完全なコントラクトが記載されています。
-
-## リクエストの送信と収集
-
-これは、[クイックスタート](/ja/development/comfy-router/quickstart)が送信するのと同じリクエストをキューに入れ、画像を収集します。まず、キーを `COMFY_API_KEY` としてエクスポートしてください。
-
-<CodeGroup>
-```python Python
-from comfy_sdk import Comfy
-
-# 環境変数から COMFY_API_KEY を読み取ります。
-# 各 submit() 呼び出しは独自の Idempotency-Key を生成し、自動リトライのために再利用します。
-with Comfy() as client:
-    handle = client.models.submit(
-        "bfl/flux-2-pro",
-        {"prompt": "a red teapot on a windowsill, morning light"},
-    )
-    print("request_id:", handle.request_id)  # モデル ID と合わせて、別のプロセスが必要とするすべてです
-
-    # リクエストが完了するまでポーリングし、サーバーが指定する Retry-After を待ちます。
-    for update in handle.iter_events():
-        print(update.status, update.queue_position)
-
-    # プロバイダー自身のペイロードで、models.run() が返すのと同じ値です。
-    # 失敗またはキャンセル済みのリクエストは、ここで型付きの Router エラーを発生させます。
-    result = handle.get()
-
-print("image:", result["result"]["sample"])
+```bash
+curl -i "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/00000000-0000-0000-0000-000000000000/status" \
+  -H "X-API-Key: $COMFY_API_KEY"
 ```
 
-```typescript TypeScript
-import { comfy } from "@comfyorg/sdk";
+キーが正常に機能すると、その ID を持つリクエストは存在しないため、Router は `404` を `X-Comfy-Error-Type: request_not_found` とともに返します。`401` はキーが有効でないことを意味します。`not_enabled` を伴う `403` は、キーがキューを使用できないことを意味します。
 
-// 環境変数から COMFY_API_KEY を読み取ります。
-// 各 submit() 呼び出しは独自の Idempotency-Key を生成し、自動リトライのために再利用します。
-type FluxResult = { result: { sample: string } };
-const handle = await comfy.models.submit<FluxResult>("bfl/flux-2-pro", {
-  prompt: "a red teapot on a windowsill, morning light",
-});
-console.log("requestId:", handle.requestId); // モデル ID と合わせて、別のプロセスが必要とするすべてです
+## リクエストを送信する
 
-// リクエストが完了するまでポーリングし、サーバーが指定する Retry-After を待ちます。
-for await (const update of handle.events()) {
-  console.log(update.status, update.queuePosition);
-}
+送信すると、実行はワークスペースのキューに登録され、以降のすべてのステップで必要な `request_id` が返ります。
 
-// models.run() が返すのと同じ結果です。失敗またはキャンセル済みのリクエストは、ここで reject されます。
-const result = await handle.get();
-if (result.kind !== "json") throw new Error("expected a JSON result");
+<Warning>
+  リクエストを送信するとモデルが実行され、クレジットが消費されます。
+</Warning>
 
-console.log("image:", result.data.result.sample);
-```
+モデル固有のリクエストボディを、新しい `Idempotency-Key` を付けてキューに登録するルートへ送ります:
 
-```bash cURL
-BASE="https://api.comfy.org/v2/models/bfl/flux-2-pro"
-
-# 1. 送信。Router は request_id、status_url、response_url、cancel_url とともに 201 を返します。
-curl "$BASE/requests" \
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests" \
   -H "X-API-Key: $COMFY_API_KEY" \
   -H "Idempotency-Key: $(uuidgen)" \
   -H "Content-Type: application/json" \
   -d '{"prompt": "a red teapot on a windowsill, morning light"}'
-
-# 2. ステータスが COMPLETED になるまでポーリングし、各レスポンスが指定する Retry-After 秒を待ちます。
-REQUEST_ID="<request_id from the 201 body>"
-curl -i "$BASE/requests/$REQUEST_ID/status" -H "X-API-Key: $COMFY_API_KEY"
-
-# 3. 収集。モデルのネイティブ出力で 200、まだ実行中の場合はステータスボディで 202。
-curl "$BASE/requests/$REQUEST_ID" -H "X-API-Key: $COMFY_API_KEY"
-
-# 4. 完了していないリクエストをキャンセルします。要求であり、保証ではありません。
-curl -X PUT "$BASE/requests/$REQUEST_ID/cancel" -H "X-API-Key: $COMFY_API_KEY"
-```
-</CodeGroup>
-
-すべての[モデルページ](/ja/development/comfy-router/models)には、**後でキューに入れて収集** の下に、同期スニペットと並んでそのモデル用の同じ構成が掲載されています。
-
-### 進捗の追跡と1回の呼び出しでの収集
-
-待機しつつ進捗も表示したい場合は、`subscribe` が送信、ポーリング、収集を1回の呼び出しにまとめます。
-
-<CodeGroup>
-```python Python
-def on_update(update):
-    print(update.status, update.queue_position)
-
-result = client.models.subscribe(
-    "bfl/flux-2-pro",
-    {"prompt": "a red teapot on a windowsill, morning light"},
-    on_queue_update=on_update,
-    timeout=300,
-)
 ```
 
-```typescript TypeScript
-const result = await comfy.models.subscribe<FluxResult>(
-  "bfl/flux-2-pro",
-  { prompt: "a red teapot on a windowsill, morning light" },
-  {
-    onQueueUpdate: (update) => console.log(update.status, update.queuePosition),
-    timeoutMs: 300_000,
-  },
-);
-```
-</CodeGroup>
-
-タイムアウトはクライアント側の制限であり、サーバー側の意味はありません。タイムアウトになると、`subscribe` は例外を発生させる前に一度ベストエフォートのキャンセルを行います。キャンセルは、まだ実行が開始されていないリクエストにのみ効果があります。パートナーですでに実行中の生成は、誰かが収集するかどうかに関わらず完了し、課金されます。リクエストが呼び出し元より長く存続すべき場合は、`submit` を使用してください。
-
-### 別のプロセスからの収集
-
-`request_id` をモデル ID と一緒に保存します。ハンドルを再構築するには両方が必要で、使用するまで呼び出しは行われません。
-
-<CodeGroup>
-```python Python
-handle = client.models.handle("bfl/flux-2-pro", request_id)
-result = handle.get()
-```
-
-```typescript TypeScript
-const handle = comfy.models.handle<FluxResult>("bfl/flux-2-pro", requestId);
-const result = await handle.get();
-```
-</CodeGroup>
-
-### ステータスの確認またはキャンセル
-
-`status()` は1回のポーリングで、現在の状態を返します。`cancel()` は、完了していないリクエストを停止するようサーバーに要求します。これは要求であり、保証ではありません。パートナーですでに送信中の実行はそのまま完了する可能性があり、次に `status()` が返すものが真実です。
-
-<CodeGroup>
-```python Python
-update = handle.status()
-print(update.status, update.queue_position, update.error_type)
-
-handle.cancel()
-```
-
-```typescript TypeScript
-const update = await handle.status();
-console.log(update.status, update.queuePosition, update.errorType);
-
-await handle.cancel();
-```
-</CodeGroup>
-
-### 非同期 Python
-
-`AsyncComfy` はすべての名前、引数、引数の順序を反映しています。`run_async` が存在しないのと同じ理由で、`submit_async` も存在しません。
-
-```python
-from comfy_sdk import AsyncComfy
-
-async with AsyncComfy() as client:
-    handle = await client.models.submit(
-        "bfl/flux-2-pro",
-        {"prompt": "a red teapot on a windowsill, morning light"},
-    )
-    async for update in handle.iter_events():
-        print(update.status, update.queue_position)
-    result = await handle.get()
-```
-
-### SDK が発生させるエラー
-
-成功せずに完了したリクエストは、`error_type` 付きの `COMPLETED` として報告されます。`get()` と `subscribe()` はそれを該当するバケットの型付き Router エラーに変換します。Python では `comfy_sdk.router_exceptions` のクラス、TypeScript では `routerErrors.*` です。イベントイテレーターはこのケースでは例外を発生させません。これはキュー進捗のビューであるためです。`error_type` を持つ完了は最後の観察として yield され、収集するのは `get()` です。送信時の `403` `not_enabled` は `NotEnabled` として届き、ターミナルであるため、SDK はそれをリトライしません。
-
-## キューレスポンスの形状
-
-**送信、`201`。** この時点で `status` は常に `IN_QUEUE` です。3 つの URL は絶対 URL で、送信時と同じキーで認証されます。
+デフォルトでは、Router は実行をキューに入れる前にボディをモデルの入力スキーマと照合するため、モデルが拒否するボディはただちに `422` で拒否されます。Router が実行を受け付けると、`201` を返します:
 
 ```json
 {
@@ -235,22 +87,32 @@ async with AsyncComfy() as client:
 }
 ```
 
-`request_id` は送信時の `X-Comfy-Request-Id` ヘッダーの値でもあります。モデル ID をその隣に保持してください。リクエストはこの両方で指定されます。
+レスポンスボディの `request_id` を、モデル ID（ここでは `bfl/flux-2-pro`）と一緒に保存してください。すべてのキュールートは、この両方でリクエストを指定します。代わりに `X-Comfy-Request-Id` ヘッダーを使わないでください。これはこの HTTP 呼び出しを識別するもので、キュー中のリクエストを識別するものではありません。3 つの URL は次のセクションで使うルートで、送信時と同じキーを受け付けます。
 
-**ステータス、`200`。** 同じ形状で、現在の状態が入ります。`queue_position` は自分の前に並んでいるリクエスト数を数えたもので、実行が先頭に到達すると `0` になります。このレスポンスの `Retry-After` は、再度ポーリングする価値があるタイミングについての Router の見積もりです。これは目安であり、上限ではありません。キューの最後尾にあるリクエストには、すでに実行中のものより長く待つよう指示されます。より速くポーリングしても早く分かることはなく、自分のレート制限の枠を消費するだけです。
+次の例で使うシェル変数を設定するには:
 
-```json
-{
-  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
-  "status": "IN_PROGRESS",
-  "queue_position": 0,
-  "status_url": "...",
-  "response_url": "...",
-  "cancel_url": "..."
-}
+```bash
+REQUEST_ID="<request_id from the 201 body>"
 ```
 
-成功せずに完了したリクエストは、`error_type` を伴う `COMPLETED` となり、結果の読み取りが `X-Comfy-Error-Type` に付けるのと同じ大まかなバケットを持ちます。このフィールドは成功時には `null` ではなく存在しません。
+## ステータスを確認する
+
+ステータスの読み取りを使用すると、結果を転送せずに、リクエストが待機中、実行中、または完了しているかを確認できます。`status` が `COMPLETED` になるまでポーリングします:
+
+```bash
+curl -i "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/status" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Router は送信時と同じ形状で `200` を返します。`status` は次の 3 つの値のいずれかです:
+
+| `status` | 意味 |
+| --- | --- |
+| `IN_QUEUE` | スロットの空きを待機中。`queue_position` は自分の前に並んでいるリクエスト数で、`0` は次が自分の番であることを示します。 |
+| `IN_PROGRESS` | 実行中。`queue_position` は付与されません。 |
+| `COMPLETED` | 完了。リクエストが成功しなかった場合、ボディには `error_type` が含まれます。 |
+
+失敗やキャンセル済みという独立したステータスはありません。成功しなかったリクエストは `error_type` 付きの `COMPLETED` です。成功時、`error_type` は `null` ではなく存在しません。そのため、フィールドが存在するかどうかを確認してください:
 
 ```json
 {
@@ -263,74 +125,139 @@ async with AsyncComfy() as client:
 }
 ```
 
-**結果。** `200` はモデル自身のネイティブな出力を返します。同じモデルと入力に対して同期ルートが返すものとバイト単位で同一で、プロバイダー自身の `Content-Type` が付きます。リクエストが完了していない間、この読み取りは上記のステータスボディとともに `202` を返すため、結果 URL だけをポーリングするクライアントは 1 つの型だけをパースすれば済みます。失敗したリクエストは、`X-Comfy-Error-Type` が設定されたエラーレスポンスとして返り、バケットは同期ルートと同じです。
+[成功しなかったリクエストを処理する](#成功しなかったリクエストを処理する)では、各 `error_type` と取るべき対応を説明します。
 
-**キャンセル。** `CANCELLATION_REQUESTED` を伴う `202` は、要求が受け付けられたことを意味するのであり、実行が停止したことを意味するわけではありません。すでにパートナー側で処理中の実行はそのまま完了する可能性があり、完了したパートナーでの生成は、誰かが受け取るかどうかに関わらず課金されます。その後でステータスを読み取ってください。効果があったキャンセルは `error_type: cancelled` を伴う `COMPLETED` として現れます。実行される前に期限切れになったリクエストも、同じように `queue_timeout` を示します。すでに完了していたリクエストは `ALREADY_COMPLETED` を伴う `409` を返します。
+リクエストが完了していない間、レスポンスには `Retry-After` ヘッダーが含まれます。これを使ってポーリングの間隔を調整します:
 
-## 出力をワークスペースに保存する
+- **保持する値**: 再度ポーリングするまでに待つ秒数。
+- **範囲**: デフォルトでは 2 から 10 秒。
+- **待つ理由**: ステータスの読み取りは [呼び出し元ごとのリクエストレート](/ja/development/comfy-router/limitations#リクエストは呼び出し元ごとにレート制限される)にカウントされるため、短い固定間隔でポーリングせず、`Retry-After` の値だけ待ってください。
 
-キューの結果リンクは 24 時間で失効します。生成されたファイルを Comfy Cloud ワークスペースに保持するには、キュー送信時に `persist_outputs=true` を送信します。
+Router には完了 webhook がないため、リクエストを追跡するにはステータスの読み取りを使用します。
 
-```bash
-curl "$BASE/requests?persist_outputs=true" \
-  -H "X-API-Key: $COMFY_API_KEY" \
-  -H "Idempotency-Key: $(uuidgen)" \
-  -H "Content-Type: application/json" \
-  -d '{"prompt": "a red teapot on a windowsill, morning light"}'
-```
+## 結果を取得する
 
-[リクエストの送信と収集](#リクエストの送信と収集) と同じ `$BASE`（`https://api.comfy.org/v2/models/{provider}/{model}`）を使用します。リクエストボディは変更されません。
-
-実行が成功すると、Router は生成された各メディアファイルをそのワークスペースのアセットにコピーします。ファイル名は `output-1.jpg`、`output-2.png` などになります。番号は出力の位置を示し、拡張子はファイルに一致します。各アセットには `source:router-api` タグが付けられ、`router` メタデータ（`model`、`request_id`、`output_index`）が含まれるため、リクエストと突き合わせることができます。ファイルは他のワークスペース出力アセットと同様に保持され、24 時間の結果リンクとともに失効することはありません。
-
-保存されたファイルを一覧表示するには、Comfy Cloud のアセット API を使用し、同じ API キーでワークスペースのアセットをそのタグでフィルタします:
+ステータスが `COMPLETED` になったら、`response_url` から結果を取得します。
 
 ```bash
-curl "https://cloud.comfy.org/api/assets?include_tags=source:router-api" \
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID" \
   -H "X-API-Key: $COMFY_API_KEY"
 ```
 
-一覧はデフォルトで 1 ページあたり 20 アセットを、新しい順に返します。レスポンスに `has_more: true` が含まれる場合は、`offset` を追加して次のページをリクエストします（例: `&offset=20`、次に `&offset=40`）。`has_more` が `false` になるまで繰り返します。`limit` でページサイズを最大 500 まで増やせます。オフセットページはスナップショットではありません。ページを進めている間にアセットが削除されると、後続のページがずれて 1 件スキップされることがあります。すべてのアセットが必要な場合は、最初から一覧を取得し直してください。
+成功したリクエストは `200` を返し、モデル本来の出力、つまり同じモデルと同じ入力に対して同期ルートが返すのと同じドキュメントを返します。`bfl/flux-2-pro` の場合、画像URLは `result.sample` にあります。リクエストがまだ完了していない間、このルートはステータスの本文と `Retry-After` ヘッダーを付けて `202` を返すので、このルートだけをポーリングできます。
 
-生成の課金は、このフラグを付けないキューの実行と同じです。保存は、リクエストがすでに完了して課金された後に実行されるため、保存が失敗しても課金、リクエストのステータス、収集する結果は変わりません。ステータスおよび結果のレスポンスにはアセット ID や保存ステータスが含まれないため、リクエストが `COMPLETED` と表示された後も保存が進行中である可能性があります。一覧には以前のリクエストで保存されたファイルも含まれるため、アセットをこのリクエストに照合するには、その `router` メタデータの `request_id` を使用します。結果を収集した直後に、このリクエストの `request_id` を持つアセットがない場合は、保存に失敗したと判断する前に待ってから再度一覧を取得してください。短命なリンクがまだ必要な場合は、結果を速やかに収集してください。
+成功しなかったリクエストは代わりにエラーレスポンスを返します。HTTP ステータス、本文の `error_type`、そして同じ値が `X-Comfy-Error-Type` ヘッダーに入ります。
 
-保存は、完了した出力に生成済みメディア URL が含まれるキューの実行に適用されます。インラインバイトのみを返すモデルなど、一部のモデルはこの方法で保存できません。実行を保存できない場合でも、生成は完了し、通常どおり収集できます。1 回のリクエストで保存できるファイルは最大 16 個で、各ファイルは最大 512 MiB です。
+同期ルートが `5xx` で返す種類の失敗（それ自体のステータスが 5xx である任意のバケット、たとえば `provider_error`、`no_output`、`provider_timeout`、`deadline_exceeded`、`queue_timeout`、`service_unavailable`、`internal_error`）の場合、取得は代わりに `409` を返します。これはキャンセル済みのリクエストが返すのと同じステータスです。本文は同じエラーレスポンスで、保存された `error_type` とその `detail` が含まれます。判定はステータスではなく `error_type` に基づいて行ってください。`4xx` で返される失敗は変わりません。
 
-省略、または `false`（デフォルト）: 何も保存されません。`true` と `false` のみが受け付けられ、それ以外の値は `400` で拒否され、`error_type: invalid_input` が返ります。同期ルートはこのオプションをサポートしていません。`POST /v2/models/{provider}/{model}` に `persist_outputs=true` を指定すると `400` で拒否され、`error_type: invalid_input` が返ります。キュー送信を使用してください。
+`deadline_exceeded` を伴う `409` は、必ずしも最終的なものではありません。モデルの結果が結果保持ウィンドウ内に遅れて届いた場合、Comfy はそのリクエストを課金し、その結果を紐付けることができ、取得はその後 `200` でそれを返します。そのようなリクエストは再送信せずにポーリングを続けてください。そうしないと、再送信分も支払うことになります。
 
-ゼロデータリテンションが有効なワークスペースは出力を保存できず、`403` で拒否され `error_type: persist_outputs_forbidden` が返ります。何もキューに追加されず、課金もされません。保存せずにリクエストを実行するには `persist_outputs` を付けずに再送信するか、ワークスペース管理者にワークスペースの保持設定について問い合わせてください。ワークスペースの保持設定をまだ確認できない場合、送信は `503` で拒否され `error_type: service_unavailable` が返ります。バックオフして再試行してください。
+結果がリンクしている各ファイルは、結果を取得したときにダウンロードしてください。URL を保存しないでください。結果内の URL は期限切れになります。
 
-同じ `Idempotency-Key` での再送信では、オリジナルと同じ `persist_outputs` 値を送る必要があり、そうでない場合は `409` で拒否されます。
+- **Comfy ストレージ上の URL**: 期限切れになります。[結果アセット](/ja/development/comfy-router/reference#結果アセット)に、各モデルの URL がどれだけ保持されるかが記載されています。
+- **プロバイダー自身の URL**: Router がファイルを Comfy ストレージにコピーできない場合、結果はプロバイダー自身の URL を保持します。その結果に対しては、リクエストの完了から 5 分後に取得が `410` と `result_expired` を返します。
 
-Python および TypeScript SDK の `submit()` ヘルパーはこのオプションを受け取りません。上記の curl の例のように、キュー送信時にクエリパラメーターとして送信してください。
+実行のファイルを Comfy Cloud ワークスペースに保持するには、[Router の出力をワークスペースに保存する](/ja/development/comfy-router/save-outputs)を参照してください。
 
-[API リファレンス](/ja/development/comfy-router/reference#エンドポイント)では、キュー送信時のパラメーターについて説明しています。
+## リクエストをキャンセルする
+
+結果が不要になったリクエストはキャンセルしてください。
+
+<Warning>
+  `IN_PROGRESS` のリクエストをキャンセルしても、課金されないことは保証されません。プロバイダーが生成を完了する可能性があり、完了した生成には課金されます。
+</Warning>
+
+`cancel_url` に `PUT` を送信します:
+
+```bash
+curl -X PUT "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/cancel" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Router は次の2つのいずれかを返します:
+
+- **`202` と `CANCELLATION_REQUESTED`**: リクエストはまだ完了しておらず、Router がキャンセル済みとしてマークしました。
+- **`409` と `ALREADY_COMPLETED`**: リクエストはすでに完了していたため、キャンセルする対象がありませんでした。
+
+```json
+{
+  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+  "status": "CANCELLATION_REQUESTED"
+}
+```
+
+`IN_QUEUE` または `IN_PROGRESS` のリクエストをキャンセルできます。キャンセルによって何が停止するかは、どちらの状態かによって異なります:
+
+- **`IN_QUEUE`**: リクエストはプロバイダーに到達せず、課金されません。
+- **`IN_PROGRESS`**: Router は結果の待機を停止しますが、プロバイダーがそれでも生成を完了する場合があり、完了した生成には課金されます。
+
+キャンセル後、ステータスの読み取り結果には `COMPLETED` と `error_type: cancelled` が表示されます。キャンセル済みのリクエストの結果を取得しようとすると、プロバイダーが生成を完了して課金していない限り、`409` と `cancelled` が返されます。プロバイダーが完了して課金した場合は、取得すると支払った結果が返されます。
+
+## 長時間実行されるプロセスなしで結果を収集する
+
+実行を送信するプロセスは、その結果を収集するプロセスと同じである必要はありません。そのため、サーバーレスアプリのように関数がすぐに終了するアプリでも、長時間の実行結果を収集できます。キューはワークスペース、モデル ID、および `request_id` によってリクエストを識別するため、同じワークスペースのキーを持つプロセスであれば、どのプロセスでもステータスを読み取り、結果を収集できます。サーバーレスアプリから結果を収集するには:
+
+1. ユーザーのリクエストを処理する関数で、実行を送信します。
+2. `request_id` をモデル ID とともにデータベースに保存します。
+3. cron ジョブなどのスケジュールされたワーカーを実行し、保存された各リクエストのステータスを読み取ります。
+4. ステータスが `COMPLETED` の場合は、結果を収集します。
+5. 結果のファイルをダウンロードします。
+6. データベースでリクエストを完了としてマークします。
+7. ステータスが `IN_QUEUE` または `IN_PROGRESS` の場合は、リクエストを残してワーカーの次回の実行に回します。
+
+Router は、完了したリクエストの結果を、完了後 24 時間は読み取り可能な状態に保ちます。各結果をこの 24 時間以内に収集できるよう、ワーカーを十分な頻度でスケジュールしてください。プロバイダーの URL を保持する結果については、さらに早く収集してください。
 
 ## 冪等性と課金
 
-- **同期ルートと同じ課金です。** 課金は、プロバイダーが Comfy に請求する時点で発生します。キューで待機している時間は課金されません。
-- **送信ごとに 1 つの `Idempotency-Key`。** SDK は `submit` 呼び出しごとに新しいキーを発行するため、同じ入力を意図的に 2 回送信すると 2 つのリクエストになります。同じキーで同じ呼び出しを再試行しても、2 回目の実行はキューに入りません。オリジナルのハンドルを `Idempotent-Replayed: true` 付きで返します。レスポンスの喪失によって `request_id` を失う可能性がある場合は、独自のキーを渡してください。[ヘッダー](/ja/development/comfy-router/headers)を参照してください。
-- **結果は失効します。** 完了したリクエストは、完了後 24 時間保持されます。その後、ステータスと結果の読み取りは `410` を返し、結果は失われます。速やかに回収し、出力に含まれるアセット URL をダウンロードしてください。代わりにファイルをワークスペースに残すには、[ワークスペースに出力を保存する](#出力をワークスペースに保存する)を参照してください。
-- **ポーリングもリクエストです。** ステータスと結果の読み取りは、[呼び出し元ごとのリクエストレート](/ja/development/comfy-router/limitations#リクエストは呼び出し元ごとにレート制限される)にカウントされます。固定の短い間隔でポーリングするのではなく、`Retry-After` に従ってください。
+`Idempotency-Key` により、再試行された送信が安全になり、キューは完了した結果を一定時間保持します。
 
-## キューのエラー応答
+- **同じ送信を再試行するときは、キーを再利用してください。** 送信のレスポンスが失われた場合は、同じリクエストを同じキーで再度送信してください。Router は 2 回目の実行をキューに入れず、オリジナルのリクエストのハンドルと `Idempotent-Replayed: true` を返します。キーはワークスペース内の全員で共有され、Router はリクエストを送信した後 24 時間キーを保持します。新しい実行ごとに新しいキーを使用してください。キーの完全なルールについては[ヘッダー](/ja/development/comfy-router/headers)を参照してください。
+- **同期ルートと同じ料金を支払います。** キュー中の実行は、同じボディを同期ルートに送信した場合と同じ方法で計測されます。キューでタイムアウトしたリクエストはプロバイダーに到達せず、料金は発生しません。料金とクレジット額については、[Comfy Router の料金](https://router.comfy.org/pricing/)を参照してください。
+- **時間内に回収してください。** Router が保持しなくなった結果は、`result_expired` 付きで `410` を返します。モデルを再度実行するには、新しいリクエストを送信してください。Router が結果を保持する期間については、[長時間実行プロセスなしで結果を回収する](#長時間実行されるプロセスなしで結果を収集する)を参照してください。
 
-| ステータス | `X-Comfy-Error-Type` | 意味 |
+## 成功しなかったリクエストを処理する
+
+ステータスボディから、または結果を取得するときは `X-Comfy-Error-Type` ヘッダーから `error_type` を読み取ります。ボディの `detail` には、タイムアウトしたリクエストがどれだけ待機したかなど、このリクエストに関する文が追加されます。
+
+| `error_type` | 発生したこと | 対処方法 |
 | --- | --- | --- |
-| `402` | `insufficient_credits` | ワークスペースがこの実行の費用を負担できません。何もキューに入らず、課金も発生しません。資金が用意されれば、同じ `Idempotency-Key` を再送できます。 |
-| `403` | `not_enabled` | この呼び出し元はキューを使用できません。背後にワークスペースがないキー（ワークスペース導入以前のレガシーキー）、bring-your-own-key リクエスト、またはキューで実行できないモデルが該当します。`persist_outputs=true` かつこの環境で出力の保存が有効になっていない場合も同じバケットが返されます。保存せずにリクエストを実行するには、フラグを付けずに再送信してください。このリクエストではターミナルとなるため、再試行しないでください。 |
-| `403` | `persist_outputs_forbidden` | ワークスペースでゼロデータリテンションが有効になっているため、出力を保存できません。何もキューに入らず、課金も発生しません。`persist_outputs` を付けずに再送信するか、ワークスペース管理者にワークスペースのリテンション設定について問い合わせてください。 |
-| `404` | `model_not_found` | `{provider}/{model}` の ID がどの Router モデルにも解決されません。 |
-| `404` | `request_not_found` | その ID のリクエストは、この呼び出し元とモデルには存在しません。 |
-| `409` | `concurrency_limit_exceeded` | 同じ `Idempotency-Key` がまだ受け付け処理中です。`Retry-After` の時間だけ待ってから同じキーを再送信すると、オリジナルのハンドルを取得できます。 |
-| `409` | `invalid_input` | その `Idempotency-Key` は別のリクエストで保持されています。このリクエストは新しいキーで送信してください。 |
-| `409` | ボディ内の `ALREADY_COMPLETED` | キャンセルルートのみ: リクエストはすでに完了していたため、キャンセルするものはありませんでした。 |
-| `410` | | リクエストは存在していましたが、完了から 24 時間の保持ウィンドウを過ぎています。その ID では恒久的です。 |
-| `422` | `invalid_input` | モデルが入力を拒否しました。ボディには、同期ルートとまったく同じように、フィールドごとの詳細が含まれます。 |
+| `cancelled` | リクエストはキャンセルされました。 | 結果がまだ必要な場合は、新しいリクエストを送信してください。キャンセルされたリクエストが課金される条件については、[リクエストをキャンセルする](#リクエストをキャンセルする)を参照してください。 |
+| `queue_timeout` | リクエストは開始されないまま6時間待機しました。プロバイダーには到達しておらず、課金されません。 | 新しいリクエストを送信してください。 |
+| `insufficient_credits` | リクエストの順番が来たとき、ワークスペースでそのリクエストを賄えませんでした。課金されません。 | ワークスペースにクレジットを追加してから、新しいリクエストを送信してください。 |
+| `budget_exceeded` | リクエストの順番が来たとき、ワークスペースの予算上限に達していました。 | ワークスペースの予算で許可されるようになったら、新しいリクエストを送信してください。 |
+| `content_policy_violation` | プロバイダーがコンテンツポリシーを理由にリクエストを拒否しました。同じ入力を再度送信しても、同じように失敗します。 | プロンプトまたは入力ファイルを変更してから、新しいリクエストを送信してください。 |
+| `invalid_input` | プロバイダーが入力を拒否しました。 | `detail`、およびボディにある場合は `upstream_detail` を読み、入力を修正してから、新しいリクエストを送信してください。 |
+| `provider_error` | プロバイダーが失敗を報告した、または結果として Router が読み取れないレスポンスを返しました。 | 新しいリクエストを送信してください。 |
+| `provider_timeout` | プロバイダーが期限までに応答しませんでした。 | 新しいリクエストを送信してください。 |
+| `forbidden` | リクエストの順番が来たとき、たとえばモデルが Router 経由で利用できなくなっていたため、Router がリクエストを拒否しました。 | `detail` を読んでください。モデルが利用できない場合、`detail` にはそのモデルの `/proxy/` ルートが示されており、そこでは引き続きそのモデルが提供されています。 |
+| `not_enabled` | Router はこのモデルまたは機能をキューで実行できません。 | `detail` を読んでください。後で再送信するか、別の方法でモデルを実行するかが記載されています。 |
+| `internal_error` | Router 自体が失敗しました。 | 新しいリクエストを送信してください。それでも再度失敗する場合は、レスポンスの `X-Comfy-Request-Id` を添えてサポートに連絡してください。 |
 
-すべてのエラー応答には `X-Comfy-Request-Id` が含まれます。サポートに連絡するときはこれを伝えてください。
+完全なセットの他の値（`service_unavailable` や `rate_limited` など）も表示されることがあります。各値については、[エラーバケット](/ja/development/comfy-router/reference#エラーバケット)を参照してください。
+
+## 拒否されたキューリクエストを修正する
+
+キュー ルートは、何かがキューに入る前に一部のリクエストを拒否します。各エラー応答には `X-Comfy-Error-Type` と `X-Comfy-Request-Id` が含まれます。サポートに連絡する際は `X-Comfy-Request-Id` を添えてください。
+
+| ステータス | `X-Comfy-Error-Type` | 意味と対処方法 |
+| --- | --- | --- |
+| `401` | `unauthorized` | リクエストに有効なキーが含まれていませんでした。`COMFY_API_KEY` を確認してください。 |
+| `402` | `insufficient_credits` | ワークスペースにモデルを実行するための十分なクレジットがありません。クレジットを追加して再送信してください。 |
+| `403` | `not_enabled` | このキーまたはこのモデルはキューを使用できません。ワークスペースのないキー、独自のキーを持ち込むリクエスト、またはキューで実行できないモデルです。原因を示す `detail` を確認してください。同じリクエストを再試行しないでください。キューで実行できないモデルは、代わりに同期ルートで実行してください。 |
+| `404` | `model_not_found` | `{provider}/{model}` ID はどの Router モデルも指していません。モデル ID を確認してください。 |
+| `404` | `request_not_found` | その ID のリクエストは、このワークスペースとモデルに存在しません。URL のモデル ID が送信したものと同じか確認してください。 |
+| `409` | `concurrency_limit_exceeded` | この `Idempotency-Key` のオリジナルの送信はまだ処理中です。`Retry-After` の値だけ待ってから同じキーを再度送信し、オリジナルのハンドルを取得してください。 |
+| `409` | `invalid_input` | `Idempotency-Key` が別のリクエストですでに使用されています。このリクエストは新しいキーで送信してください。 |
+| `409` | `ALREADY_COMPLETED`（本体） | キャンセルルートのみ: リクエストはすでに完了していました。 |
+| `410` | `result_expired` | リクエストは完了しましたが、Router はその結果をもう保持していません。読み取りを再試行しないでください。モデルを再度実行するには、新しいリクエストを送信してください。 |
+| `422` | `invalid_input` | モデルの入力スキーマが本体を拒否しました。本体には失敗した各フィールドが列挙されています。 |
+| `429` | `queue_backlog_full` | 未完了のキュー中リクエストが、すでに許可されている上限に達しています。デフォルトでは、同時実行数の上限プラス 100 です。いくつか完了したら再度送信してください。 |
+| `429` | `rate_limited` | 時間ウィンドウ内に送信したリクエストが多すぎます。`Retry-After` の値だけ待ってください。 |
 
 ## 次のステップ
 
+実行をキューに入れて収集できるようになったら、次のページで再試行、完全な仕様、出力の保存について説明します。
+
 - [エラーと再試行](/ja/development/comfy-router/errors): エラー応答を確認し、二重課金なしで再試行する方法を説明します。
 - [API リファレンス](/ja/development/comfy-router/reference#エンドポイント): 各キュールートの完全な仕様です。
+- [Router の出力をワークスペースに保存](/ja/development/comfy-router/save-outputs): キュー中の実行のファイルを Comfy Cloud ワークスペースに保持します。
