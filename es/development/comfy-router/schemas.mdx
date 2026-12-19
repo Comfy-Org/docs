@@ -1,52 +1,272 @@
 ---
 title: "Esquemas y resultados de modelos de Comfy Router"
 sidebarTitle: "Esquemas y resultados"
-description: "Obtén el esquema OpenAPI de entrada y salida de un modelo de Router, guárdalo en caché con ETags y lee la forma del resultado nativo del modelo."
-translationSourceHash: 9b69e6fc
+description: "Obtén el esquema OpenAPI de entrada y salida de un modelo de Router, guárdalo en caché con ETags y lee resultados con URL, base64 o bytes."
+translationSourceHash: e5781dbb
 translationFrom: development/comfy-router/schemas.mdx
+translationBlockHashes:
+  "_intro": 50f7f877
+  "Before you start": 75cd9291
+  "Fetch a model's schema": 7285cd4f
+  "Cache a schema": 4042e580
+  "Read the result": 3180ca3e
+  "Next": 1220c5ef
 ---
+Puedes obtener las formas de solicitud y resultado de cualquier modelo de Comfy Router, como un modelo de imagen de Flux o un modelo de voz de ElevenLabs. Cada modelo recibe su propio cuerpo de solicitud nativo y devuelve su propio resultado nativo. Router publica las formas de solicitud y resultado de cada modelo como un documento OpenAPI independiente. Obtén ese documento antes de compilar una solicitud, guarda una caché de él y úsalo para leer el resultado que devuelve tu llamada.
 
-Cada modelo de Router acepta su propio cuerpo de solicitud nativo y devuelve su propio resultado nativo. Lee el esquema del modelo para conocer ambos.
+## Antes de empezar
 
-## Leer los esquemas de entrada y salida
+Los ejemplos de esta página llaman a Comfy Router desde una terminal, así que necesitas:
 
-Cada modelo expone un documento OpenAPI independiente:
+- **Una clave API de Comfy en `COMFY_API_KEY`**: crea una en el [inicio rápido](/es/development/comfy-router/quickstart#crear-una-clave-api). Una variable que exportas con `export` dura solo en la sesión actual de la terminal. Agrega la línea de `export` a tu perfil de shell para conservarla.
+- **Una terminal compatible con Bash que tenga `curl` y `jq`**: los ejemplos usan ambas.
+
+## Obtener el esquema de un modelo
+
+El esquema te indica qué campos acepta un modelo y qué devuelve, y obtenerlo no consume créditos. Obtener un esquema es una primera solicitud segura porque también confirma que tu clave API funciona.
+
+Añade `/openapi.json` al ID del modelo:
 
 ```bash
 curl --dump-header schema-headers.txt \
+  -o flux-2-pro.openapi.json \
   -H "X-API-Key: $COMFY_API_KEY" \
   https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json
 ```
 
-Dentro de la operación del modelo, `requestBody` describe la entrada y la respuesta `200` describe la salida cuando se ha creado un esquema de salida. La validación de entrada y la documentación de salida son cosas distintas: Router valida contra su esquema de entrada, pero no valida el resultado del proveedor devuelto contra su esquema de salida.
+Cuando funciona, la respuesta es `200` y el archivo es un documento OpenAPI cuyo `info.title` es el ID del modelo. Un `401` significa que falta la clave o que no es válida. Un `404` con `X-Comfy-Error-Type: model_not_found` significa que el ID no corresponde a ningún modelo.
 
-Revisa el tipo de medio de la salida además de sus campos. Una salida sin esquema creado puede usar `*/*`, y algunos modelos devuelven datos binarios en lugar de JSON.
+El documento describe una operación, `POST /v2/models/{provider}/{model}`:
 
-### Almacenar un esquema en caché
+- **`requestBody`**: la entrada. Router valida tu solicitud contra este esquema antes de llamar al proveedor.
+- **Respuesta `200`**: la salida. Router no valida el resultado del proveedor contra este esquema, por lo que el esquema describe lo que envía el proveedor.
 
-Guarda el esquema y su `ETag`. En una consulta posterior del esquema, pasa ese ETag en `If-None-Match`. Una respuesta `304` no tiene cuerpo; conserva el documento en caché. Una `200` proporciona un documento de reemplazo y un ETag.
+Este extracto del documento `bfl/flux-2-pro` está abreviado a dos campos de entrada y al tipo de medio de la salida:
 
-```bash
-curl -H "X-API-Key: $COMFY_API_KEY" \
-  -H 'If-None-Match: "previous-etag-value"' \
-  https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json
+```json
+{
+  "openapi": "3.0.2",
+  "info": { "title": "bfl/flux-2-pro" },
+  "paths": {
+    "/v2/models/bfl/flux-2-pro": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["prompt"],
+                "properties": {
+                  "prompt": { "type": "string", "description": "Text description of the image to generate." },
+                  "output_format": { "type": "string", "enum": ["jpeg", "png"], "default": "jpeg" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "content": { "application/json": { "schema": { "...": "..." } } } }
+        }
+      }
+    }
+  },
+  "x-comfy-router-model-id": "bfl/flux-2-pro",
+  "x-comfy-input-schema-authored": true,
+  "x-comfy-output-schema-authored": true,
+  "x-comfy-router-input-modalities": ["text", "image"],
+  "x-comfy-router-output-modalities": ["image"]
+}
 ```
 
-La ruta del esquema usa `Cache-Control: private, must-revalidate`. Mantén las respuestas autenticadas fuera de las cachés compartidas. Este comportamiento de ETag/304 se aplica solo al endpoint del esquema.
+### Leer los campos de extensión del Router
 
-## Validación y esquemas de respaldo
+Los campos `x-comfy-*` en la raíz del documento te dicen lo que el esquema por sí solo no puede decirte. Imprímelos con:
 
-Un esquema de entrada creado rechaza los campos inválidos antes de la llamada al proveedor con `422` y un arreglo `detail[]`. Lee las rutas de los campos en `loc`; consulta [errores de validación](/es/development/comfy-router/errors#errores-de-validación).
+```bash
+jq 'with_entries(select(.key | startswith("x-comfy-")))' flux-2-pro.openapi.json
+```
 
-Algunos esquemas aceptan cualquier objeto JSON y establecen `x-comfy-input-schema-authored: false`. Router reenvía esas solicitudes sin validación específica del modelo, así que el proveedor todavía puede rechazarlas.
+| Campo | Qué te indica |
+| --- | --- |
+| `x-comfy-router-model-id` | El ID del modelo que describe el documento, para que una copia guardada siga indicando su modelo. |
+| `x-comfy-input-schema-authored` | `true` cuando Comfy escribió el esquema de entrada para este modelo. `false` cuando la entrada es un respaldo permisivo que acepta cualquier objeto JSON. |
+| `x-comfy-output-schema-authored` | El mismo indicador para el esquema de salida. Léelo por separado: un modelo puede tener una entrada escrita y una salida no escrita. |
+| `x-comfy-router-input-modalities` | Los tipos de medio que el modelo acepta según la documentación: `text`, `image`, `video`, `audio` o `3d`. |
+| `x-comfy-router-output-modalities` | Los tipos de medio que devuelve el modelo, con los mismos valores. La primera entrada es la salida principal, por lo que un modelo de video que también devuelve una banda sonora lista `["video", "audio"]`. |
+| `x-comfy-router-alt-providers` | Presente solo en un modelo que también ofrecen otros proveedores. Cada entrada indica un `provider` y, cuando lo tiene, el `model_id` del documento propio de ese proveedor. |
+| `x-comfy-router-alias-of` | Presente solo en la copia de un modelo de otro proveedor. Indica el modelo nativo al que atiende esta copia. |
+| `x-comfy-router-alias-provider` | Presente junto con `x-comfy-router-alias-of`. Indica el proveedor que ofrece esta copia. |
+
+Usa `x-comfy-router-input-modalities`, no el esquema de solicitud, para ver qué medios acepta un modelo. Los modelos hermanos comparten esquemas de solicitud, por lo que un esquema puede admitir un tipo de medio que este modelo ignora.
+
+### Comprobar si un esquema fue escrito
+
+Solo existe un esquema de salida cuando Comfy ha escrito uno. Todos los modelos del catálogo responden a esta ruta con `200`, y un modelo cuyos esquemas aún no están escritos recibe un documento permisivo en lugar de un `404`. Comprueba ambos indicadores antes de confiar en un esquema:
+
+- **`x-comfy-input-schema-authored: true`**: construye la solicitud a partir del esquema. Cuando Router la rechace antes de llamar al proveedor con `422`, lee la ruta del campo en el `loc` de cada entrada de `detail[]`. Consulta [errores de validación](/es/development/comfy-router/errors#corregir-errores-de-validación).
+- **`x-comfy-input-schema-authored: false`**: comprueba la solicitud tú mismo. Router la reenvía sin validación específica del modelo, así que el proveedor aún puede rechazarla.
+- **`x-comfy-output-schema-authored: true`**: lee los campos y el tipo de medio del resultado en la respuesta `200`.
+- **`x-comfy-output-schema-authored: false`**: la respuesta `200` tiene `*/*` como clave, así que lee el `Content-Type` del resultado como se muestra en [Leer el resultado](#leer-el-resultado).
+
+## Almacenar un esquema en caché
+
+El esquema de un modelo cambia rara vez, así que obtenlo una vez y revalida tu copia en lugar de descargarlo antes de cada llamada.
+
+<Steps>
+  <Step title="Guardar el ETag">
+    Conserva el documento que obtuviste y lee su `ETag` en los encabezados guardados:
+
+    ```bash
+    grep -i '^etag' schema-headers.txt
+    ```
+  </Step>
+  <Step title="Enviarlo en If-None-Match">
+    En una solicitud posterior, envía ese valor en `If-None-Match`:
+
+    ```bash
+    curl -H "X-API-Key: $COMFY_API_KEY" \
+      -H 'If-None-Match: "previous-etag-value"' \
+      https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json
+    ```
+  </Step>
+  <Step title="Actuar según el estado">
+    - **`304`**: la respuesta no tiene cuerpo. Conserva tu documento en caché.
+    - **`200`**: la respuesta incluye un documento de reemplazo y un nuevo `ETag`. Reemplaza ambos.
+  </Step>
+</Steps>
+
+La ruta envía `Cache-Control: private, max-age=300, must-revalidate` en ambas respuestas. Guarda el documento en una caché privada, nunca en una compartida, porque la solicitud está autenticada. Las rutas del catálogo `GET /v2/models` y `GET /v2/models/{provider}/{model}` siguen las mismas reglas de `ETag` y `304`.
 
 ## Leer el resultado
 
-Router devuelve la forma del resultado terminal de cada modelo. No hay un sobre común de imagen, video o texto: la salida de imagen de BFL usa `result.sample`, mientras que otros modelos pueden devolver listas de URL o bytes en línea.
+Router devuelve el resultado nativo de cada modelo. No existe un sobre común de imagen, video o texto, así que cada modelo coloca su salida en su propio lugar. Los modelos de texto devuelven el documento JSON del proveedor, de modo que lee el campo que nombra el esquema de salida. Un resultado multimedia es de uno de tres tipos:
 
-Comfy realoja algunas URL de recursos; otras siguen siendo URL del proveedor o bytes en línea. Consulta [recursos del resultado](/es/development/comfy-router/reference#recursos-del-resultado) y descarga pronto los recursos que expiran. Las repeticiones no renuevan las URL.
+| Tipo | Cómo identificarlo | Modelo de ejemplo | Qué hacer |
+| --- | --- | --- | --- |
+| JSON con URL | El `Content-Type` de la respuesta es `application/json`. El esquema de salida marca el campo con `format: uri`. | `bfl/flux-2-pro` | Descarga cada URL antes de que expire. |
+| JSON con base64 | El `Content-Type` de la respuesta es `application/json`. El esquema de salida describe el campo como datos base64. | `openai/gpt-image-1.5` | Decodifica el campo en un archivo. |
+| Binario | El `Content-Type` de la respuesta es el tipo de medio del proveedor, como `audio/mpeg`, no `application/json`. El esquema de salida está indexado con `*/*` y `format: binary`. | `elevenlabs/eleven_v3` | Guarda el cuerpo como un archivo. |
 
-## Próximos pasos
+Revisa el `Content-Type` de la respuesta antes de analizar el cuerpo.
+
+<Warning>
+  Cada ejemplo a continuación ejecuta un modelo y consume créditos de Comfy. Consulta [facturación](/es/development/comfy-router/billing) para ver cómo se cobran las ejecuciones y [router.comfy.org/pricing](https://router.comfy.org/pricing/) para conocer el precio de cada modelo.
+</Warning>
+
+### Descargar archivos de un resultado con URL
+
+`bfl/flux-2-pro` devuelve la imagen como una URL en `result.sample`.
+
+<Steps>
+  <Step title="Ejecutar el modelo">
+    Guarda los encabezados y el cuerpo:
+
+    ```bash
+    curl --dump-header run-headers.txt -o result.json \
+      -H "X-API-Key: $COMFY_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{"prompt": "A single red maple leaf on a plain white background."}' \
+      https://api.comfy.org/v2/models/bfl/flux-2-pro
+    ```
+
+    Un resultado abreviado:
+
+    ```json
+    {
+      "id": "b2e0c1a4-0f2f-4a55-9f2e-2f9a1c0d4e77",
+      "status": "Ready",
+      "result": {
+        "sample": "https://example.invalid/bfl/flux-2-pro/sample.png",
+        "seed": 2784347701
+      }
+    }
+    ```
+  </Step>
+  <Step title="Descargar el archivo">
+    La imagen es un JPEG a menos que tu solicitud haya establecido `output_format` en `png`:
+
+    ```bash
+    curl -o leaf.jpeg "$(jq -r '.result.sample' result.json)"
+    ```
+  </Step>
+</Steps>
+
+Descarga el archivo cuando obtengas el resultado en lugar de guardar la URL, porque la URL expira:
+
+- Router copia la imagen al almacenamiento de Comfy y reescribe `result.sample` a una URL alojada por Comfy que dura hasta 24 horas.
+- Si la copia falla, el campo conserva la URL del propio proveedor, que expira antes.
+- Una consulta posterior o una repetición pueden devolver una URL con menos tiempo restante, y una repetición no la renueva.
+
+[Recursos del resultado](/es/development/comfy-router/reference#recursos-del-resultado) enumera los archivos de qué modelos copia Router.
+
+### Decodificar un resultado en base64
+
+`openai/gpt-image-1.5` devuelve la imagen en línea como base64 en `data[].b64_json`. Los bytes de la imagen están en el cuerpo de la respuesta, así que no hay ninguna URL que expire.
+
+<Steps>
+  <Step title="Ejecutar el modelo">
+    ```bash
+    curl --dump-header run-headers.txt -o result.json \
+      -H "X-API-Key: $COMFY_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{"prompt": "a rocketship on a launchpad", "quality": "low", "size": "1024x1024"}' \
+      https://api.comfy.org/v2/models/openai/gpt-image-1.5
+    ```
+
+    Un resultado abreviado:
+
+    ```json
+    {
+      "created": 1767225600,
+      "data": [{ "b64_json": "PGJhc2U2ND4=" }]
+    }
+    ```
+  </Step>
+  <Step title="Decodificar la primera imagen">
+    El campo `output_format` del resultado indica la codificación de la imagen: `png`, `webp` o `jpeg`. El valor es `png` cuando tu solicitud no estableció `output_format`.
+
+    ```bash
+    jq -r '.data[0].b64_json' result.json | base64 --decode > rocketship.png
+    ```
+  </Step>
+</Steps>
+
+### Guardar un resultado binario
+
+`elevenlabs/eleven_v3` devuelve bytes de audio sin procesar, no JSON, así que escribe el cuerpo en un archivo en lugar de analizarlo.
+
+<Steps>
+  <Step title="Ejecutar el modelo y guardar el cuerpo">
+    Ejecútalo en la ruta síncrona:
+
+    ```bash
+    curl --dump-header run-headers.txt -o result.bin \
+      -H "X-API-Key: $COMFY_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{"inputs": [{"text": "Hello from Comfy Router.", "voice_id": "21m00Tcm4TlvDq8ikWAM"}]}' \
+      https://api.comfy.org/v2/models/elevenlabs/eleven_v3
+    ```
+  </Step>
+  <Step title="Leer el tipo de medio">
+    ```bash
+    grep -i '^content-type' run-headers.txt
+    ```
+
+    Un valor como `audio/mpeg` significa que `result.bin` contiene el audio.
+  </Step>
+  <Step title="Renombrar el archivo">
+    Dale al archivo la extensión que coincida con su tipo de medio, por ejemplo `result.mp3` para `audio/mpeg`.
+  </Step>
+</Steps>
+
+<Note>
+  Un modelo que devuelve bytes binarios no se puede poner en cola. El [envío en cola](/es/development/comfy-router/queue) lo rechaza con `403` y `X-Comfy-Error-Type: not_enabled`, y no se cobra nada. Ejecútalo en la ruta síncrona, como en este ejemplo.
+</Note>
+
+## Siguiente
+
+Una vez que puedas leer un resultado, poner en cola ejecuciones más largas, conservar sus archivos o gestionar fallos:
 
 - [Solicitudes en cola](/es/development/comfy-router/queue): envía una ejecución y recoge el resultado más tarde.
-- [Errores y reintentos](/es/development/comfy-router/errors): maneja los fallos sin pagar dos veces.
+- [Guardar salidas](/es/development/comfy-router/save-outputs): conserva los archivos de una ejecución en cola en tu espacio de trabajo de Comfy Cloud.
+- [Errores y reintentos](/es/development/comfy-router/errors): gestiona los fallos sin pagar dos veces.

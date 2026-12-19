@@ -1,0 +1,227 @@
+---
+title: "Видеовходы Seedance в Comfy Router"
+sidebarTitle: "Видеовходы Seedance"
+description: "Отправка первых кадров, референсных изображений, видео и аудио в Seedance 2.0 и 2.5 через Comfy Router: роли, лимиты, задачи редактирования и расширения."
+translationSourceHash: eec7495c
+translationFrom: development/comfy-router/seedance-video-inputs.mdx
+translationBlockHashes:
+  "_intro": ff4aca0b
+  "Content items": 81680873
+  "How the roles select the operation": c0618315
+  "Limits": 02b90871
+  "Edit or extend a reference video": 7bd0e64c
+  "Run on an alternate provider": ecb58a88
+  "Examples": a11831ab
+---
+
+
+Seedance 2.0 и 2.5 могут создавать видео с первого кадра, следовать за референсными изображениями, видео и аудио, а также редактировать и продлевать уже имеющийся клип. В Comfy Router каждый вход является элементом массива `content` запроса, а роли этих элементов определяют, какая операция выполняется. На этой странице описаны роли, ограничения для каждой версии Seedance, редактирование и продление референсного видео, а также по одному примеру для каждой операции.
+
+Страница относится к следующим ID моделей:
+
+| Версия | ID моделей |
+| --- | --- |
+| Seedance 2.5 | `byteplus/dreamina-seedance-2-5-260628` |
+| Seedance 2.5 Flash | `byteplus/dreamina-seedance-2-5-flash-261115` |
+| Seedance 2.6 | `byteplus/dreamina-seedance-2-6-261215` |
+| Seedance 2.0 | `byteplus/dreamina-seedance-2-0-260128`, `byteplus/dreamina-seedance-2-0-fast-260128`, `byteplus/dreamina-seedance-2-0-mini` |
+
+Полная схема запроса для каждой модели приведена на странице модели, например [Seedance 2.5](/ru/development/comfy-router/models/byteplus/dreamina-seedance-2-5-260628/code) и [Seedance 2.0](/ru/development/comfy-router/models/byteplus/dreamina-seedance-2-0-260128/code).
+
+## Элементы содержимого
+
+Каждый элемент в `content` имеет поле `type`, а каждый медиаэлемент имеет `role`. Запрос Seedance принимает следующие элементы:
+
+| `type` | `role` | Что это |
+| --- | --- | --- |
+| `text` | нет | Промпт, указанный в поле `text` элемента. |
+| `image_url` | `first_frame` | Изображение, с которого начинается видео. Элемент `image_url` без `role` тоже читается как первый кадр. |
+| `image_url` | `last_frame` | Изображение, которым видео заканчивается. |
+| `image_url` | `reference_image` | Изображение, которое направляет видео, например персонаж или товар. |
+| `video_url` | `reference_video` | Клип, который направляет видео, или клип для редактирования либо продления. |
+| `audio_url` | `reference_audio` | Аудио, которое направляет видео. |
+
+Каждый медиаэлемент помещает свою ссылку в поле `url` внутри объекта, названного по его типу, например `{"type": "image_url", "image_url": {"url": "https://example.com/fox.png"}, "role": "first_frame"}`.
+
+- `url` изображения: публичный URL или строка `data:image/<format>;base64,<content>`.
+- `url` видео: публичный URL файла MP4 или MOV.
+- `url` аудио: публичный URL файла WAV или MP3 либо строка `data:audio/<format>;base64,<content>`.
+
+Схема запроса общая для всех моделей Seedance, включая Seedance 1.0, которая не принимает видео- и аудиовходы. Прежде чем отправить видео или аудио другой модели Seedance, проверьте поле `x-comfy-router-input-modalities` в её схеме по адресу `GET https://api.comfy.org/v2/models/{provider}/{model}/openapi.json`. Модели на этой странице перечисляют `text`, `image`, `video` и `audio`.
+
+## Как роли выбирают операцию
+
+В запросе нет поля операции. Роли медиаэлементов определяют, что делает Seedance:
+
+- **Текст в видео**: только элемент `text`.
+- **Изображение в видео**: элемент `text` и одно изображение `first_frame`.
+- **Первый и последний кадр**: элемент `text`, одно изображение `first_frame` и одно изображение `last_frame`.
+- **Видео по референсу**: элемент `text` и любые элементы `reference_image`, `reference_video` или `reference_audio`.
+- **Редактировать или продлить**: элемент `text`, элемент `reference_video` и `omni_reference_task_type` со значением `edit` или `extend`, только в Seedance 2.5 и 2.5 Flash. См. [Редактировать или продлить видео по референсу](#редактировать-или-продлить-референсное-видео).
+
+Когда запрос обслуживает BytePlus, он тарифицируется по типам медиа в `content`, а не по ролям. Запрос с любым элементом `video_url` тарифицируется как видео в видео, иначе запрос с любым элементом `image_url` тарифицируется как изображение в видео, а запрос только с текстом тарифицируется как текст в видео. Цены для каждого из них указаны на [router.comfy.org/pricing](https://router.comfy.org/pricing/). [Выставление счетов Comfy Router](/ru/development/comfy-router/billing) объясняет, когда Router взимает плату за запуск.
+
+## Ограничения
+
+Seedance 2.6, Seedance 2.5, Seedance 2.5 Flash и Seedance 2.0 принимают разное количество референсных медиа и разную длительность:
+
+| Ограничение | Seedance 2.6 | Seedance 2.5 | Seedance 2.5 Flash | Seedance 2.0, 2.0 fast, 2.0 mini |
+| --- | --- | --- | --- | --- |
+| Элементы `reference_image` | 30 | 30 | 10 | 9 |
+| Элементы `reference_video` | 10 | 10 | 5 | 3 |
+| `duration` в секундах | от 4 до 30 или `-1` | от 4 до 30 или `-1` | от 4 до 30 или `-1` | от 4 до 15 или `-1` |
+
+Seedance 2.6 рендерит в `720p` (по умолчанию), `1080p` или `4k` и не имеет режима черновика. Отправьте `resolution` одним из этих трёх значений. Роутер отклоняет любое другое значение с `422` (схема входных данных). Он отклоняет флаг `--resolution` или `--rs` в промпте, `draft: true` и элемент `draft_task` с `400` и `error_type: invalid_input`. Оба отказа происходят до того, как запрос достигнет BytePlus.
+
+Каждый запрос Seedance принимает не более одного элемента `first_frame` и одного элемента `last_frame`. Запрос, превышающий ограничение, отклоняется. `duration` вне допустимых значений модели отклоняется с `422`, а запись `detail` перечисляет значения, которые принимает модель. `-1` позволяет модели выбрать длительность.
+
+В Seedance 2.0, 2.0 fast и 2.0 mini для элемента `reference_audio` требуется хотя бы один элемент изображения или видео в том же запросе. Seedance 2.5 принимает аудио в качестве единственного медиа.
+
+В Seedance 2.5 и 2.5 Flash запрос «изображение в видео» или запрос с первым и последним кадром берёт соотношение сторон из первого кадра. Не указывайте `ratio` или отправляйте `adaptive`. Роутер отклоняет конкретное соотношение, например `16:9`, с `400` и `error_type: invalid_input` до того, как запрос достигнет BytePlus, поэтому за отказ плата не взимается. Чтобы получить конкретное соотношение, обрежьте первый кадр под него. Seedance 2.0 принимает конкретное `ratio` в этих режимах, а запросы «текст в видео» и «референс в видео» сохраняют `ratio`, который вы отправляете.
+
+## Редактировать или продлить референсное видео
+
+В Seedance 2.5 и 2.5 Flash параметр `omni_reference_task_type` определяет, что модель должна делать с референсными материалами:
+
+- **`reference`**: создаёт новое видео с указанной вами `duration`, ориентируясь на референсные изображения, видео и аудио.
+- **`edit`**: изменяет клип `reference_video`. Результат сохраняет собственную длину и соотношение сторон клипа, поэтому отправьте `"duration": -1` и не указывайте `ratio` (или отправьте `adaptive`). Router отклоняет редактирование, в котором отправляется другая `duration` или конкретное `ratio`, с кодом `400` и `error_type: invalid_input` до того, как запрос достигнет BytePlus.
+- **`extend`**: продолжает клип `reference_video`. Результат содержит только новый сегмент длительностью `duration`, которую вы отправляете, а его соотношение сторон соответствует клипу.
+
+Указывайте это поле, если знаете задачу. BytePlus проверяет явно заданное значение при отправке, поэтому значение, не соответствующее запросу, приводит к ошибке до начала генерации, и плата не взимается. Если поле не указано, модель выбирает задачу по промпту и референсным материалам. Настройка, конфликтующая с её выбором, например `duration` для того, что модель воспринимает как редактирование, разрешается только после начала генерации, и такая генерация тарифицируется.
+
+## Запустить у альтернативного провайдера
+
+Router также может обслуживать Seedance 2.5 и Seedance 2.0 у других провайдеров. В схеме модели альтернативные провайдеры перечислены в поле `x-comfy-router-alt-providers`. Для Seedance 2.5 указаны `fal`, `higgsfield`, `runware` и `wavespeed`, а для `byteplus/dreamina-seedance-2-0-260128` указаны те же четыре и `pika`. Для Seedance 2.5 Flash, 2.0 fast и 2.0 mini список пуст. Запрос может попасть к альтернативному провайдеру двумя способами:
+
+- **Резервный провайдер, только на синхронном маршруте.** Если первая попытка не удалась по причине, не связанной с запросом, Router один раз повторяет попытку через альтернативного провайдера. В ответе тогда будет заголовок `X-Comfy-Router-Fallback-Provider` с именем провайдера или `comfy`, если провайдера выбрал Router. Чтобы отключить это, добавьте `?fallback_provider=false` в URL. На маршруте с очередью резервный провайдер не используется.
+- **`model_provider`, на обоих маршрутах.** Добавьте `?model_provider=fal` (или имя другого провайдера) в URL, чтобы отправить запрос этому провайдеру.
+
+Альтернативный провайдер получает то же исходное тело запроса, но Router преобразует его для этого провайдера:
+
+- Провайдер не получает тип задачи, поэтому Router удаляет `omni_reference_task_type`, и провайдер выбирает задачу так, как будто вы не указали это поле.
+- Router удаляет поля, для которых у провайдера нет эквивалента.
+- Запрос Seedance 2.5 Draft (`draft: true` или элемент `draft_task`) отклоняется, как и запрос Seedance 2.5 с `4k`. Оба выполняются только на BytePlus.
+- Отказы для соотношения и редактирования в версии 2.5, упомянутые выше, действуют только на BytePlus.
+- Провайдер отклоняет запрос, который не может обслужить. Например, провайдер `fal` отклоняет запрос, в котором изображение кадра смешано с референсными медиа, потому что fal обслуживает их как отдельные операции.
+- Запрос с медиа-URL `asset://` отклоняется при использовании `model_provider` и не переключается на резервного провайдера. Отправьте медиа как URL `https://` или строку `data:`.
+
+Router перечисляет каждое удалённое поле и причину в заголовке `X-Comfy-Router-Dropped-Params`. Заголовок содержит один JSON-закодированный массив строк, поэтому декодируйте его с помощью JSON-парсера. Он присутствует в успешном синхронном ответе и в ответе `201` на отправку в очередь, но отсутствует в ответах о статусе и результате. Вызов, выполненный у другого провайдера, может тарифицироваться по собственному тарифу этого провайдера.
+
+## Примеры
+
+Каждый пример ставит запрос Seedance 2.5 в очередь. Router отвечает `201` с `request_id`. Опрашивайте и забирайте результат, как описано в разделе [Поставить видео в очередь](/ru/development/comfy-router/quickstart#поставить-видео-в-очередь). Чтобы дождаться результата одним вызовом, отправьте то же тело запроса на `POST https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628`. Каждый запуск расходует кредиты. Цены смотрите на [router.comfy.org/pricing](https://router.comfy.org/pricing/).
+
+Собранный результат представляет собой готовый документ задачи BytePlus, где URL для скачивания видео находится в `content.video_url`. Ссылка действительна до 24 часов, поэтому скачайте видео. Сокращённый вариант:
+
+```json
+{
+  "id": "...",
+  "status": "succeeded",
+  "content": {
+    "video_url": "https://..."
+  },
+  "resolution": "720p",
+  "duration": 5
+}
+```
+
+### Начать с первого кадра
+
+Этот запрос анимирует одно изображение. Он не передаёт `ratio`, потому что выходной результат наследует соотношение сторон первого кадра.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The fox turns and runs into the trees"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/fox.png"}, "role": "first_frame"}
+    ],
+    "duration": 5,
+    "resolution": "720p"
+  }'
+```
+
+### Перейти от первого кадра к последнему
+
+Этот запрос добавляет изображение `last_frame`, поэтому видео заканчивается на этом изображении.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The fox walks from the edge of the forest to the frozen lake"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/forest-edge.png"}, "role": "first_frame"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/frozen-lake.png"}, "role": "last_frame"}
+    ],
+    "duration": 5,
+    "resolution": "720p"
+  }'
+```
+
+### Генерировать по референсным изображениям
+
+Этот запрос создаёт новое видео на основе двух референсных изображений. Запрос с референсами сохраняет `ratio`, который вы отправили.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The character from the reference walks through a neon-lit market"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/character.png"}, "role": "reference_image"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/outfit.png"}, "role": "reference_image"}
+    ],
+    "omni_reference_task_type": "reference",
+    "duration": 5,
+    "ratio": "16:9",
+    "resolution": "720p"
+  }'
+```
+
+### Редактировать референсное видео
+
+Этот запрос изменяет клип. Он отправляет `"duration": -1` и не передаёт `ratio`, потому что результат сохраняет длительность и соотношение сторон клипа. Видео в `content.video_url` является отредактированным клипом.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "Make the fox bright red"},
+      {"type": "video_url", "video_url": {"url": "https://example.com/fox.mp4"}, "role": "reference_video"}
+    ],
+    "omni_reference_task_type": "edit",
+    "duration": -1,
+    "resolution": "720p"
+  }'
+```
+
+### Продлить референсное видео
+
+Этот запрос продлевает клип на 5 секунд. Видео в `content.video_url` содержит только новый 5-секундный сегмент, поэтому соедините его с концом вашего клипа, чтобы получить полное видео.
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The fox reaches the lake and stops at the edge of the ice"},
+      {"type": "video_url", "video_url": {"url": "https://example.com/fox.mp4"}, "role": "reference_video"}
+    ],
+    "omni_reference_task_type": "extend",
+    "duration": 5,
+    "resolution": "720p"
+  }'
+```
