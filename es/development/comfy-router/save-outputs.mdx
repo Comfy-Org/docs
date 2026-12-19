@@ -1,0 +1,89 @@
+---
+title: "Guardar las salidas de Comfy Router en tu espacio de trabajo"
+sidebarTitle: "Guardar salidas"
+description: "Conserva las salidas de Comfy Router con persist_outputs en ejecuciones en cola y averigua cuánto duran las URL y qué guarda Comfy de entradas y salidas."
+translationSourceHash: 08fd1796
+translationFrom: development/comfy-router/save-outputs.mdx
+translationBlockHashes:
+  "_intro": 9cc2b875
+  "Save a run's outputs to your workspace": e9f9ef63
+  "Find saved outputs in your workspace": 8586f53e
+  "Handle a refused save": 7ed6a2a8
+  "Download results before their URLs expire": 3913e42f
+  "Know what Comfy keeps": 1e236a4f
+---
+Cuando ejecutas un modelo a través de Comfy Router, el resultado suele incluir enlaces a los archivos generados en lugar de contenerlos, y esos enlaces caducan. El resultado de una [solicitud en cola](/es/development/comfy-router/queue) permanece legible durante 24 horas después de que la solicitud termina, y un enlace a un archivo puede caducar antes. Para conservar los archivos, descárgalos cuando recojas el resultado, o pide a Router que los guarde en tu espacio de trabajo de Comfy Cloud cuando envíes la ejecución.
+
+<Note>
+  Router solo guarda archivos de modelos cuyo resultado enlaza al archivo generado:
+
+  - **Black Forest Labs**: `bfl/flux-2-pro`, `bfl/flux-2-max`, `bfl/flux-pro-1.1`, `bfl/flux-pro-1.1-ultra`, `bfl/flux-kontext-pro`, `bfl/flux-kontext-max`, `bfl/flux-pro-1.0-expand`, y `bfl/flux-pro-1.0-fill`.
+  - **xAI**: todos los modelos de imagen y video Grok Imagine `xai/*`.
+  - **HeyGen**: `heygen/starfish`.
+
+  En cualquier otro modelo, la ejecución termina como de costumbre y no se guarda nada.
+</Note>
+
+## Guardar las salidas de una ejecución en tu espacio de trabajo
+
+Guardar copia los archivos generados de una ejecución en los recursos de tu espacio de trabajo, donde no caducan junto con los enlaces del resultado. Lo solicitas en el envío en cola, así que necesitas la misma configuración que para las [solicitudes en cola](/es/development/comfy-router/queue#antes-de-empezar). Agrega `persist_outputs=true` a la URL del envío en cola y envía el mismo cuerpo de solicitud que sin la opción:
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests?persist_outputs=true" \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "a red teapot on a windowsill, morning light"}'
+```
+
+Comfy Router responde `201` con el mismo identificador que cualquier envío en cola. Sigue la solicitud tal como describe [Solicitudes en cola](/es/development/comfy-router/queue#comprobar-el-estado). Guardar no cambia lo que se cobra por la ejecución. Para consultar precios y montos de crédito, ve a [Precios de Comfy Router](https://router.comfy.org/pricing/).
+
+Ten en cuenta estas reglas cuando envíes la opción:
+
+- `persist_outputs` solo acepta `true` o `false`. Cualquier otro valor se rechaza con `400` e `invalid_input`. Omitirlo equivale a `false`.
+- Solo el envío en cola lo acepta. La ruta síncrona, `POST /v2/models/{provider}/{model}`, rechaza `persist_outputs=true` con `400` e `invalid_input` y no ejecuta nada.
+- Un reintento con la misma `Idempotency-Key` debe enviar el mismo valor de `persist_outputs` que el original. Un valor diferente se rechaza con `409`.
+
+## Encuentra las salidas guardadas en tu espacio de trabajo
+
+Router guarda los archivos cuando finaliza la solicitud, en los recursos del espacio de trabajo asociado a tu clave. Cada archivo es un recurso de salida:
+
+- **Nombre**: `output-1`, `output-2`, y así sucesivamente, en el orden en que los archivos aparecen en el resultado, con una extensión que coincide con el archivo, como `output-1.png`.
+- **Etiqueta**: `source:router-api`.
+- **Metadatos**: un objeto `router` con `model`, `request_id` y `output_index`, para que puedas asociar el recurso con su solicitud.
+
+Para listar los archivos guardados, filtra los recursos del espacio de trabajo por esa etiqueta con la API de recursos de Comfy Cloud, usando la misma clave API:
+
+```bash
+curl "https://cloud.comfy.org/api/assets?include_tags=source:router-api" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+El listado devuelve 20 recursos por página de forma predeterminada, más recientes primero. Cuando la respuesta tenga `has_more: true`, solicita la página siguiente agregando `offset` (por ejemplo `&offset=20`, luego `&offset=40`) hasta que `has_more` sea `false`. Puedes aumentar el tamaño de página con `limit`, hasta 500. Las páginas con offset no son una instantánea: si un recurso se elimina mientras avanzas por las páginas, una página posterior se desplaza y puede saltarse uno. Vuelve a listar desde el principio cuando necesites todos los recursos. El listado también incluye archivos guardados por solicitudes anteriores, así que asocia cada recurso con esta solicitud mediante el `request_id` de sus metadatos `router`.
+
+Router guarda como máximo 16 archivos de una solicitud, y cada archivo puede tener hasta 512 MiB. Los recursos guardados no tienen fecha de vencimiento, así que permanecen en el espacio de trabajo hasta que los elimines.
+
+La lectura de estado y el resultado no reportan si la operación de guardado se completó, y no incluyen ID de recursos. Para confirmar el guardado, lista los recursos del espacio de trabajo. El guardado aún puede estar en curso después de que la solicitud indique `COMPLETED`, así que, si ningún recurso contiene el `request_id` de la solicitud justo después de que recojas el resultado, espera y vuelve a listar antes de asumir que hubo un error al guardar. Un guardado fallido no cambia el estado de la solicitud, su cargo ni el resultado que recoges, así que recoge el resultado como de costumbre y descarga los archivos si faltan en el espacio de trabajo.
+
+## Manejar un guardado rechazado
+
+Router comprueba `persist_outputs=true` antes de poner la solicitud en cola, por lo que un envío rechazado no encola nada ni cobra nada:
+
+- **`403` con `persist_outputs_forbidden`**: el espacio de trabajo tiene habilitada la retención de datos cero, por lo que no puede guardar las salidas. Envía de nuevo sin `persist_outputs` para ejecutar la solicitud sin guardar, o pregunta al administrador de tu espacio de trabajo acerca de la configuración de retención del espacio de trabajo.
+- **`503` con `service_unavailable`**: Router aún no pudo confirmar la configuración de retención del espacio de trabajo. Reintenta el envío después de una breve espera.
+
+## Descargar los resultados antes de que venzan sus URL
+
+Las URL de los archivos de un resultado no duran tanto como el resultado en sí. Router copia los archivos de algunos modelos al almacenamiento de Comfy y coloca una URL de Comfy firmada en el resultado. Esa URL dura como máximo 24 horas desde que Router la firma, y 12 horas para algunos modelos, como `minimax/*`. Una URL alojada por el proveedor sigue la expiración del propio proveedor, que puede ser mucho más corta.
+
+En una solicitud en cola, solo puedes recoger un resultado que todavía contiene una URL del proveedor durante 5 minutos después de que la solicitud finaliza. Después de eso, la llamada a collect responde `410` con `result_expired`.
+
+Descarga cada archivo cuando recojas el resultado, en lugar de guardar la URL. [Recursos de resultados](/es/development/comfy-router/reference#recursos-del-resultado) enumera los archivos de qué modelos copia Router y cuánto dura cada URL.
+
+## Saber qué conserva Comfy
+
+Comfy conserva la entrada y el resultado de una solicitud en cola solo durante el tiempo que necesita para ejecutar la solicitud y devolverte el resultado:
+
+- **Entrada y resultado**: Router los conserva durante 24 horas después de que finaliza la solicitud. Después de eso, borra ambos. La lectura de estado sigue respondiendo y la operación de recogida responde `410` con `result_expired`.
+- **Retención cero de datos**: si tu espacio de trabajo tiene la retención cero de datos habilitada, Router borra la entrada de una solicitud en cola cuando la solicitud finaliza. Borra el resultado a partir de los 10 minutos posteriores a la primera vez que lo recojas, o a partir de 1 hora después de que finalice la solicitud si nunca lo recoges. Guarda el resultado de tu lado cuando lo recojas por primera vez.
+- **Recursos guardados**: los archivos que guardaste con `persist_outputs` permanecen en tu espacio de trabajo hasta que los elimines.
