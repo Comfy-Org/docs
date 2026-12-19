@@ -484,7 +484,7 @@ paths:
         '429':
           $ref: '#/components/responses/RouterRateLimited'
         '503':
-          $ref: '#/components/responses/RouterRequestError'
+          $ref: '#/components/responses/RouterResultReadUnavailable'
         '409':
           $ref: '#/components/responses/RouterRequestError'
         '504':
@@ -494,7 +494,7 @@ paths:
   /v2/models/{provider}/{model}/requests/{request_id}/cancel:
     put:
       summary: Ask for one submitted request to be cancelled.
-      description: 'Asks Comfy to stop a request that has not finished. It is a request, not a guarantee, and the `202` says exactly that: `CANCELLATION_REQUESTED` means the ask was accepted, not that the run has stopped. A run already on the wire at a partner may complete anyway - and a partner generation that completes is charged, whether or not anyone collected it - so a caller who needs to know what actually happened reads the status endpoint afterwards, where a cancellation that took effect is `COMPLETED` carrying an `error_type` like every other terminal outcome.'
+      description: Asks Comfy to stop a submitted request. A `202 CANCELLATION_REQUESTED` acknowledges the ask. Poll the request status to learn whether it stopped.
       operationId: cancelRouterModelRequest
       tags:
       - Comfy Router
@@ -516,7 +516,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/RouterQueueCancelResponse'
         '409':
-          description: 'Conflict - `ALREADY_COMPLETED`. The request had already reached a terminal state, so there was nothing to cancel. It is terminal for the ask: retrying it will return the same answer. Whether that terminal state was a success, a failure or an earlier cancellation is not carried here - the status endpoint answers that.'
+          description: Conflict. `ALREADY_COMPLETED` means the request is terminal.
           headers:
             X-Comfy-Request-Id:
               $ref: '#/components/headers/RouterRequestIdHeader'
@@ -524,6 +524,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RouterQueueCancelResponse'
+        '422':
+          $ref: '#/components/responses/RouterQueueCancelInFlight'
         '400':
           $ref: '#/components/responses/RouterRequestError'
         '401':
@@ -1290,7 +1292,7 @@ components:
           allOf:
           - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
           nullable: true
-          description: General configuration such as watermark options. `options.callback_url` and `options.external_task_id` are not supported on Kling 4.0; Comfy Router refuses a request that sets either inside `options`. An explicit null `options` is treated as absent.
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.'
     KlingV4OmniVideoRequest:
       type: object
       description: Request body for a Kling 4.0 omni video generation. The prompt is a `contents` item of type "prompt"; a top-level `prompt` is refused rather than ignored. Up to 15 inputs in total, with at most 10 images, 5 videos, 7 elements and 3 voices. A request with a "feature_video", a "base_video" or a video character element bills at the video-input rate. `settings.resolution` is required, and so is `settings.duration` unless `contents` holds a "base_video", so the request never falls back to Kling's own defaults, which are the most expensive configuration.
@@ -1346,7 +1348,7 @@ components:
           allOf:
           - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
           nullable: true
-          description: General configuration such as watermark options. `options.callback_url` and `options.external_task_id` are not supported on Kling 4.0; Comfy Router refuses a request that sets either inside `options`. An explicit null `options` is treated as absent.
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.'
     KlingV4Text2VideoOptions:
       type: object
       additionalProperties: false
@@ -1421,7 +1423,7 @@ components:
           allOf:
           - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
           nullable: true
-          description: General configuration such as watermark options. `options.callback_url` and `options.external_task_id` are not supported on Kling 4.0; Comfy Router refuses a request that sets either inside `options`. A top-level `callback_url` or `external_task_id` is not part of this schema and is removed before the request reaches Kling. An explicit null `options` is treated as absent, as the /proxy Kling 4.0 check and Kling do.
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent, as the /proxy Kling 4.0 check and Kling do.'
     RouterAsset:
       type: object
       description: One saved output, named by the asset id it was imported as, on `RouterQueueStatusFields.assets`. A convenience over `asset_outputs`, carrying one entry for every output whose `RouterAssetOutput.status` is `saved`, in the same order.
@@ -1656,7 +1658,7 @@ components:
         meaning: The provider rejected the key supplied for this call. It is returned under `401`. Check the key stored for this provider; sending the same key again will be refused the same way. An upstream `403` is the same refusal and is returned as this `401`, with the provider's own status on `X-Comfy-Upstream-Status`. This names the caller's provider key, not the caller's Comfy credential (`unauthorized`, `forbidden`) and not an outage of the provider (`provider_error`). The provider's response body is not included.
       - value: no_output
         tier: request
-        meaning: The model finished without producing the image it was asked for and named no content policy for it, so the request is retryable, and `detail` says whether a retry with the same `Idempotency-Key` runs it again. The provider answered successfully; this is returned under `502` because nothing about the request was wrong, and the same request usually succeeds. `detail` names the model's finish reason when the provider gave one. When no attempt of a synchronous request was billed, the key is released, `detail` says so, and a retry with the same key runs the request again. Otherwise retry with a new `Idempotency-Key`; a retry with the same key does not run the request again. On a queued request a resubmit with the same key can be answered with this stored failure rather than run again, so resubmit with a new key. It is distinct from `content_policy_violation`, which says a retry of the same input is pointless, and from `provider_error`, which says the provider failed. Outside the released case it says nothing about the charge.
+        meaning: The model finished without producing the image it was asked for and named no content policy for it, so the request is retryable, and `detail` says whether a retry with the same `Idempotency-Key` runs it again. The provider answered successfully; this is returned under `502` because nothing about the request was wrong, and the same request usually succeeds. `detail` names the model's finish reason when the provider gave one. When no attempt of a synchronous request was billed, the key is released, `detail` says so, and a retry with the same key runs the request again. Otherwise retry with a new `Idempotency-Key`; a retry with the same key does not run the request again. On a queued request a resubmit with the same key can be answered with this stored failure rather than run again, so resubmit with a new key. Outside the released case this bucket gives no information about the charge.
       - value: persist_outputs_forbidden
         tier: request
         meaning: 'A queued submit asked for `persist_outputs=true` from a workspace that has zero data retention enabled. Saving an output into the workspace would keep it, so such a workspace can never use the option. It is returned under `403`, which it shares with `forbidden` and `not_enabled`: it is not a judgement about the credential and not a rollout state, and it does not clear on its own. Nothing was queued and nothing was charged. Submit again without `persist_outputs` to run the request without saving its output, or ask a workspace admin about the workspace''s retention setting.'
@@ -1858,6 +1860,21 @@ components:
       pattern: ^[a-z0-9]+([._-][a-z0-9]+)*$
       maxLength: 64
       example: bfl
+    RouterQueueCancelInFlightResponse:
+      type: object
+      properties:
+        request_id:
+          $ref: '#/components/schemas/RouterQueueRequestId'
+        status:
+          type: string
+          enum:
+          - IN_FLIGHT
+        detail:
+          type: string
+          description: Why the cancellation was refused.
+      required:
+      - request_id
+      - status
     RouterQueueCancelResponse:
       type: object
       description: The answer to a cancellation ask on the two statuses that describe a request this route resolved - the `202` and the `409`. One body shape across both rather than a success envelope plus an error envelope, because both are the same statement - what cancelling found - and a client that has to parse a different type per status code gains nothing from the split.
@@ -1871,7 +1888,7 @@ components:
       - status
     RouterQueueCancelStatus:
       type: string
-      description: What a cancellation ask found, for the two outcomes that describe a request this route actually resolved. Both are mirrored by the HTTP status, so a client may branch on either.
+      description: The state reported by a cancellation response. `CANCELLATION_REQUESTED` acknowledges the cancellation request. `ALREADY_COMPLETED` reports a terminal request.
       enum:
       - CANCELLATION_REQUESTED
       - ALREADY_COMPLETED
@@ -2219,7 +2236,7 @@ components:
           schema:
             $ref: '#/components/schemas/RouterNativeErrorResponse'
     RouterProviderError:
-      description: The provider's own response could not be turned into a result (`provider_error`). The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`. `X-Comfy-Upstream-Status` carries the provider's own status when Router's typed failure carrier held one; absent, either the failure came with no such status (a poll-transport failure, for example) or this 502 did not come from the provider at all. `Retry-After` is present when the poll leg ended without a verdict on the generation - the generation is still running and will bill on completion, and the `Idempotency-Key` is parked with its handle - and names when a retry with the same key will collect it; it is absent on a terminal provider verdict, which is the one thing that distinguishes the two on the wire.
+      description: For `no_output` (the image model returned no image), use a new `Idempotency-Key` unless `detail` says retrying with the same key runs it again, and for `provider_error` with `Retry-After` reuse the original key to collect the running generation. The body is `RouterErrorResponse` and `X-Comfy-Error-Type` names the bucket. `provider_error` means the provider's response could not be turned into a result. `X-Comfy-Upstream-Status` carries the provider's own status when Router's typed failure carrier held one; absent, either the failure came with no such status (a poll-transport failure, for example) or this 502 did not come from the provider at all. `Retry-After` is present when the poll leg ended without a verdict on the generation - the generation is still running and will bill on completion, and the `Idempotency-Key` is parked with its handle - and names when a retry with the same key will collect it; it is absent on a terminal provider verdict, which is the one thing that distinguishes the two on the wire.
       headers:
         X-Comfy-Error-Type:
           $ref: '#/components/headers/RouterErrorTypeHeader'
@@ -2233,6 +2250,15 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/RouterErrorResponse'
+    RouterQueueCancelInFlight:
+      description: '`IN_FLIGHT`. The request was marked for dispatch and cannot be cancelled. Use the status and result endpoints with the same request ID.'
+      headers:
+        X-Comfy-Request-Id:
+          $ref: '#/components/headers/RouterRequestIdHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RouterQueueCancelInFlightResponse'
     RouterQueueSubmitForbidden:
       description: 'A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report. The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`. On this route `not_enabled` also answers a model whose partner answers a generation directly as bytes: such a model cannot yet be queued, so the submit refuses it and nothing is queued or charged. For that refusal it is the model and not the account that is refused: run such a model on the synchronous route, `POST /v2/models/{provider}/{model}`, instead. The same redirect is given, in `detail`, to a bring-your-own-key request whose credential resolved but that the queue cannot carry. A credential that carries no Comfy workspace is refused `not_enabled` here too, with a `detail` naming the credential, while the synchronous route accepts it. A `persist_outputs=true` submit is refused `not_enabled` while saving outputs is not turned on for this environment, and `persist_outputs_forbidden` from a workspace with zero data retention enabled; the synchronous route does not accept `persist_outputs` at all, so resubmit here without it instead. Any other `not_enabled` or `forbidden` here is refused by the synchronous route the same way, so read `detail` rather than the bucket before re-sending elsewhere.'
       headers:
@@ -2303,6 +2329,19 @@ components:
           $ref: '#/components/headers/RouterRequestIdHeader'
         Retry-After:
           $ref: '#/components/headers/RouterCapacityRetryAfterHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RouterErrorResponse'
+    RouterResultReadUnavailable:
+      description: 'Router could not answer this result read now. The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`. With `Retry-After`, Router was busy returning other large results: the result is kept, nothing more was charged, and a read after the interval returns it. Without `Retry-After`, a service this read depends on could not answer, or the run itself ended `service_unavailable`. The status read tells those two apart.'
+      headers:
+        X-Comfy-Error-Type:
+          $ref: '#/components/headers/RouterErrorTypeHeader'
+        X-Comfy-Request-Id:
+          $ref: '#/components/headers/RouterRequestIdHeader'
+        Retry-After:
+          $ref: '#/components/headers/RouterResultReadRetryAfterHeader'
       content:
         application/json:
           schema:
@@ -2533,7 +2572,7 @@ components:
         type: string
         example: '12.5'
     RouterDroppedParamsHeader:
-      description: 'One JSON-encoded string holding an array of strings - decode it with a JSON parser rather than splitting it on commas, because it is a single string on the wire, not a comma-separated OpenAPI array, and each entry is a sentence carrying commas of its own - present whenever a translation produced this call''s request body and could not express one or more native fields exactly on the provider that served it, naming each dropped field and why, whether the caller asked for that translation with `model_provider` (`strict_mode=false`, the default) or an automatic `fallback_provider` retry ran it. Absent when no translation ran, when translation ran but dropped nothing, and on an error response. On a queued submit it is on the `201` and any same-key replay of it, naming what the `model_provider` leg will drop; the queued status and result responses do not carry it. On a fallback retry it names what that retry''s own translation (into the provider that actually served the call) dropped, never the primary attempt''s. The disclosure is bounded three ways, so that it stays a fixed size rather than one that grows with the request body — some native arrays (`input.media` on the Wan video family) are deliberately uncapped, and entries quote caller-supplied values: at most 64 entries, each at most 300 bytes plus an elision mark, summing to at most 4096 bytes of the encoded header value. Whichever bound binds first wins. Shortening is never silent: an entry cut to the per-entry bound ends in `…`, and when entries are left out entirely a final summarising entry states how many. Treat that count as a lower bound on the fields affected rather than a tally of them: it counts disclosure entries, and a translator may collapse many dropped elements into one entry (the Wan video family''s media groups do exactly that). Entries are also sanitised before publication — a media URL is stripped of its query string, which is what carries its credential — so an entry names the field it dropped rather than reproducing the value verbatim. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry (alongside `Idempotent-Replayed: true`), so a retry carries the same disclosure the original call did rather than reading as a drop-free run. In the one case where the stored headers were too large to keep in full, the record is marked non-replayable and the retry is refused with `409` rather than served without this header - a refusal a caller can act on, where a replay that silently carried no disclosure is the outcome this header exists to prevent.'
+      description: 'One JSON-encoded string holding an array of strings - decode it with a JSON parser rather than splitting it on commas, because it is a single string on the wire, not a comma-separated OpenAPI array, and each entry is a sentence carrying commas of its own - present whenever a translation produced this call''s request body and could not express one or more native fields exactly on the provider that served it, naming each dropped field and why, when the caller asked for that translation with `model_provider` (`strict_mode=false`, the default). An automatic `fallback_provider` retry is made only onto a provider whose translation drops nothing, so it never adds an entry. Absent when no translation ran, when translation ran but dropped nothing, and on an error response. On a queued submit it is on the `201` and any same-key replay of it, naming what the `model_provider` leg will drop; the queued status and result responses do not carry it. The disclosure is bounded three ways, so that it stays a fixed size rather than one that grows with the request body — some native arrays (`input.media` on the Wan video family) are deliberately uncapped, and entries quote caller-supplied values: at most 64 entries, each at most 300 bytes plus an elision mark, summing to at most 4096 bytes of the encoded header value. Whichever bound binds first wins. Shortening is never silent: an entry cut to the per-entry bound ends in `…`, and when entries are left out entirely a final summarising entry states how many. Treat that count as a lower bound on the fields affected rather than a tally of them: it counts disclosure entries, and a translator may collapse many dropped elements into one entry (the Wan video family''s media groups do exactly that). Entries are also sanitised before publication — a media URL is stripped of its query string, which is what carries its credential — so an entry names the field it dropped rather than reproducing the value verbatim. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry (alongside `Idempotent-Replayed: true`), so a retry carries the same disclosure the original call did rather than reading as a drop-free run. In the one case where the stored headers were too large to keep in full, the record is marked non-replayable and the retry is refused with `409` rather than served without this header - a refusal a caller can act on, where a replay that silently carried no disclosure is the outcome this header exists to prevent.'
       required: false
       schema:
         type: string
@@ -2564,7 +2603,7 @@ components:
         minimum: 1
         example: 90
     RouterFallbackProviderHeader:
-      description: 'Present, naming the provider, only when `fallback_provider` actually retried this call against a second provider and that retry succeeded - the provider that ultimately served the call, never one that was attempted and also failed. Absent when the primary attempt itself succeeded, and absent on an error response. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry (alongside `Idempotent-Replayed: true`), so a retry names the same provider the original call did rather than reading as an unsubstituted run. In the one case where the stored headers were too large to keep in full, the record is marked non-replayable and the retry is refused with `409` rather than served without this header, so a same-key retry never reads as an unsubstituted run either way. When the caller named no `model_provider`, Comfy Router selected the serving provider, and this header - while still present so a caller can detect the substitution - may read `comfy`, meaning Comfy Router chose the leg, rather than a specific provider name. See `fallback_provider` for the retry policy this discloses.'
+      description: 'Present, naming the provider, only when `fallback_provider` actually retried this call against a second provider and that retry succeeded - the provider that ultimately served the call, never one that was attempted and also failed - or when a provider''s own proxy-level cascade (the `vertexai` Gemini chain) served it from a fallback rung, named by that rung (for example `secondary-gcp`). Absent when the primary attempt itself succeeded, and absent on an error response. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry (alongside `Idempotent-Replayed: true`), so a retry names the same provider the original call did rather than reading as an unsubstituted run. In the one case where the stored headers were too large to keep in full, the record is marked non-replayable and the retry is refused with `409` rather than served without this header, so a same-key retry never reads as an unsubstituted run either way. When the caller named no `model_provider`, Comfy Router selected the serving provider, and this header - while still present so a caller can detect the substitution - may read `comfy`, meaning Comfy Router chose the leg, rather than a specific provider name. See `fallback_provider` for the retry policy this discloses.'
       required: false
       schema:
         type: string
@@ -2583,7 +2622,7 @@ components:
         - nosniff
         example: nosniff
     RouterProviderHeader:
-      description: The provider of the Router leg that served this call, present on every successful run response - the provider Comfy Router chose to serve a call that named no `model_provider` (the model's own, or another Comfy routed it to), the alternate provider `model_provider` named, or the provider a `fallback_provider` retry landed on (which `X-Comfy-Router-Fallback-Provider` also names, only in that case) - which is the leg Router dispatched to and not necessarily the vendor that produced the output, since a proxy-level cascade inside a native leg (the `vertexai` Gemini image chain, for one) can hand the call to a different vendor that no header names. When the caller named no `model_provider` at all, Comfy Router selected the serving provider, and the value may be `comfy` - meaning Comfy Router chose the leg - rather than a specific provider name, so a caller that named no provider should not read this value as identifying one vendor. Also present on the `202` of a run handed to the queue, where it names the leg the call was queued on, under the same rule. Absent on an error response. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry; a retry of a call recorded before this header existed carries none, and a record written before the value was `comfy` replays its original value.
+      description: The provider of the Router leg that served this call, present on every successful run response - the provider Comfy Router chose to serve a call that named no `model_provider` (the model's own, or another Comfy routed it to), the alternate provider `model_provider` named, or the provider a `fallback_provider` retry landed on (which `X-Comfy-Router-Fallback-Provider` also names, only in that case) - which is the leg Router dispatched to and not necessarily the vendor that produced the output, since a proxy-level cascade inside a native leg (the `vertexai` Gemini image chain, for one) can hand the call to a different vendor, which `X-Comfy-Router-Fallback-Provider` then names. When the caller named no `model_provider` at all, Comfy Router selected the serving provider, and the value may be `comfy` - meaning Comfy Router chose the leg - rather than a specific provider name, so a caller that named no provider should not read this value as identifying one vendor. Also present on the `202` of a run handed to the queue, where it names the leg the call was queued on, under the same rule. Absent on an error response. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry; a retry of a call recorded before this header existed carries none, and a record written before the value was `comfy` replays its original value.
       required: false
       schema:
         type: string
@@ -2621,6 +2660,13 @@ components:
         type: string
         format: uuid
         example: 6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21
+    RouterResultReadRetryAfterHeader:
+      description: Seconds to wait before you read this result again. It is sent only on a `503` that refused the read because Router was busy returning other large results. The result is kept and nothing more was charged, so read it again after the interval. A `503` that carries it is never the run's own terminal outcome. It is absent on every other `503`.
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        example: 10
     RouterRetryAfterHeader:
       description: 'Seconds to wait before retrying the same request with the same `Idempotency-Key`. It is set on the three answers such a retry can actually collect from: a `409` carrying `error_type: concurrency_limit_exceeded`, where the original call for that key is still running; a `deadline_exceeded` `504`, where Comfy stopped holding the connection but still holds a handle to a generation the provider is running; and a `provider_error` `502` whose poll leg ended without a verdict on the generation, where the key is parked with that same handle. A retry after the `502` or the `504` normally collects, or is told to use a new key, rather than dispatching a second generation; the one exception is a `502` whose park itself failed (the reservation was gone, or the park write errored), which leaves no handle to collect and lets a same-key retry dispatch and bill a fresh generation. In every case the value is the interval Router itself would wait before asking again, which is the one honest number this route has for "ask again later". On an unkeyed call there is no handle to collect and the value is only a pacing hint. Absent when there is nothing to collect: a bound that expired before the provider accepted anything, or a `409` that refuses the key outright instead of asking the caller to wait.'
       required: false
