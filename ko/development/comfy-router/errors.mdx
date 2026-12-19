@@ -2,27 +2,31 @@
 title: "Comfy Router 오류 및 재시도"
 sidebarTitle: "오류 및 재시도"
 description: "Comfy Router 오류 응답과 검증 세부 정보를 확인하고, 동일한 Idempotency-Key로 재시도하며, 타임아웃 이후 복구하는 방법을 설명합니다."
-translationSourceHash: c139ced2
+translationSourceHash: 2b06a13c
 translationFrom: development/comfy-router/errors.mdx
 translationBlockHashes:
-  "_intro": c6490339
-  "Read errors defensively": 65a4930f
-  "Validation errors": 24eacd50
-  "Retry safely": e9469646
-  "Retry outcomes": fee9ba06
-  "Timeouts and collection": cb83f8f6
-  "Next": 2ae95bd4
+  "_intro": 8a3c6a26
+  "Read an error response": 9946c264
+  "Decide whether to retry": 101d8978
+  "Fix authentication and access errors": a9b2226a
+  "Handle content policy refusals": ba761f15
+  "Fix validation errors": 44c6673c
+  "Retry safely": 8c4ebf0f
+  "Set your client timeout and recover after a timeout": 9de7ca48
+  "Handle rate and concurrency limits": 649bca07
+  "Next": 6b763cc3
 ---
 
-실패한 Router 호출은 HTTP 상태, `X-Comfy-Error-Type`의 오류 버킷, `X-Comfy-Request-Id`의 요청 ID를 함께 전달합니다. 재시도 여부를 결정하기 이전에 이 세 가지와 함께 전송한 `Idempotency-Key`를 보관하세요.
+Router 호출이 실패하면 응답은 실패 이유와 재시도가 성공할 수 있는지 알려 줍니다. HTTP 상태, `X-Comfy-Error-Type` 헤더의 오류 버킷, 그리고 `X-Comfy-Request-Id`의 요청 ID가 그것입니다. 재시도는 두 번째 생성을 시작하고 과금할 수도 있으므로, 재시도 여부만큼이나 재시도하는 방식도 중요합니다. 먼저 오류를 읽고, 아래 표에서 버킷을 확인한 다음, 버킷이 재시도에 도움이 될 수 있다고 알려 줄 때만 동일한 `Idempotency-Key`로 재시도하세요.
 
-## 오류를 방어적으로 읽기
+## 오류 응답 읽기
 
-실패한 요청은 프록시의 HTML 오류 페이지, 잘린 JSON 또는 일반 텍스트를 반환할 수 있습니다. JSON 파싱 오류 때문에 HTTP 상태나 요청 ID가 가려지도록 두지 마세요. 아래 헬퍼는 Python에서는 `httpx.Response`를, TypeScript에서는 Fetch `Response`를 사용합니다. SDK는 일반적인 SDK 호출에 대해 이미 오류 필드를 노출합니다.
+모든 Router 오류는 `X-Comfy-Error-Type`에 버킷을, `X-Comfy-Request-Id`에 요청 ID를 담고 있습니다. 대부분의 오류는 `detail` 문자열과 동일한 `error_type`이 포함된 JSON 본문을 가집니다. `422`는 대신 `detail[]` 배열을 가지며 본문에 `error_type`이 없으므로 헤더에서 버킷을 읽으세요. 요청 ID를 보관하세요: 고객 지원 문의 시 포함하세요.
+
+실패한 요청은 프록시의 HTML 오류 페이지, 잘린 JSON 또는 일반 텍스트를 반환할 수 있습니다. JSON 파싱 오류가 HTTP 상태나 요청 ID를 가리지 않도록 하세요. 이 헬퍼들은 원시 HTTP 응답을 방어적으로 읽습니다. 각 탭은 동일한 헬퍼를 다른 언어로 표현한 것이므로 사용하는 언어를 선택하세요.
 
 <CodeGroup>
-
-```python
+```python Python
 def read_router_error(response):
     body = None
     if response.headers.get("content-type", "").startswith("application/json"):
@@ -41,7 +45,7 @@ def read_router_error(response):
     }
 ```
 
-```typescript
+```typescript TypeScript
 async function readRouterError(response: Response) {
   let body: unknown;
   try {
@@ -63,97 +67,207 @@ async function readRouterError(response: Response) {
 }
 ```
 
-```swift
-// Package.swift에 추가:
-//   .package(url: "https://github.com/Comfy-Org/comfy-swift-sdk.git", from: "0.5.0")
-import ComfySwiftSDK
-
-// SDK가 응답을 방어적으로 읽어 줍니다. Router 실패는 HTTP 상태, 요청 ID, 오류 버킷과
-// 함께 ComfyError.router로 throw되며, 필드별 검증 상세 정보도 이미 추출되어
-// 있습니다. 본문이 HTML 오류 페이지이거나 잘린 JSON이더라도 마찬가지입니다.
-// client.models 호출 어디에서든 이를 잡을 수 있습니다.
-struct RouterErrorInfo {
-    let status: Int
-    let requestId: String?
-    let errorType: String
-    let message: String
-    let validation: [RouterValidationErrorDetail]
-}
-
-// `client.models.run`은 `async throws`이므로 타입이 없는 `catch`는 `Error`를 바인딩합니다.
-// 잡힌 값을 그대로 전달할 수 있도록 여기서는 `Error`를 받습니다.
-func readRouterError(_ error: Error) -> RouterErrorInfo? {
-    guard let comfyError = error as? ComfyError,
-          case .router(let router) = comfyError else { return nil }
-    return RouterErrorInfo(
-        status: router.httpStatus,
-        requestId: router.requestId,
-        errorType: router.errorType.rawValue,
-        message: router.detail,
-        validation: router.validationErrors
-    )
-}
-```
-
 </CodeGroup>
 
-## 검증 오류
+Router는 버킷을 추가할 수 있습니다. 알 수 없는 버킷은 조치를 결정할 때 `internal_error`로 취급하고, 로그에는 원본 값을 보관하세요.
 
-Router `422`는 공급자 호출 이전에 유효성 검사가 실패했음을 의미하며, 과금되지 않습니다. 본문에는 `detail[]` 배열이 있고, 거부된 필드마다 항목이 하나씩 있습니다. 오류 카테고리는 본문이 아니라 `X-Comfy-Error-Type`에 있습니다. 예를 들어:
+## 재시도 여부 결정
+
+각 버킷은 같은 요청이 나중에 성공할 수 있는지 알려 줍니다. `X-Comfy-Error-Type`에서 버킷을 찾은 다음 해당 행을 따르세요. "같은 키"는 실패한 호출과 함께 보낸 `Idempotency-Key`를 의미합니다.
+
+| 버킷 | 상태 | 재시도? | 수행할 작업 |
+| --- | --- | --- | --- |
+| `invalid_input` | `400`, `413`, `422` 또는 `409` | 아니요 | 요청을 수정하세요. `409`인 경우 [같은 키로 재시도했을 때의 응답](#동일-키-재시도에-대한-응답-읽기)을 읽어 보세요. |
+| `content_policy_violation` | `400` | 동일한 입력으로는 불가 | 프롬프트나 입력을 변경하세요. [콘텐츠 정책 거부](#콘텐츠-정책-거부-처리)를 참고하세요. |
+| `unauthorized` | `401` | 아니요 | 유효한 Comfy API 키를 보내세요. [인증 오류](#인증-및-접근-오류-해결)를 참고하세요. |
+| `byok_credential_rejected` | `401` | 아니요 | 이 공급자에 저장된 공급자 키를 수정하세요. |
+| `insufficient_credits` | `402` | 크레딧 추가 이후 | 크레딧을 추가한 다음 같은 키를 다시 보내세요. |
+| `budget_exceeded` | `402` | 예산이 재설정되거나 증액된 이후 | `budget.resets_at`의 재설정 시간까지 기다리거나 예산을 증액하세요. |
+| `forbidden` | `403` | 아니요 | 계정 또는 워크스페이스에서 이 모델이나 공급자를 사용할 수 없을 수 있습니다. |
+| `not_enabled` | `403` | 아니요 | 원인은 `detail`에서 확인하세요. |
+| `persist_outputs_forbidden` | `403` | 아니요 | `persist_outputs` 없이 다시 제출하세요. |
+| `model_not_found` | `404` | 아니요 | 모델 ID를 수정하세요. `detail`은 최대 세 개의 모델을 제안하거나 종료된 모델의 후속 모델을 알려 줍니다. |
+| `request_not_found` | `404` | 아니요 | `request_id`와 URL의 모델을 확인하세요. |
+| `cancelled` | `409` | 아니요 | 새 요청을 제출하세요. |
+| `result_expired` | `410` | 아니요 | 새 요청을 제출하세요. |
+| `concurrency_limit_exceeded` | `429` 또는 `409` | 예 | `429`인 경우 호출 중 하나가 완료되면 재시도하세요. `409`인 경우 `Retry-After`만큼 기다린 다음 같은 키를 보내세요. |
+| `rate_limited` | `429` | 예 | `Retry-After`초만큼 기다리세요. |
+| `queue_backlog_full` | `429` | 예 | 대기 중인 요청 중 일부가 완료되면 다시 제출하세요. |
+| `internal_error` | `500` | 예 | 같은 키로 재시도하세요. 지원팀을 위해 요청 ID를 보관하세요. |
+| `provider_error` | `502` | `detail` 참고 | `Retry-After`가 있으면 기다린 후 같은 키를 보내 생성 결과를 수집하세요. |
+| `no_output` | `502` | 예 | `detail`에 같은 키를 보내야 하는지 새 키를 보내야 하는지 나와 있습니다. |
+| `budget_check_unavailable` | `503` | 예 | `Retry-After`만큼 기다린 다음 같은 요청을 보내세요. |
+| `service_unavailable` | `503` | 예 | 백오프로 재시도하거나, `Retry-After`가 있으면 그 시간 이후에 재시도하세요. |
+| `deadline_exceeded` | `504` | 예 | 같은 요청과 키를 보내세요. [타임아웃](#클라이언트-시간-제한을-설정하고-시간-초과-후-복구하기)을 참고하세요. |
+| `provider_timeout` | `504` | 예 | 공급자의 시간이 초과되었습니다. 같은 키로 재시도하세요. |
+| `queue_timeout` | `504` | 아니요 | 대기 중이던 요청이 시작되지 않았습니다. 새 요청을 제출하세요. |
+
+이 버킷들은 같은 요청이 매번 동일한 방식으로 실패함을 의미하므로, 변경하지 않고 재시도하지 마세요:
+
+- **요청 수정**: `invalid_input`, `model_not_found`, `request_not_found`. 본문이나 ID를 수정한 다음 같은 키를 다시 보내세요. Router가 공급자를 호출하기 전에 발생시키는 거부는 키를 해제하므로 수정된 요청이 실행됩니다.
+- **자격 증명 수정**: `unauthorized`, `byok_credential_rejected`, `forbidden`.
+- **설정 변경**: `not_enabled`와 `persist_outputs_forbidden`은 타이밍이 아니라 계정, 모델 또는 경로에 따라 달라집니다.
+- **워크스페이스에 자금 충당**: `insufficient_credits`와 `budget_exceeded`는 워크스페이스에 다시 크레딧이나 예산이 생겨야만 해소됩니다. 크레딧 추가는 [결제](/ko/development/comfy-router/billing)에서 다룹니다.
+- **처음부터 다시 시작**: `cancelled`, `result_expired`, `queue_timeout`은 대기 중인 요청을 완전히 종료합니다. 새 요청은 새 실행입니다.
+- **입력 변경**: `content_policy_violation`은 `detail`에서 공급자가 생성된 출력을 거부했다고 알려 주지 않는 한 같은 입력을 다시 거부합니다.
+
+이 버킷들은 저절로 해소될 수 있으므로 재시도하세요:
+
+- **명시된 시간만큼 대기**: `rate_limited`, `budget_check_unavailable`, 그리고 `Retry-After`를 포함한 `503`. `Retry-After`초 후에 요청을 다시 보내세요.
+- **자신의 작업이 완료될 때까지 대기**: `429`의 `concurrency_limit_exceeded`는 진행 중인 호출 하나가 완료되면 해소되고, `queue_backlog_full`은 대기 중인 요청이 완료되면서 해소됩니다.
+- **실행 중인 생성 작업 수집**: `deadline_exceeded`, `409`의 `concurrency_limit_exceeded`, `Retry-After`가 있는 `provider_error`. `Retry-After` 이후에 같은 키로 같은 요청을 보내세요.
+- **백오프로 재시도**: `service_unavailable`, `provider_timeout`, `internal_error`, `no_output`.
+
+실패한 호출에 요금이 청구되었는지는 재시도 여부가 아니라 호출이 어떻게 종료되었는지에 따라 달라집니다. 재시도하기 전에 [실패한 호출에 요금이 청구되었는지 확인](/ko/development/comfy-router/billing#실패한-호출에-요금이-청구되었는지-확인)하세요.
+
+### 동일한 상태 코드를 공유하는 버킷 구분하기
+
+여러 상태가 하나 이상의 버킷에 공유되며, 버킷마다 대응 방법이 다릅니다. 상태 코드만 보지 말고 `X-Comfy-Error-Type`을 읽으세요:
+
+| 상태 | 버킷 | 의미 | 수행할 작업 |
+| --- | --- | --- | --- |
+| `401` | `unauthorized` | Router가 Comfy 자격 증명을 수락하지 않았습니다. | Comfy API 키를 수정하세요. |
+| `401` | `byok_credential_rejected` | 공급자가 직접 보유한 공급자 키를 거부했습니다. | 해당 공급자에 저장된 키를 수정하세요. |
+| `403` | `forbidden` | 자격 증명에 이 모델이나 공급자를 사용할 권한이 없습니다. | 재시도하지 마세요. 다른 모델이나 공급자를 선택하세요. |
+| `403` | `not_enabled` | 이 호출에 대해 Router, 모델 또는 옵션이 활성화되어 있지 않습니다. | 재시도하지 마세요. `detail`을 읽어 보세요. |
+| `409` | `concurrency_limit_exceeded` | 이 키의 원본 호출이 아직 실행 중입니다. | `Retry-After`만큼 기다린 다음 같은 키를 보내세요. |
+| `409` | `invalid_input` | 이 키로는 이 요청을 처리할 수 없습니다. | 새 키를 사용하거나 `detail`을 읽어 보세요. |
+| `429` | `concurrency_limit_exceeded` | 허용된 만큼의 동시 실행 용량을 모두 점유하고 있습니다. | 호출 중 하나가 완료되면 재시도하세요. || `429` | `rate_limited` | 요청 허용량을 모두 사용했거나 공급자가 호출을 제한했습니다. | `Retry-After`를 기다리세요. |
+| `502` | `provider_error` | 공급자의 응답을 결과로 읽을 수 없었습니다. | `Retry-After`가 있으면 대기 후 같은 키로 다시 보내세요. |
+| `502` | `no_output` | 모델이 이미지를 생성하지 않고 완료되었습니다. | 재시도하세요. `detail`에 사용할 키가 나와 있습니다. |
+| `504` | `deadline_exceeded` | Router가 자체 시간 제한에 도달하여 대기를 중단했습니다. | 같은 요청과 키를 보내세요. |
+| `504` | `provider_timeout` | 공급자의 시간이 초과되었습니다. | 같은 키로 다시 시도하세요. |
+| `504` | `queue_timeout` | 대기 중인 요청이 시작되기까지 너무 오래 기다렸습니다. | 새 요청을 제출하세요. |
+
+`400`, `422`, `504`에서는 `X-Comfy-Upstream-Status`가 누가 응답했는지 알려 줍니다. `X-Comfy-Upstream-Status`가 있으면 그 값은 공급자 자체의 상태이므로, 공급자가 호출을 거부했거나 시간이 초과된 것입니다. 헤더가 없으면 Router가 자체적으로 응답한 것입니다.
+
+## 인증 및 접근 오류 해결
+
+Router는 공급자를 호출하기 전에 자격 증명을 확인하므로, 인증 오류가 발생하면 아무것도 실행되지 않았고 아무것도 청구되지 않았다는 뜻입니다. `GET /v2/models`로 카탈로그를 조회하면 크레딧을 소모하지 않으므로 무료로 키를 확인할 수 있습니다:
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" https://api.comfy.org/v2/models \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Router가 키를 수락하면 `200`, 수락하지 않으면 `401`을 출력합니다.
+
+`401`은 두 가지 경우 중 하나입니다:
+
+- **`unauthorized`**: 요청에 Comfy 자격 증명이 없었거나 Router가 이를 수락하지 않았습니다. `COMFY_API_KEY`에 전체 키가 들어 있는지, 그리고 `X-API-Key` 또는 `Authorization: Bearer`로 전송하는지 확인하세요. 유효한 자격 증명 없이 `Idempotency-Key`를 보내는 요청도 이 오류를 받습니다.
+- **`byok_credential_rejected`**: 호출이 사용자의 자체 공급자 키로 실행되었고, 공급자가 이를 거부했습니다. 같은 키를 다시 보내도 같은 방식으로 실패합니다. 해당 공급자에 저장된 키를 확인하세요. 공급자 자체 상태(`401` 또는 `403`)는 `X-Comfy-Upstream-Status`에 있으며, 공급자의 응답 본문은 포함되지 않습니다.
+
+`403`은 Router가 사용자가 누구인지 알고 있지만 이 호출을 실행하지 않는다는 뜻입니다. `X-Comfy-Error-Type`을 읽은 다음 `detail`을 확인하세요:
+
+- **`forbidden`**: 계정 또는 워크스페이스에 이 호출이 허용되지 않았습니다. 재시도하지 마세요. `detail`에 원인이 나옵니다:
+  - "Partner node access is disabled for this account."는 계정이 파트너 호출에서 차단되었음을 뜻합니다.
+  - "This workspace's partner-provider policy does not allow this provider."는 워크스페이스가 해당 공급자를 차단했음을 뜻합니다.
+- **`not_enabled`**: Router 또는 이 모델이 이 호출에 대해 활성화되어 있지 않습니다. 동기 경로에서는 `detail`이 해당 원인을 알려 줍니다: Router가 꺼져 있음, `model_provider`에 지정한 공급자가 사용자에게 활성화되어 있지 않음, 모델이 [대기 중 전달](/ko/development/comfy-router/queue)을 통해서만 실행됨, 또는 Router가 아직 해당 모델을 실행할 수 없음. 재시도하지 말고, 이를 장애로 간주하지 마세요.
+- **`persist_outputs_forbidden`**: 대기 중 제출이 데이터 보존 기간이 0인 워크스페이스의 출력을 저장하도록 요청했습니다. [출력 저장](/ko/development/comfy-router/save-outputs)을 참조하세요.
+
+## 콘텐츠 정책 거부 처리
+
+프롬프트나 참조 미디어가 공급자의 정책을 위반하거나 공급자가 모델이 생성한 출력을 거부할 때, 공급자는 콘텐츠 정책을 이유로 요청을 거부합니다. Router는 `400`과 `content_policy_violation`을 반환합니다. 재시도가 성공할 수 있는지는 두 경우 중 무엇이 발생했는지에 따라 달라집니다:
+
+- **입력이 거부된 경우**: `detail`에는 "The request was refused by the model's content policy. Retrying the same input will not succeed."라고 표시됩니다. 다시 보내기 전에 프롬프트나 참조 미디어를 변경하세요.
+- **생성된 출력이 거부된 경우**: 동기 경로에서는 `detail`에 공급자가 모델의 생성된 출력을 거부했으며 동일한 입력이 성공할 수도 있다고 표시됩니다. 변경된 프롬프트나 참조 미디어는 성공할 수 있으며, 일부 공급자의 경우 동일한 입력도 성공할 수 있습니다.
+
+  <Warning>
+    새 `Idempotency-Key`는 새 생성을 시작하며, 생성이 완료되면 과금됩니다.
+  </Warning>
+
+  새 `Idempotency-Key`로 재시도하세요.
+
+공급자가 거부한 대상을 명시하면 `X-Comfy-Refusal-Subject` 헤더와 본문의 `refusal_subject` 필드에 어느 쪽의 어떤 미디어인지(예: `input_text` 또는 `output_video`)가 나타납니다.
+
+활성화된 경우, 공급자가 거부 이유를 명시하면 `X-Comfy-Refusal-Category` 헤더와 본문의 `refusal_category` 필드에 `real_person`, `copyright`, `sexual`, `violence` 또는 `minor_safety` 중 하나로 해당 이유가 나타나며, `detail`은 보통 그 이유를 밝히는 문장으로 끝납니다(이유는 `detail`이 아니라 해당 필드에서 읽으세요). 이유를 명시하지 않은 거부와 대기 중인 요청의 결과에서는 둘 다 존재하지 않습니다.
+
+콘텐츠 정책 거부는 공급자에게 도달한 호출에서 비롯되므로 Router는 이를 사용자의 `Idempotency-Key`에 기록합니다. 동일한 키로 재시도하면 같은 거부가 반환됩니다. 변경된 입력은 새 키로 보내세요.
+
+거부에 요금이 청구되는지는 모델에 따라 다릅니다. [요금 청구](/ko/development/comfy-router/billing#정책-거부에-요금이-부과되는지-확인) 문서에서 설명하듯이 호출하기 전에 모델의 `billing.charges_on_policy_rejection`을 확인하세요. 모델별 가격은 [router.comfy.org/pricing](https://router.comfy.org/pricing/)에 있습니다.
+
+<span id="validation-errors" />
+
+## 검증 오류 수정
+
+Router `422`는 Router가 공급자를 호출하기 전에 모델의 입력 스키마에 대해 본문을 거부했다는 뜻입니다. 요금이 청구되지 않으며 `Idempotency-Key`를 해제하므로, 수정된 본문을 같은 키로 다시 보내세요. 응답 본문에는 거부된 필드마다 하나의 항목이 담긴 `detail[]` 배열이 있습니다. 버킷은 본문이 아니라 `X-Comfy-Error-Type`에 있는 `invalid_input`입니다. 예:
 
 ```json
 {"detail": [{"loc": ["body", "prompt"], "msg": "Field required", "type": "missing"}]}
 ```
 
-이것은 예시 형태입니다. 관대한 입력 스키마를 가진 모델은 누락된 필드를 Router `422`로 반환하는 대신 공급자에게 전달할 수 있습니다.
-
 | 필드 | 의미 |
 | --- | --- |
-| `loc` | 거부된 필드의 경로이며, 가장 바깥쪽 세그먼트가 먼저 옵니다. |
-| `msg` | 사람이 읽을 수 있는 실패 사유입니다. |
-| `type` | 공급자별 사유로, `missing`, `greater_than`, `image_too_small` 등이 있습니다. |
-| `ctx` | 해당 공급자 오류에 대한 선택적 경계값 또는 추가 데이터입니다. |
+| `loc` | 거부된 필드의 경로이며 가장 바깥쪽 세그먼트가 먼저입니다. |
+| `msg` | 실패에 대한 사람이 읽을 수 있는 사유입니다. |
+| `type` | `missing`, `greater_than`, `image_too_small` 등과 같은 구체적인 사유입니다. |
+| `ctx` | 해당 사유에 관해 공급자가 보낸 선택적 추가 데이터입니다. |
 
-`400`은 이러한 필드별 검증 본문이 아니라 잘못된 커서 같은 요청 수준의 문제를 나타냅니다. [오류 레퍼런스](/ko/development/comfy-router/reference#오류-버킷)는 지원되는 카테고리를 나열합니다. 알 수 없는 카테고리는 제어 흐름상 `internal_error`로 취급하되, 진단을 위해 원본 값은 유지하세요. 새로운 오류 값을 곧바로 거부하지 말고, 예측된 오류 카테고리가 이미 발생하는 것처럼 구현하지 마세요.
+작성된 입력 스키마가 없는 모델은 모든 JSON 객체를 허용하므로, Router는 자체 `422`를 반환하는 대신 누락된 필드가 있는 본문을 공급자에게 전달합니다. 공급자 자체가 본문을 거부하면 해당 `422`에 `X-Comfy-Upstream-Status`가 포함됩니다. 이는 공급자에게까지 도달한 요청이므로 Router가 이를 귀하의 키에 기록합니다. 수정된 본문을 새 키로 보내세요.
+
+`invalid_input`이 포함된 `400`은 특정 필드가 아니라 잘못된 형식의 본문이나 페이지네이션 커서처럼 요청 전체의 문제를 설명합니다.
 
 ## 안전하게 재시도
 
-**전송 이전**에 모델 ID 및 요청 본문과 함께 키를 영구 저장하세요. 해당 논리적 호출의 모든 시도에서 이 키를 재사용하세요. Router는 응답에서 `Idempotency-Key`를 반환하지 않습니다. Python SDK는 발생한 예외에 키를 포함합니다. TypeScript에서는 직접 제공한 키를 보관하세요.
+<Warning>
+  호출 시간이 초과되었거나 연결이 끊어졌다고 해서 새 키를 생성하지 마세요. 공급자가 이미 생성을 수락한 경우, 새 키는 두 번째 실행과 두 번째 청구를 시작할 수 있습니다. 원본 호출을 복구할 수 없다는 것을 알 때까지 동일한 키를 재사용하세요.
+</Warning>
 
-키는 자격 증명이 지닌 워크스페이스 내에서 공유되며, 워크스페이스가 없으면 사용자 범위로 지정됩니다. 해당 범위 전체에서 고유한 UUID를 사용하고 동일한 자격 증명으로 재시도하세요. 다른 워크스페이스 멤버의 키를 재사용하면 그 멤버가 기록한 결과가 반환되거나 충돌이 발생할 수 있습니다. 자격 증명을 변경하면 별도의 과금되는 호출이 시작될 수 있습니다.
+`Idempotency-Key`를 사용하면 하나의 논리적 호출을 두 번 비용을 지불하지 않고 재시도할 수 있습니다: Router는 키에 대해 최대 한 번만 과금합니다. 키가 없으면 모든 재시도는 새로운 실행이자 새로운 청구입니다.
 
-Router는 키가 지정된 응답 또는 컬렉션 상태를 24시간 동안 보관합니다. 재시도해도 새로운 보관 기간이 시작되지 않습니다. 해당 상태가 만료되면 이전 키로 결과를 복구하거나 새로운 디스패치를 방지할 수 있다고 기대하지 마세요. 또한 키는 만료된 자산 URL을 다시 사용할 수 있게 해주지 않습니다.
+1. 호출에 사용할 UUID를 생성하세요. 키는 최대 255자까지 가능합니다.
+2. 전송하기 전에 모델 ID 및 요청 본문과 함께 저장하세요.
+3. `Idempotency-Key`로 전송하고 해당 호출의 모든 재시도에서 재사용하세요.
 
-## 재시도 결과
+Router는 응답에서 키를 절대 반환하지 않으므로, 저장하지 않은 키로는 과금된 생성 결과를 수집할 수 없습니다.
 
-| 상태 | 분류 | 의미 | 대처 방법 |
+키는 자격 증명이 속한 워크스페이스 내에서 공유되거나, 자격 증명에 워크스페이스가 없는 경우 사용자 범위로 지정됩니다. 워크스페이스 전체에서 각 키를 고유하게 만들고, 시작할 때 사용한 자격 증명으로 재시도하세요. 다른 워크스페이스 멤버가 키를 재사용하면 기록된 결과를 받거나, 요청이 다르면 `409`를 받습니다. 다른 자격 증명으로 재시도하면 다른 범위에 속할 수 있으며, 그 범위에서 실행되고 다시 과금됩니다.
+
+Router는 첫 요청부터 24시간 동안 키의 기록을 보관하며, 재시도해도 해당 기간이 재시작되지 않습니다. 만료 이후에는 이전 키로 더 이상 결과를 복구하거나 새 실행을 방지할 수 없습니다.
+
+<span id="retry-outcomes" />
+
+### 동일 키 재시도에 대한 응답 읽기
+
+동일한 키로 재시도하면 다음 응답 중 하나를 받습니다. 다른 응답은 [재시도 여부 결정](#재시도-여부-결정)의 해당 버킷 행을 따릅니다.
+
+| 상태 | 버킷 | 의미 | 수행할 작업 |
 | --- | --- | --- | --- |
-| `200` | `Idempotent-Replayed: true` 헤더 | Router가 결과를 재생했거나 수집된 생성을 반환했습니다. | 결과를 사용하세요. 재생은 두 번째 Comfy 과금이 아닙니다. |
-| `409` | `concurrency_limit_exceeded` | 해당 키의 원본 호출이 아직 실행 중입니다. | `Retry-After`만큼 기다린 후 같은 키로 다시 보내세요. |
-| `504` | `deadline_exceeded`, `Retry-After` 포함 | Router가 수락된 공급자 작업에 대한 핸들을 보유하고 있습니다. | 명시된 간격만큼 기다린 뒤 동일한 요청과 키를 다시 보내 수집하세요. 아직 실행 중일 수 있습니다. |
-| `429` | `rate_limited` | 요청 허용량이 소진되었습니다. | `Retry-After`만큼 기다린 후 같은 키로 재시도하세요. |
-| `429` | `concurrency_limit_exceeded` | 동시 호출 또는 확정 지출 한도가 요청을 거부했습니다. | 동시성을 줄이고 같은 키로 재시도하세요. 지출 헤더를 확인하세요. |
-| `409` | `invalid_input` | 요청이 해당 키의 원본 요청과 다르거나, 그 기록을 재생할 수 없습니다. | 충돌을 확인하세요. 원본 요청이 변경되었다면 복원하세요. 새롭게 과금될 수 있는 호출을 의도한 경우에만 새 키를 시작하세요. |
-| `400` | `invalid_input`, `persist_outputs` 전송 이후 | 동기 라우트에 `persist_outputs=true`가 전송되었거나, 값이 `true` 또는 `false`가 아니었습니다. 아무것도 실행되지 않았습니다. | [대기 중 제출](/ko/development/comfy-router/queue#출력을-워크스페이스에-저장)에서만 `persist_outputs=true`를 보내거나, 해당 항목을 제거하세요. |
-| `403` | `not_enabled`, `persist_outputs=true` 전송 이후 | 이 환경에서 출력 저장이 켜져 있지 않거나, 모델 또는 자격 증명이 실행 대기열을 전혀 사용할 수 없습니다. 대기열에 등록되거나 과금되는 것은 없습니다. | `detail`을 읽으세요. 저장이 꺼져 있다면 해당 플래그 없이 다시 제출하세요. 워크스페이스가 없는 레거시 키가 거부되었다면, 계속 저장하려면 Comfy 워크스페이스에서 생성한 키를 사용하거나, `persist_outputs` 없이 요청을 `POST /v2/models/{provider}/{model}`로 보내세요. 이 동기 폴백은 [대기열 전용 모델](/ko/development/comfy-router/limitations#대기-중-제출)에는 작동하지 않으며, 동기 라우트는 그러한 모델을 거부합니다. 그런 모델에는 워크스페이스 키가 유일한 경로입니다. 자체 키 사용(bring-your-own-key) 요청이 거부되었다면, 사용자의 공급자 키는 전송하는 API 키가 아니라 Comfy에 저장되어 있으며, 단일 호출에 대해 이를 끄는 요청 파라미터는 없습니다. 자체 키 사용이 워크스페이스별로 활성화된 경우([ElevenLabs](/ko/development/comfy-router/limitations#comfy-요금-및-사용량)가 그렇습니다), 사용자의 공급자 키는 Comfy 키가 그러한 워크스페이스에 속한 호출에만 적용되므로, 해당 설정이 없는 워크스페이스의 키는 사용자의 공급자 키를 사용하지 않습니다. `persist_outputs` 없이 요청을 동기 라우트로 보내거나(대기열 전용 모델에는 불가능), 해당 공급자의 호출을 대신 대기열에 넣고 저장하며 Comfy 크레딧으로 청구되기를 원한다면 저장된 [공급자 키](https://platform.comfy.org/profile/provider-keys)를 제거하세요. 모델이 [동기 전용](/ko/development/comfy-router/limitations#대기-중-제출)이라면 그 출력은 저장할 수 없습니다. `persist_outputs` 없이 동기 라우트로 보내세요. |
-| `403` | `persist_outputs_forbidden` | 워크스페이스에 제로 데이터 보존이 활성화되어 있어 출력을 절대 저장할 수 없습니다. 대기열에 등록되거나 과금되는 것은 없습니다. | 해당 플래그로 재시도하지 마세요. `persist_outputs` 없이 다시 제출하거나, 워크스페이스 관리자에게 워크스페이스의 보존 설정에 대해 문의하세요. |
-| 수집 힌트가 없는 `504`, 다른 `5xx`, 또는 응답 없음 | 경우에 따라 다름 | 상태만으로는 작업이 수락되었는지, 보유되었는지, 해제되었는지 알 수 없습니다. | 동일한 키와 요청을 유지하세요. 제한된 재시도 정책을 사용하세요. 복구가 보장되지는 않습니다. |
+| `200` | `Idempotent-Replayed: true` 헤더 | Router가 원본 결과를 재생하거나 원본 생성을 수집했습니다. | 결과를 사용하세요. 재생은 다시 과금되지 않습니다. |
+| `409` | `invalid_input` | 요청이 해당 키의 원본 요청과 다르거나, Router가 원본 응답을 재생할 수 없습니다. | 요청이 변경되었다면 원본 요청을 복원하세요. 그렇지 않으면, 새롭고 과금 가능성이 있는 호출을 의도하는 경우에만 새 키를 사용하세요. |
 
-충돌은 방법, 모델 경로, 쿼리, 본문을 비교합니다. 키는 응답 크기 초과, 응답 쓰기 실패, 또는 안전하게 재생할 수 없는 자산 이후에 재생 불가능해질 수 있습니다. 기다린다고 해서 이미 소비된 결과가 복구되지는 않습니다. 새 키는 새 호출을 시작할 뿐이며, 이전 출력을 가져오지 않습니다.
+재시도가 동일한 요청인지 판단하기 위해 Router는 다음 규칙을 확인합니다:
 
-공급자 디스패치 이전의 거부는 키를 해제합니다. 디스패치된 호출은 공급자 핸들을 보유하거나 재생 불가능해질 수 있습니다. 상태 코드만으로 키 상태나 과금을 추론하지 마세요.
+- **Router가 비교하는 항목**: 메서드, 경로 및 쿼리 문자열, 본문.
+- **여전히 일치하는 경우**: 원본 호출이 실패하지 않았다면, 서명된 Comfy 자산 URL의 서명만 다른 본문.
+- **Router가 재생할 수 없는 항목**: 저장하기에 너무 큰 응답. 또한 Router는 몇 분이 지나면 Comfy가 호스팅하지 않는 자산을 지칭하는 응답도 재생할 수 없습니다.
 
-호출이 시간 초과되었거나 연결이 끊어졌다는 이유만으로 완전히 새로운 키를 발급하지 마세요. Router가 이미 생성을 수락했다면, 새 키는 두 번째 논리적 실행을 생성하고 따라서 두 번째 과금 결과를 만들 수 있습니다. 원본 호출이 복구 불가능하다는 것을 알기 전까지는 같은 키를 재사용하세요.
+기다려도 Router가 재생할 수 없는 결과는 복구되지 않으며, 새 키는 이전 출력을 검색하는 대신 새 호출을 시작합니다.
 
-## 타임아웃과 결과 수집
+Router가 공급자를 호출하기 전의 거부는 키를 해제하므로, 해당 키를 사용하는 다음 요청이 실행됩니다. 공급자에 도달한 호출은 Router가 수집할 수 있는 핸들을 유지하거나 키에 기록됩니다. 상태만으로 키 상태나 과금을 추론하지 마세요.
 
-Router 호출 하나는 기본적으로 연결을 10분 동안 유지할 수 있습니다. 클라이언트 타임아웃을 그 한도보다 크게 설정하면 불투명한 로컬 중단 대신 타입이 지정된 `504`와 요청 ID를 받을 수 있습니다. 애플리케이션이 그렇게 오래 연결을 유지할 수 없다면, [대기 중 전달](/ko/development/comfy-router/queue)이 즉시 `request_id`를 반환하고 나중에 결과를 수집할 수 있게 해줍니다.
+<span id="timeouts-and-collection" />
 
-`deadline_exceeded`는 Router의 대기 한도이고, `provider_timeout`은 공급자의 데드라인입니다. 완료된 공급자 생성은 호출자가 타임아웃을 받았거나 연결이 해제되었더라도 과금될 수 있습니다. 클라이언트 취소는 대기와 SDK 재시도를 중단하지만, 수락된 공급자 작업을 반드시 취소하지는 않습니다.
+## 클라이언트 시간 제한을 설정하고 시간 초과 후 복구하기
 
-제출 후 폴링하는 공급자의 경우, 보존된 핸들을 사용하면 동일한 키의 요청이 원본 생성을 계속 수집할 수 있습니다. 복구 가능한 핸들 없이 중단된 디스패치 호출은 재생 가능한 결과 없이 키를 소모할 수 있으며, 그러면 동일한 키로 재시도할 때 `409`가 반환됩니다. 성공이 캡처되지 않은 채 공급자에게 귀속된 일시적 실패는 여전히 키를 해제하여 다른 시도를 허용할 수 있습니다. 핸들이 없다는 사실만으로는 어떤 결과가 적용되는지 알 수 없습니다.
+Router는 기본적으로 동기 호출을 최대 10분까지 유지하며, 이는 요청이 도착하기 시작한 때부터 계산되므로 업로드 시간도 포함됩니다. 그 이후 Router는 `deadline_exceeded`와 함께 `504`를 응답합니다. HTTP 클라이언트의 시간 제한을 그 한도보다 길게, 예를 들어 660초(11분)로 설정하세요. 그러면 둘 다 없는 로컬 시간 초과 대신 Router의 `504`와 요청 ID를 받습니다. 애플리케이션이 연결을 그렇게 오래 유지할 수 없다면 즉시 `request_id`를 반환하고 나중에 결과를 수집할 수 있는 [대기 중 전달](/ko/development/comfy-router/queue)을 사용하세요.
 
-SDK는 제한된 예산 내에서 일부 실패를 재시도합니다. 오류가 반환되면 새 요청과 키를 생성하지 말고 요청과 키를 그대로 유지하세요. 순수 HTTP의 경우, 이 예시는 두 가지 명시적 수집 힌트에 대해서만 재시도합니다:
+`deadline_exceeded`가 포함된 `504`는 요청이 거부된 것이 아니라 Router가 대기를 중단했음을 의미합니다. 이는 두 가지 중 하나를 뜻하며, `Retry-After`가 어느 쪽인지 알려줍니다:
+
+- **`Retry-After` 없음**: Router가 수집할 생성 작업을 보유하고 있지 않으며, 이유는 다음 중 하나입니다:
+  - Router가 공급자를 호출하기 전에 시간이 다 된 경우, 예를 들어 마감 시점에 요청 본문이 아직 업로드 중이었던 경우입니다.
+  - 공급자가 작업을 수락하지 않은 경우입니다.
+
+  같은 요청과 키를 다시 보내세요: 새 호출로 실행됩니다. 공급자가 성공으로 응답했지만 Router가 결과를 보관하지 못한 경우, 같은 키로 재시도하면 `invalid_input`이 포함된 `409`를 받습니다. 요청을 다시 실행하려면 새 키를 사용하세요.
+- **`Retry-After` 있음**: 공급자가 생성 작업을 수락했고 Router가 그에 대한 핸들을 보관했습니다. `Retry-After`초만큼 기다린 다음 같은 요청과 키를 보내세요. 생성 작업이 완료되면 Router는 `Idempotent-Replayed: true`와 함께 결과를 반환하고, 아직 실행 중이면 같은 `504`를, 실패했다면 실패에 해당하는 버킷을 반환합니다.
+
+`provider_timeout`이 포함된 `504`는 대신 공급자의 시간이 초과되었음을 의미합니다. `X-Comfy-Upstream-Status`에는 공급자가 상태를 보낸 경우 그 상태가 담깁니다.
+
+공급자가 완료한 생성 작업은 클라이언트가 `504`를 받았거나 연결 해제되었더라도 과금됩니다. 연결을 닫는다고 해서 공급자가 이미 수락한 작업이 취소되지는 않습니다.
+
+호출을 처리하던 Router 서버가 호출 도중 중지되면, 같은 키로 재시도할 때 `concurrency_limit_exceeded`가 포함된 `409`를 받을 수 있습니다. 공급자가 작업을 수락했지만 Router가 핸들을 기록하지 못한 경우 Router는 최대 15분 동안 키를 보유합니다. 각 `Retry-After` 이후에 같은 키를 계속 보내세요. 키가 해제되면 재시도는 Router가 핸들을 기록한 경우 원본 생성 작업을 수집하고, 기록하지 않은 경우 새로 과금되는 생성 작업을 시작합니다.
+
+원시 HTTP의 경우, 이 예제는 실행 중인 생성 작업을 수집하는 세 가지 응답만 재시도하며 660초 시간 제한을 사용합니다:
 
 ```python
 import os
@@ -177,6 +291,7 @@ def collect(model, arguments, key, attempts=3):
             category = response.headers.get("X-Comfy-Error-Type")
             collecting = (response.status_code, category) in {
                 (409, "concurrency_limit_exceeded"),
+                (502, "provider_error"),
                 (504, "deadline_exceeded"),
             }
             delay = response.headers.get("Retry-After", "")
@@ -186,10 +301,26 @@ def collect(model, arguments, key, attempts=3):
     raise ValueError("attempts must be positive")
 ```
 
-원본 모델, 본문, 저장된 키를 전달하세요. 이는 총 소요 시간이 아니라 시도 횟수를 제한합니다. 각 호출은 클라이언트 타임아웃까지 지속될 수 있고, 각 대기는 `Retry-After`를 따릅니다. HTTP 오류는 검사를 위해 응답을 유지하고, 전송 오류는 키를 교체하지 않은 채로 전파됩니다. 애플리케이션에 더 긴 복구 창이 필요하면 저장된 키로 나중에 수집을 예약하세요.
+원본 모델, 본문, 저장된 키를 전달하세요. 이 예제는 총 시간이 아니라 시도 횟수를 제한합니다: 각 호출은 클라이언트 시간 제한까지 지속될 수 있고, 각 대기는 `Retry-After`를 따릅니다. HTTP 오류가 발생하면 `raise_for_status()`가 응답을 담은 예외를 발생시키므로 이를 검사할 수 있습니다. 전송 오류가 발생하면 예외가 발생하고 저장된 키는 변경되지 않습니다. 애플리케이션에 더 긴 복구 기간이 필요하면 저장된 키로 나중에 수집을 예약하세요.
+
+## 속도 및 동시성 제한 처리
+
+Router는 각 호출자가 한 번에 얼마나 빠르게, 얼마나 많이 실행할 수 있는지 제한하며, 두 제한 모두 `429`를 반환합니다. 두 제한은 해제되는 방식이 다르므로 `X-Comfy-Error-Type`을 읽어 구분하세요:
+
+- **`rate_limited`**: 요청 허용량을 모두 사용한 경우입니다. 허용량은 1분 창에 걸쳐 계속 채워집니다.
+  - **할 일**: 다음 요청 전에 `Retry-After`초만큼 기다리세요. 진행 중인 호출을 완료해도 허용량은 채워지지 않습니다.
+  - **포함되는 항목**: 허용량은 카탈로그 읽기, 견적, 대기 중 상태 읽기를 포함한 모든 Router 요청을 합산합니다. IP 주소가 아니라 인증된 계정을 기준으로 합니다.
+  - **포함되지 않는 항목**: 자체 공급자 키로 실행되는 호출.
+  - **공급자가 호출을 제한한 경우**: `X-Comfy-Upstream-Status`가 `429`이며, `Retry-After`는 공급자가 보낸 경우에만 존재합니다.
+- **`concurrency_limit_exceeded`**: 허용된 최대 진행 중 용량을 점유하고 있는 경우입니다. `detail`에 어떤 제한에 걸렸는지 표시됩니다: 동시 호출 수, 비용이 높은 것으로 분류된 모델에 대한 동시 호출 수, 또는 아직 실행 중인 호출에 약정된 지출입니다. 고비용 모델 거부에는 `X-Model-Concurrency-Limit`, `X-Model-Concurrency-Current`, `X-Model-Concurrency-Remaining`이 포함되고, 지출 약정 거부에는 `X-Committed-Spend-*` 헤더가 포함됩니다. 진행 중인 호출 중 하나가 끝나면 다시 시도하세요.
+
+두 거부 모두 요금이 부과되지 않으며 둘 다 `Idempotency-Key`를 해제하므로, 같은 키로 다시 시도하세요. 카탈로그 및 스키마 읽기는 허용량을 소모하지 않도록 캐시하세요. 대기 중 전달에는 백로그가 가득 찼을 때의 별도 `429`가 있습니다: [대기 중 전달](/ko/development/comfy-router/queue)을 참조하세요.
 
 ## 다음
 
+더 알아보려면 Router가 실패한 호출에 어떻게 청구하는지, 장시간 작업을 어떻게 전달하는지, 그리고 헤더에 어떤 이름을 붙이는지 확인하세요.
+
 - [청구](/ko/development/comfy-router/billing): 거부, 타임아웃 또는 재전송(replay)에 드는 비용.
+- [대기 중 전달](/ko/development/comfy-router/queue): 연결을 점유하지 않고 장시간 작업을 실행하고, 대기 중 요청 오류를 처리.
 - [헤더](/ko/development/comfy-router/headers): 멱등성, 요청 ID, 재시도 속도 조절 헤더.
 - [API 레퍼런스](/ko/development/comfy-router/reference#오류-버킷): Router가 반환하는 모든 오류 버킷.

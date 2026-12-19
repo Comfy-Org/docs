@@ -2,27 +2,31 @@
 title: "Comfy Router: Fehler und erneute Versuche"
 sidebarTitle: "Fehler und erneute Versuche"
 description: "Comfy Router Fehlerantworten und Validierungsdetails lesen, mit demselben Idempotency-Key erneut versuchen und nach Timeouts wiederherstellen."
-translationSourceHash: c139ced2
+translationSourceHash: 2b06a13c
 translationFrom: development/comfy-router/errors.mdx
 translationBlockHashes:
-  "_intro": c6490339
-  "Read errors defensively": 65a4930f
-  "Validation errors": 24eacd50
-  "Retry safely": e9469646
-  "Retry outcomes": fee9ba06
-  "Timeouts and collection": cb83f8f6
-  "Next": 2ae95bd4
+  "_intro": 8a3c6a26
+  "Read an error response": 9946c264
+  "Decide whether to retry": 101d8978
+  "Fix authentication and access errors": a9b2226a
+  "Handle content policy refusals": ba761f15
+  "Fix validation errors": 44c6673c
+  "Retry safely": 8c4ebf0f
+  "Set your client timeout and recover after a timeout": 9de7ca48
+  "Handle rate and concurrency limits": 649bca07
+  "Next": 6b763cc3
 ---
 
-Ein fehlgeschlagener Router-Aufruf enthält seinen HTTP-Status, eine Fehlerkategorie in `X-Comfy-Error-Type` und eine Anfrage-ID in `X-Comfy-Request-Id`. Behalten Sie alle drei sowie den von Ihnen gesendeten `Idempotency-Key`, bevor Sie entscheiden, ob Sie es erneut versuchen.
+Wenn ein Router-Aufruf fehlschlägt, sagt Ihnen die Antwort, warum er fehlgeschlagen ist und ob ein erneuter Versuch Erfolg haben kann: einen HTTP-Status, eine Fehlerkategorie im Header `X-Comfy-Error-Type` und eine Anfrage-ID in `X-Comfy-Request-Id`. Ein erneuter Versuch kann außerdem eine zweite Generierung starten und eine Abbuchung auslösen. Wie Sie es erneut versuchen, ist daher ebenso wichtig wie die Frage, ob Sie es überhaupt tun. Lesen Sie zuerst den Fehler, prüfen Sie die Kategorie in der Tabelle unten und versuchen Sie es nur dann mit demselben `Idempotency-Key` erneut, wenn die Kategorie angibt, dass ein erneuter Versuch helfen kann.
 
-## Fehler defensiv auslesen
+## Eine Fehlerantwort lesen
 
-Eine fehlgeschlagene Anfrage kann die HTML-Fehlerseite eines Proxys, abgeschnittenes JSON oder reinen Text zurückgeben. Lassen Sie nicht zu, dass ein JSON-Parsing-Fehler den HTTP-Status oder die Request-ID verdeckt. Diese Hilfsfunktionen verwenden in Python eine `httpx.Response` und in TypeScript eine Fetch-`Response`; die SDKs stellen für normale SDK-Aufrufe bereits Fehlerfelder bereit.
+Jeder Router-Fehler trägt seine Kategorie in `X-Comfy-Error-Type` und seine Request-ID in `X-Comfy-Request-Id`. Die meisten Fehler haben einen JSON-Body mit einer `detail`-Zeichenkette und demselben `error_type`. Ein `422` hat stattdessen ein `detail[]`-Array, ohne `error_type` im Body, lesen Sie die Kategorie daher aus dem Header. Behalten Sie die Request-ID: Geben Sie sie an, wenn Sie den Support kontaktieren.
+
+Eine fehlgeschlagene Anfrage kann eine HTML-Fehlerseite eines Proxys, abgeschnittenes JSON oder Klartext zurückgeben. Lassen Sie nicht zu, dass ein JSON-Analysefehler den HTTP-Status oder die Request-ID verdeckt. Diese Hilfsfunktionen lesen eine rohe HTTP-Antwort defensiv. Jeder Tab enthält dieselbe Hilfsfunktion in einer anderen Sprache; wählen Sie die aus, die Sie verwenden.
 
 <CodeGroup>
-
-```python
+```python Python
 def read_router_error(response):
     body = None
     if response.headers.get("content-type", "").startswith("application/json"):
@@ -41,7 +45,7 @@ def read_router_error(response):
     }
 ```
 
-```typescript
+```typescript TypeScript
 async function readRouterError(response: Response) {
   let body: unknown;
   try {
@@ -63,97 +67,207 @@ async function readRouterError(response: Response) {
 }
 ```
 
-```swift
-// Zu Ihrer Package.swift hinzufügen:
-//   .package(url: "https://github.com/Comfy-Org/comfy-swift-sdk.git", from: "0.5.0")
-import ComfySwiftSDK
-
-// Das SDK liest die Antwort defensiv für Sie aus: Ein Router-Fehler wird als
-// ComfyError.router mit HTTP-Status, Request-ID, Fehlerkategorie und allen
-// bereits extrahierten Validierungsdetails pro Feld ausgelöst, selbst wenn der
-// Inhalt eine HTML-Fehlerseite oder abgeschnittenes JSON war. Fangen Sie ihn bei jedem client.models-Aufruf ab.
-struct RouterErrorInfo {
-    let status: Int
-    let requestId: String?
-    let errorType: String
-    let message: String
-    let validation: [RouterValidationErrorDetail]
-}
-
-// `client.models.run` ist `async throws`, daher bindet ein nicht typisierter `catch` `Error`.
-// Nehmen Sie hier `Error`, damit der gefangene Wert direkt übergeben werden kann.
-func readRouterError(_ error: Error) -> RouterErrorInfo? {
-    guard let comfyError = error as? ComfyError,
-          case .router(let router) = comfyError else { return nil }
-    return RouterErrorInfo(
-        status: router.httpStatus,
-        requestId: router.requestId,
-        errorType: router.errorType.rawValue,
-        message: router.detail,
-        validation: router.validationErrors
-    )
-}
-```
-
 </CodeGroup>
 
-## Validierungsfehler
+Router kann Kategorien hinzufügen. Behandeln Sie eine Kategorie, die Sie nicht erkennen, als `internal_error`, wenn Sie entscheiden, was zu tun ist, und behalten Sie den ursprünglichen Wert in Ihren Protokollen.
 
-Ein Router-`422` bedeutet, dass die Validierung vor dem Aufruf des Anbieters fehlgeschlagen ist, und wird nicht abgerechnet. Der Body enthält ein `detail[]`-Array mit einem Eintrag pro abgelehntem Feld. Die Fehlerkategorie steht in `X-Comfy-Error-Type`, nicht im Body. Zum Beispiel:
+## Entscheiden, ob Sie erneut versuchen
+
+Jeder Bucket sagt Ihnen, ob dieselbe Anfrage später erfolgreich sein kann. Suchen Sie den Bucket in `X-Comfy-Error-Type` und folgen Sie seiner Zeile. „Derselbe Schlüssel“ bezeichnet den `Idempotency-Key`, den Sie mit dem fehlgeschlagenen Aufruf gesendet haben.
+
+| Bucket | Status | Erneut versuchen? | Was zu tun ist |
+| --- | --- | --- | --- |
+| `invalid_input` | `400`, `413`, `422` oder `409` | Nein | Beheben Sie die Anfrage. Bei einem `409` lesen Sie [die Antwort auf einen erneuten Versuch mit demselben Schlüssel](#antwort-auf-einen-wiederholungsversuch-mit-demselben-schlüssel-lesen). |
+| `content_policy_violation` | `400` | Nicht mit derselben Eingabe | Ändern Sie den Prompt oder die Eingaben. Siehe [Ablehnungen wegen der Inhaltsrichtlinie](#ablehnungen-wegen-inhaltsrichtlinien-behandeln). |
+| `unauthorized` | `401` | Nein | Senden Sie einen gültigen Comfy API-Schlüssel. Siehe [Authentifizierungsfehler](#authentifizierungs-und-zugriffsfehler-beheben). |
+| `byok_credential_rejected` | `401` | Nein | Beheben Sie den für diesen Anbieter gespeicherten Anbieterschlüssel. |
+| `insufficient_credits` | `402` | Nachdem Sie Credits hinzugefügt haben | Fügen Sie Credits hinzu und senden Sie denselben Schlüssel erneut. |
+| `budget_exceeded` | `402` | Nachdem das Budget zurückgesetzt oder erhöht wurde | Warten Sie auf die Rücksetzungszeit in `budget.resets_at`, oder erhöhen Sie das Budget. |
+| `forbidden` | `403` | Nein | Ihr Konto oder Ihr Workspace darf dieses Modell oder diesen Anbieter möglicherweise nicht verwenden. |
+| `not_enabled` | `403` | Nein | Lesen Sie `detail` für die Ursache. |
+| `persist_outputs_forbidden` | `403` | Nein | Senden Sie erneut ohne `persist_outputs`. |
+| `model_not_found` | `404` | Nein | Beheben Sie die Modell-ID. `detail` schlägt bis zu drei Modelle vor oder nennt den Nachfolger eines eingestellten Modells. |
+| `request_not_found` | `404` | Nein | Prüfen Sie die `request_id` und das Modell in der URL. |
+| `cancelled` | `409` | Nein | Senden Sie eine neue Anfrage. |
+| `result_expired` | `410` | Nein | Senden Sie eine neue Anfrage. |
+| `concurrency_limit_exceeded` | `429` oder `409` | Ja | Bei `429` versuchen Sie es erneut, sobald einer Ihrer Aufrufe beendet ist. Bei `409` warten Sie `Retry-After` ab und senden denselben Schlüssel. |
+| `rate_limited` | `429` | Ja | Warten Sie `Retry-After` Sekunden. |
+| `queue_backlog_full` | `429` | Ja | Senden Sie erneut, sobald einige Ihrer Anfragen in der Warteschlange beendet sind. |
+| `internal_error` | `500` | Ja | Versuchen Sie es mit demselben Schlüssel erneut. Behalten Sie die Anfrage-ID für den Support. |
+| `provider_error` | `502` | Lesen Sie `detail` | Wenn `Retry-After` vorhanden ist, senden Sie nach dem Warten denselben Schlüssel, um die Generierung abzuholen. |
+| `no_output` | `502` | Ja | `detail` gibt an, ob Sie denselben Schlüssel oder einen neuen senden sollen. |
+| `budget_check_unavailable` | `503` | Ja | Warten Sie `Retry-After` ab und senden Sie dann dieselbe Anfrage. |
+| `service_unavailable` | `503` | Ja | Versuchen Sie es mit Backoff erneut oder nach `Retry-After`, wenn vorhanden. |
+| `deadline_exceeded` | `504` | Ja | Senden Sie dieselbe Anfrage und denselben Schlüssel. Siehe [Timeouts](#client-timeout-festlegen-und-sich-nach-einem-timeout-erholen). |
+| `provider_timeout` | `504` | Ja | Der Anbieter hat die zulässige Zeit überschritten. Versuchen Sie es mit demselben Schlüssel erneut. |
+| `queue_timeout` | `504` | Nein | Die Anfrage in der Warteschlange wurde nie gestartet. Senden Sie eine neue Anfrage. |
+
+Diese Buckets bedeuten, dass dieselbe Anfrage jedes Mal auf dieselbe Weise fehlschlägt. Versuchen Sie sie daher nicht unverändert erneut:
+
+- **Anfrage beheben**: `invalid_input`, `model_not_found` und `request_not_found`. Korrigieren Sie den Body oder die IDs und senden Sie dann denselben Schlüssel erneut. Eine Ablehnung, die der Router auslöst, bevor er den Anbieter aufruft, gibt den Schlüssel frei, sodass die korrigierte Anfrage ausgeführt wird.
+- **Ihre Zugangsdaten beheben**: `unauthorized`, `byok_credential_rejected` und `forbidden`.
+- **Setup ändern**: `not_enabled` und `persist_outputs_forbidden` hängen von Ihrem Konto, dem Modell oder der Route ab, nicht vom Zeitpunkt.
+- **Workspace finanzieren**: `insufficient_credits` und `budget_exceeded` verschwinden nur, wenn der Workspace wieder über Credits oder Budget verfügt. [Abrechnung](/de/development/comfy-router/billing) behandelt das Hinzufügen von Credits.
+- **Von vorn beginnen**: `cancelled`, `result_expired` und `queue_timeout` beenden eine Anfrage in der Warteschlange endgültig. Eine neue Anfrage ist ein neuer Lauf.
+- **Eingabe ändern**: `content_policy_violation` lehnt dieselbe Eingabe erneut ab, es sei denn, `detail` gibt an, dass der Anbieter die generierte Ausgabe abgelehnt hat.
+
+Diese Buckets können von selbst verschwinden, daher sollten Sie sie erneut versuchen:
+
+- **Die angegebene Zeit abwarten**: `rate_limited`, `budget_check_unavailable` und ein `503`, der `Retry-After` enthält. Senden Sie die Anfrage nach `Retry-After` Sekunden erneut.
+- **Warten, bis Ihre eigene Arbeit abgeschlossen ist**: `concurrency_limit_exceeded` bei `429` verschwindet, wenn einer Ihrer laufenden Aufrufe beendet ist, und `queue_backlog_full` verschwindet, sobald Ihre Anfragen in der Warteschlange beendet sind.
+- **Die laufende Generierung abholen**: `deadline_exceeded`, `concurrency_limit_exceeded` bei `409` und `provider_error` mit `Retry-After`. Senden Sie nach `Retry-After` dieselbe Anfrage mit demselben Schlüssel.
+- **Mit Backoff erneut versuchen**: `service_unavailable`, `provider_timeout`, `internal_error` und `no_output`.
+
+Ob für einen fehlgeschlagenen Aufruf Kosten berechnet wurden, hängt davon ab, wie er beendet wurde, nicht davon, ob Sie es erneut versuchen. Prüfen Sie vor einem erneuten Versuch, [ob für einen fehlgeschlagenen Aufruf Kosten berechnet wurden](/de/development/comfy-router/billing#prüfen-ob-ein-fehlgeschlagener-aufruf-abgerechnet-wurde).
+
+### Buckets mit demselben Statuscode unterscheiden
+
+Mehrere Statuscodes werden von mehr als einem Bucket verwendet, und Sie müssen je nach Bucket unterschiedlich reagieren. Lesen Sie `X-Comfy-Error-Type`, nicht nur den Status:
+
+| Status | Bucket | Bedeutung | Was zu tun ist |
+| --- | --- | --- | --- |
+| `401` | `unauthorized` | Der Router hat Ihre Comfy-Zugangsdaten nicht akzeptiert. | Beheben Sie den Comfy API-Schlüssel. |
+| `401` | `byok_credential_rejected` | Der Anbieter hat Ihren eigenen Anbieterschlüssel abgelehnt. | Beheben Sie den für diesen Anbieter gespeicherten Schlüssel. |
+| `403` | `forbidden` | Ihre Zugangsdaten sind für dieses Modell oder diesen Anbieter nicht zulässig. | Nicht erneut versuchen. Wählen Sie ein anderes Modell oder einen anderen Anbieter. |
+| `403` | `not_enabled` | Router, das Modell oder die Option ist für diesen Aufruf nicht aktiviert. | Nicht erneut versuchen. Lesen Sie `detail`. |
+| `409` | `concurrency_limit_exceeded` | Der ursprüngliche Aufruf für diesen Schlüssel läuft noch. | Warten Sie `Retry-After` ab und senden Sie dann denselben Schlüssel. |
+| `409` | `invalid_input` | Der Schlüssel kann diese Anfrage nicht bedienen. | Verwenden Sie einen neuen Schlüssel oder lesen Sie `detail`. |
+| `429` | `concurrency_limit_exceeded` | Ihre zulässige Kapazität für gleichzeitig laufende Aufrufe ist ausgeschöpft. | Versuchen Sie es erneut, sobald einer Ihrer Aufrufe beendet ist. || `429` | `rate_limited` | Sie haben Ihr Anfragekontingent aufgebraucht, oder der Anbieter hat den Aufruf gedrosselt. | Warten Sie `Retry-After` ab. |
+| `502` | `provider_error` | Die Antwort des Anbieters konnte nicht als Ergebnis gelesen werden. | Senden Sie nach Ablauf von `Retry-After` denselben Schlüssel. |
+| `502` | `no_output` | Das Modell wurde abgeschlossen, ohne ein Bild zu erzeugen. | Erneut versuchen. `detail` gibt an, welcher Schlüssel verwendet werden soll. |
+| `504` | `deadline_exceeded` | Der Router hat das Warten an seiner eigenen Zeitgrenze gestoppt. | Senden Sie dieselbe Anfrage und denselben Schlüssel. |
+| `504` | `provider_timeout` | Dem Anbieter ist die Zeit ausgegangen. | Erneut mit demselben Schlüssel versuchen. |
+| `504` | `queue_timeout` | Eine Anfrage in der Warteschlange hat zu lange auf den Start gewartet. | Neue Anfrage absenden. |
+
+Bei einem `400`, `422` oder `504` teilt Ihnen `X-Comfy-Upstream-Status` mit, wer geantwortet hat. Wenn `X-Comfy-Upstream-Status` vorhanden ist, entspricht sein Wert dem eigenen Status des Anbieters; der Anbieter hat den Aufruf also abgelehnt oder es ist ihm die Zeit ausgegangen. Wenn der Header fehlt, hat der Router selbst geantwortet.
+
+## Authentifizierungs- und Zugriffsfehler beheben
+
+Router prüft Ihre Zugangsdaten, bevor er den Anbieter aufruft. Ein Authentifizierungsfehler bedeutet daher, dass nichts ausgeführt wurde und keine Kosten angefallen sind. Sie können einen Schlüssel kostenlos bestätigen, indem Sie den Katalog mit `GET /v2/models` auflisten; dabei werden keine Credits verbraucht:
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" https://api.comfy.org/v2/models \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Es gibt `200` aus, wenn Router den Schlüssel akzeptiert, oder `401`, wenn nicht.
+
+Ein `401` gehört zu einer von zwei Kategorien:
+
+- **`unauthorized`**: Die Anfrage enthielt keine Comfy-Zugangsdaten, oder Router hat sie nicht akzeptiert. Prüfen Sie, dass `COMFY_API_KEY` den vollständigen Schlüssel enthält und Sie ihn als `X-API-Key` oder `Authorization: Bearer` senden. Eine Anfrage, die einen `Idempotency-Key` ohne gültige Zugangsdaten sendet, erhält diesen Fehler ebenfalls.
+- **`byok_credential_rejected`**: Der Aufruf lief mit Ihrem eigenen Anbieterschlüssel, und der Anbieter hat ihn abgelehnt. Wenn Sie denselben Schlüssel erneut senden, schlägt der Aufruf genauso fehl. Prüfen Sie den für diesen Anbieter gespeicherten Schlüssel. Der eigene Status des Anbieters (`401` oder `403`) steht in `X-Comfy-Upstream-Status`, und sein Antwortinhalt ist nicht enthalten.
+
+Ein `403` bedeutet, dass Router weiß, wer Sie sind, diesen Aufruf aber nicht ausführt. Lesen Sie zuerst `X-Comfy-Error-Type`, dann `detail`:
+
+- **`forbidden`**: Ihr Konto oder Ihr Workspace darf diesen Aufruf nicht ausführen. Versuchen Sie es nicht erneut. `detail` nennt die Ursache:
+  - "Partner node access is disabled for this account." bedeutet, dass das Konto für Partner-Aufrufe gesperrt ist.
+  - "This workspace's partner-provider policy does not allow this provider." bedeutet, dass der Workspace diesen Anbieter blockiert.
+- **`not_enabled`**: Router oder dieses Modell ist für diesen Aufruf nicht aktiviert. Auf der synchronen Route sagt `detail`, welche Ursache zutrifft: Router ist ausgeschaltet, der in `model_provider` genannte Anbieter ist für Sie nicht aktiviert, das Modell läuft nur über [die Warteschlangenzustellung](/de/development/comfy-router/queue), oder Router kann das Modell noch nicht ausführen. Versuchen Sie es nicht erneut und behandeln Sie es nicht als Ausfall.
+- **`persist_outputs_forbidden`**: Eine in der Warteschlange befindliche Übermittlung hat angefordert, Ausgänge aus einem Workspace ohne Datenaufbewahrung zu speichern. Siehe [Ausgänge speichern](/de/development/comfy-router/save-outputs).
+
+## Ablehnungen wegen Inhaltsrichtlinien behandeln
+
+Ein Anbieter lehnt eine Anfrage aus Gründen der Inhaltsrichtlinie ab, wenn Ihr Prompt oder Ihre Referenzmedien gegen seine Richtlinie verstoßen, oder wenn er die Ausgabe ablehnt, die das Modell generiert hat. Router gibt `400` mit `content_policy_violation` zurück. Welcher der beiden Fälle vorliegt, entscheidet darüber, ob ein erneuter Versuch erfolgreich sein kann:
+
+- **Ihre Eingabe wurde abgelehnt**: `detail` lautet „The request was refused by the model's content policy. Retrying the same input will not succeed.“ Ändern Sie den Prompt oder die Referenzmedien, bevor Sie sie erneut senden.
+- **Die generierte Ausgabe wurde abgelehnt**: Auf der synchronen Route gibt `detail` an, dass der Anbieter die vom Modell generierte Ausgabe abgelehnt hat und dass dieselbe Eingabe erfolgreich sein kann. Ein geänderter Prompt oder eine geänderte Referenz kann erfolgreich sein, und bei einigen Anbietern kann es auch dieselbe Eingabe.
+
+  <Warning>
+    Ein neuer `Idempotency-Key` startet eine neue Generierung, die abgerechnet wird, wenn sie abgeschlossen wird.
+  </Warning>
+
+  Versuchen Sie es mit einem neuen `Idempotency-Key` erneut.
+
+Wenn der Anbieter nennt, was er abgelehnt hat, geben der Header `X-Comfy-Refusal-Subject` und das Feld `refusal_subject` im Body an, welche Seite und welches Medium betroffen ist, zum Beispiel `input_text` oder `output_video`.
+
+Sofern aktiviert und sofern der Anbieter den Ablehnungsgrund nennt, geben der Header `X-Comfy-Refusal-Category` und das Feld `refusal_category` im Body diesen als einen von `real_person`, `copyright`, `sexual`, `violence` oder `minor_safety` an, und `detail` endet üblicherweise mit einem Satz, der den Grund nennt (lesen Sie den Grund aus dem Feld, nicht aus `detail`). Beide fehlen bei einer Ablehnung, die keinen Grund nennt, und beim Ergebnis einer Anfrage in der Warteschlange.
+
+Eine Ablehnung durch die Inhaltsrichtlinie stammt von einem Aufruf, der den Anbieter erreicht hat, daher verzeichnet Router sie unter Ihrem `Idempotency-Key`. Ein erneuter Versuch mit demselben Schlüssel liefert dieselbe Ablehnung. Senden Sie geänderte Eingaben mit einem neuen Schlüssel.
+
+Ob eine Ablehnung berechnet wird, hängt vom Modell ab. Prüfen Sie `billing.charges_on_policy_rejection` des Modells, bevor Sie es aufrufen, wie [Abrechnung](/de/development/comfy-router/billing#prüfen-ob-eine-ablehnung-aus-richtlinengründen-abgerechnet-wird) erläutert. Die Preise pro Modell finden Sie auf [router.comfy.org/pricing](https://router.comfy.org/pricing/).
+
+<span id="validation-errors" />
+
+## Validierungsfehler beheben
+
+Ein Router-`422` bedeutet, dass Router den Body gegen das Eingabeschema des Modells abgelehnt hat, bevor er den Anbieter aufgerufen hat. Es wird nicht berechnet und gibt den `Idempotency-Key` frei, senden Sie den korrigierten Body daher mit demselben Schlüssel. Der Body enthält ein `detail[]`-Array mit einem Eintrag pro abgelehntem Feld. Die Kategorie ist `invalid_input`, im `X-Comfy-Error-Type`, nicht im Body. Zum Beispiel:
 
 ```json
 {"detail": [{"loc": ["body", "prompt"], "msg": "Field required", "type": "missing"}]}
 ```
 
-Dies ist nur eine Beispielform. Modelle mit einem permissiven Eingabeschema können ein fehlendes Feld an den Anbieter weiterreichen, statt einen Router-`422` zurückzugeben.
-
 | Feld | Bedeutung |
 | --- | --- |
 | `loc` | Pfad zum abgelehnten Feld, äußerstes Segment zuerst. |
-| `msg` | Menschenlesbarer Grund für den Fehlschlag. |
-| `type` | Anbieterspezifischer Grund, etwa `missing`, `greater_than` oder `image_too_small`. |
-| `ctx` | Optionaler Grenzwert oder zusätzliche Daten zu diesem Anbieterfehler. |
+| `msg` | Menschlich lesbarer Grund für das Fehlschlagen. |
+| `type` | Konkreter Grund, etwa `missing`, `greater_than` oder `image_too_small`. |
+| `ctx` | Optionale Zusatzdaten, die der Anbieter zu diesem Grund gesendet hat. |
 
-`400` beschreibt ein Problem auf Anfrageebene, etwa einen fehlerhaften Cursor, und nicht diesen Validierungs-Body pro Feld. Die [Fehlerreferenz](/de/development/comfy-router/reference#error-buckets) listet die unterstützten Kategorien auf. Behandeln Sie eine unbekannte Kategorie für die Ablaufsteuerung als `internal_error`, behalten Sie aber den ursprünglichen Wert für die Diagnose bei. Lehnen Sie einen neuen Fehlerwert nicht hart ab, und implementieren Sie vorhergesagte Fehlerkategorien nicht so, als würden sie bereits auftreten.
+Ein Modell ohne selbst verfasstes Eingabeschema akzeptiert jedes JSON-Objekt, daher leitet Router einen Body mit einem fehlenden Feld an den Anbieter weiter, anstatt ein eigenes `422` zurückzugeben. Wenn der Anbieter den Body selbst ablehnt, trägt das `422` `X-Comfy-Upstream-Status`. Dieses `422` hat den Anbieter erreicht, daher verbucht Router es auf Ihren Schlüssel: Senden Sie den korrigierten Body mit einem neuen Schlüssel.
+
+Ein `400` mit `invalid_input` beschreibt ein Problem mit der Anfrage als Ganzes, etwa einen fehlerhaften Body oder Paginierungscursor, und nicht mit einem einzelnen Feld.
 
 ## Sicher erneut versuchen
 
-Speichern Sie den Schlüssel zusammen mit der Modell-ID und dem Request-Body **vor dem Senden**. Verwenden Sie ihn für jeden Versuch dieses logischen Aufrufs erneut. Router gibt den `Idempotency-Key` nicht in seiner Antwort an Sie zurück. Das Python SDK nimmt seinen Schlüssel in ausgelöste Ausnahmen auf; in TypeScript behalten Sie den von Ihnen bereitgestellten Schlüssel selbst.
+<Warning>
+  Erstellen Sie keinen neuen Schlüssel, weil bei einem Aufruf eine Zeitüberschreitung aufgetreten ist oder die Verbindung abgebrochen wurde. Wenn der Anbieter die Generierung bereits akzeptiert hat, kann ein neuer Schlüssel einen zweiten Lauf und eine zweite Abbuchung starten. Verwenden Sie denselben Schlüssel erneut, bis Sie sicher sind, dass sich der ursprüngliche Aufruf nicht wiederherstellen lässt.
+</Warning>
 
-Schlüssel werden innerhalb des Workspace geteilt, den die Anmeldeinformationen mitführen, oder dem Benutzer zugeordnet, wenn diese keinen Workspace mitführen. Verwenden Sie eine UUID, die innerhalb dieses Bereichs eindeutig ist, und wiederholen Sie den Aufruf mit denselben Anmeldeinformationen. Wenn Sie den Schlüssel eines anderen Workspace-Mitglieds wiederverwenden, kann dies dessen aufgezeichnetes Ergebnis oder einen Konflikt zurückgeben; ein Wechsel der Anmeldeinformationen kann einen separaten, kostenpflichtigen Aufruf starten.
+Ein `Idempotency-Key` ermöglicht es Ihnen, einen logischen Aufruf erneut zu versuchen, ohne ihn doppelt zu bezahlen: Router rechnet einen Schlüssel höchstens einmal ab. Ohne Schlüssel ist jeder Wiederholungsversuch ein neuer Lauf und führt zu einer neuen Abbuchung.
 
-Router speichert den schlüsselgebundenen Antwort- oder Sammlungszustand 24 Stunden lang; ein Wiederholungsversuch startet kein neues Aufbewahrungsfenster. Nach Ablauf dieses Zustands sollten Sie nicht erwarten, dass der alte Schlüssel ein Ergebnis wiederherstellt oder verhindert, dass erneut gesendet wird. Ein Schlüssel macht eine abgelaufene Asset-URL auch nicht wieder nutzbar.
+1. Generieren Sie eine UUID für den Aufruf. Schlüssel können bis zu 255 Zeichen lang sein.
+2. Speichern Sie ihn zusammen mit der Modell-ID und dem Request-Body, bevor Sie senden.
+3. Senden Sie ihn als `Idempotency-Key`, und verwenden Sie ihn bei jedem Wiederholungsversuch dieses Aufrufs erneut.
 
-## Wiederholungsergebnisse
+Router gibt den Schlüssel niemals in einer Antwort zurück. Ein Schlüssel, den Sie nicht gespeichert haben, kann daher keine Generierung abrufen, für die eine Abbuchung erfolgt ist.
 
-| Status | Kategorie | Bedeutung | Vorgehen |
+Schlüssel werden innerhalb des Workspace geteilt, zu dem Ihre Anmeldeinformationen gehören, oder sie sind Ihrem Benutzer zugeordnet, wenn die Anmeldeinformationen keinem Workspace angehören. Machen Sie jeden Schlüssel im gesamten Workspace eindeutig, und wiederholen Sie den Aufruf mit denselben Anmeldeinformationen, mit denen Sie begonnen haben. Ein anderes Workspace-Mitglied, das Ihren Schlüssel wiederverwendet, erhält Ihr aufgezeichnetes Ergebnis oder einen `409`, wenn die Anfrage abweicht. Ein Wiederholungsversuch mit anderen Anmeldeinformationen kann in einem anderen Bereich landen, in dem er ausgeführt und erneut abgerechnet wird.
+
+Router bewahrt die Aufzeichnung eines Schlüssels 24 Stunden ab der ersten Anfrage auf, und ein Wiederholungsversuch startet dieses Fenster nicht neu. Nach Ablauf dieser Frist stellt der alte Schlüssel kein Ergebnis mehr wieder her und verhindert keinen neuen Lauf mehr.
+
+<span id="retry-outcomes" />
+
+### Antwort auf einen Wiederholungsversuch mit demselben Schlüssel lesen
+
+Ein Wiederholungsversuch mit demselben Schlüssel erhält eine dieser Antworten. Jede andere Antwort folgt der Zeile ihres Buckets in [Entscheiden, ob Sie erneut versuchen sollten](#entscheiden-ob-sie-erneut-versuchen).
+
+| Status | Bucket | Bedeutung | Vorgehensweise |
 | --- | --- | --- | --- |
-| `200` | Header `Idempotent-Replayed: true` | Der Router hat ein Ergebnis erneut ausgeliefert oder eine gesammelte Generierung zurückgegeben. | Verwenden Sie das Ergebnis; die erneute Auslieferung ist keine zweite Comfy-Abbuchung. |
-| `409` | `concurrency_limit_exceeded` | Der ursprüngliche Aufruf für diesen Schlüssel läuft noch. | Warten Sie `Retry-After` ab und senden Sie denselben Schlüssel erneut. |
-| `504` | `deadline_exceeded`, mit `Retry-After` | Der Router hat eine Referenz auf die angenommene Arbeit des Anbieters behalten. | Warten Sie das angegebene Intervall ab und senden Sie dieselbe Anfrage und denselben Schlüssel erneut, um das Ergebnis abzuholen. Sie läuft möglicherweise noch. |
-| `429` | `rate_limited` | Das Anfragekontingent ist erschöpft. | Warten Sie `Retry-After` ab und versuchen Sie es dann mit demselben Schlüssel erneut. |
-| `429` | `concurrency_limit_exceeded` | Das Limit für gleichzeitige Aufrufe oder für zugesagte Ausgaben hat die Anfrage abgelehnt. | Reduzieren Sie die Parallelität und versuchen Sie es mit demselben Schlüssel erneut. Prüfen Sie die Ausgaben-Header. |
-| `409` | `invalid_input` | Die Anfrage weicht von der ursprünglichen Anfrage des Schlüssels ab, oder ihr Datensatz kann nicht erneut ausgeliefert werden. | Prüfen Sie den Konflikt. Stellen Sie die ursprüngliche Anfrage wieder her, falls sie sich geändert hat. Legen Sie einen neuen Schlüssel nur dann an, wenn Sie einen neuen, möglicherweise abzurechnenden Aufruf beabsichtigen. |
-| `400` | `invalid_input`, nach dem Senden von `persist_outputs` | An die synchrone Route wurde `persist_outputs=true` gesendet, oder der Wert war nicht `true` oder `false`. Es wurde nichts ausgeführt. | Senden Sie `persist_outputs=true` nur beim [Absenden in die Warteschlange](/de/development/comfy-router/queue#ausgaben-im-workspace-speichern) oder lassen Sie den Parameter weg. |
-| `403` | `not_enabled`, nach dem Senden von `persist_outputs=true` | Das Speichern von Ausgängen ist in dieser Umgebung nicht aktiviert, oder Modell oder Zugangsdaten können die Warteschlange überhaupt nicht nutzen. Es wird nichts in die Warteschlange gestellt und nichts abgebucht. | Lesen Sie `detail`. Ist das Speichern deaktiviert, senden Sie erneut ohne das Flag. Wurde ein Legacy-Schlüssel ohne Workspace abgelehnt, verwenden Sie einen in Ihrem Comfy-Workspace erstellten Schlüssel, um weiterhin zu speichern, oder senden Sie die Anfrage ohne `persist_outputs` an `POST /v2/models/{provider}/{model}`. Dieser synchrone Fallback funktioniert nicht für ein [Modell, das nur über die Warteschlange läuft](/de/development/comfy-router/limitations#absenden-über-die-warteschlange); die synchrone Route lehnt es ab, und ein Workspace-Schlüssel ist der einzige Weg dafür. Wurde eine Bring-your-own-Key-Anfrage abgelehnt, ist Ihr eigener Anbieterschlüssel in Comfy gespeichert, nicht in dem API-Schlüssel, den Sie senden, und kein Anfrageparameter deaktiviert ihn für einen einzelnen Aufruf. Wo Bring your own Key pro Workspace aktiviert ist, wie bei [ElevenLabs](/de/development/comfy-router/limitations#comfy-charges-and-usage), gilt Ihr Anbieterschlüssel nur für Aufrufe, deren Comfy-Schlüssel zu einem solchen Workspace gehört; ein Schlüssel aus einem Workspace ohne diese Funktion verwendet Ihren Anbieterschlüssel daher nicht. Senden Sie die Anfrage ohne `persist_outputs` an die synchrone Route (bei einem reinen Warteschlangen-Modell nicht möglich), oder entfernen Sie den gespeicherten [Anbieterschlüssel](https://platform.comfy.org/profile/provider-keys), wenn Sie möchten, dass die Aufrufe dieses Anbieters stattdessen in die Warteschlange gestellt, gespeichert und Ihren Comfy-Credits in Rechnung gestellt werden. Ist das Modell [nur synchron](/de/development/comfy-router/limitations#absenden-über-die-warteschlange), können seine Ausgänge nicht gespeichert werden: Senden Sie es ohne `persist_outputs` an die synchrone Route. |
-| `403` | `persist_outputs_forbidden` | Im Workspace ist Zero Data Retention aktiviert, sodass er niemals Ausgänge speichern kann. Es wird nichts in die Warteschlange gestellt und nichts abgebucht. | Versuchen Sie nicht, mit dem Flag erneut zu senden. Senden Sie erneut ohne `persist_outputs`, oder wenden Sie sich bezüglich der Aufbewahrungseinstellung des Workspace an Ihren Workspace-Administrator. |
-| `504` ohne Abholhinweis, ein anderes `5xx` oder keine Antwort | Unterschiedlich | Der Status allein sagt nicht, ob Arbeit angenommen, behalten oder freigegeben wurde. | Behalten Sie denselben Schlüssel und dieselbe Anfrage bei. Verwenden Sie eine begrenzte Wiederholungsrichtlinie; eine Wiederherstellung ist nicht garantiert. |
+| `200` | `Idempotent-Replayed: true`-Header | Router hat das ursprüngliche Ergebnis erneut ausgegeben oder die ursprüngliche Generierung abgerufen. | Verwenden Sie das Ergebnis. Für die erneute Ausgabe erfolgt keine weitere Abbuchung. |
+| `409` | `invalid_input` | Die Anfrage weicht von der ursprünglichen Anfrage des Schlüssels ab, oder Router kann die ursprüngliche Antwort nicht erneut ausgeben. | Stellen Sie die ursprüngliche Anfrage wieder her, falls sie geändert wurde. Verwenden Sie andernfalls nur dann einen neuen Schlüssel, wenn Sie einen neuen, möglicherweise kostenpflichtigen Aufruf beabsichtigen. |
 
-Konflikte vergleichen Methode, Modellpfad, Query und Body. Ein Schlüssel kann nach einer übergroßen Antwort, einem fehlgeschlagenen Schreiben der Antwort oder einem Asset, das nicht sicher erneut ausgeliefert werden kann, nicht mehr wiederverwendbar werden. Warten macht ein verbrauchtes Ergebnis nicht wieder verfügbar. Ein neuer Schlüssel startet einen neuen Aufruf; er ruft nicht die alte Ausgabe ab.
+Um zu entscheiden, ob ein Wiederholungsversuch als dieselbe Anfrage gilt, prüft Router die folgenden Regeln:
 
-Eine Ablehnung vor der Weitergabe an den Anbieter gibt den Schlüssel frei. Ein weitergegebener Aufruf kann eine Anbieter-Referenz behalten oder nicht mehr erneut auslieferbar werden. Leiten Sie den Zustand des Schlüssels oder die Abrechnung nicht allein aus dem Statuscode ab.
+- **Was Router vergleicht**: die Methode, den Pfad und die Query-Zeichenkette sowie den Body.
+- **Was weiterhin übereinstimmt**: ein Body, der sich nur in der Signatur einer signierten Comfy-Asset-URL unterscheidet, es sei denn, der ursprüngliche Aufruf ist fehlgeschlagen.
+- **Was Router nicht erneut ausgeben kann**: eine Antwort, die zu groß zum Speichern war. Router kann auch eine Antwort nicht erneut ausgeben, die ein Asset nennt, das Comfy nicht hostet, sobald einige Minuten vergangen sind.
 
-Legen Sie keinen brandneuen Schlüssel an, nur weil ein Aufruf in ein Timeout gelaufen ist oder die Verbindung abgebrochen wurde. Wenn der Router die Generierung bereits angenommen hat, kann ein neuer Schlüssel einen zweiten logischen Lauf und damit ein zweites abrechenbares Ergebnis erzeugen. Verwenden Sie denselben Schlüssel weiter, bis Sie wissen, dass der ursprüngliche Aufruf nicht wiederherstellbar ist.
+Warten stellt kein Ergebnis wieder her, das Router nicht erneut ausgeben kann, und ein neuer Schlüssel startet einen neuen Aufruf, anstatt die alte Ausgabe abzurufen.
 
-## Timeouts und Ergebnisabholung
+Eine Ablehnung, bevor Router den Anbieter aufruft, gibt den Schlüssel frei, sodass die nächste Anfrage mit ihm ausgeführt wird. Ein Aufruf, der den Anbieter erreicht hat, behält entweder ein Handle, von dem Router das Ergebnis abrufen kann, oder wird unter dem Schlüssel aufgezeichnet. Schließen Sie nicht allein aus dem Status auf den Zustand des Schlüssels oder die Abrechnung.
 
-Ein Router-Aufruf kann die Verbindung standardmäßig 10 Minuten lang offen halten. Legen Sie das Client-Timeout über dieser Grenze fest, damit Sie den typisierten `504`-Fehler und die Request-ID erhalten und nicht einen undurchsichtigen lokalen Abbruch. Wenn Ihre Anwendung eine Verbindung nicht so lange offen halten kann, liefert die [Zustellung über die Warteschlange](/de/development/comfy-router/queue) sofort eine `request_id` und ermöglicht es Ihnen, das Ergebnis später abzuholen.
+<span id="timeouts-and-collection" />
 
-`deadline_exceeded` ist das Wartezeitlimit von Router; `provider_timeout` ist die Frist des Anbieters. Eine beim Anbieter abgeschlossene Generierung kann abgerechnet werden, auch wenn der Aufrufer ein Timeout erhalten hat oder nicht mehr verbunden ist. Der Abbruch durch den Client beendet das Warten und die SDK-Wiederholungen, bricht aber nicht unbedingt die vom Anbieter angenommene Arbeit ab.
+## Client-Timeout festlegen und sich nach einem Timeout erholen
 
-Bei Anbietern, die das Absenden mit anschließendem Abfragen unterstützen, kann eine Anfrage mit demselben Schlüssel über ein beibehaltenes Handle weiterhin die ursprüngliche Generierung abholen. Versandte Aufrufe, die ohne ein wiederherstellbares Handle abgebrochen werden, können den Schlüssel verbrauchen, ohne ein wiederholbares Ergebnis zu liefern; ein erneuter Versuch mit demselben Schlüssel gibt dann `409` zurück. Vorübergehende, dem Anbieter zugeschriebene Fehler ohne einen erfassten Erfolg können den Schlüssel dennoch für einen weiteren Versuch freigeben. Allein aus dem Fehlen eines Handles lässt sich nicht ableiten, welcher Ausgang zutrifft.
+Router hält einen synchronen Aufruf standardmäßig bis zu 10 Minuten lang, gemessen ab dem Zeitpunkt, an dem die Anfrage einzugehen beginnt; das Hochladen zählt daher mit. Danach antwortet er mit `504` und `deadline_exceeded`. Setzen Sie das Timeout Ihres HTTP-Clients über dieser Grenze, zum Beispiel auf 660 Sekunden (11 Minuten), damit Sie Routers `504` und die Anfrage-ID erhalten und nicht ein lokales Timeout ohne beides. Wenn Ihre Anwendung eine Verbindung nicht so lange aufrechterhalten kann, verwenden Sie [die Zustellung über die Warteschlange](/de/development/comfy-router/queue), die sofort eine `request_id` zurückgibt und es Ihnen ermöglicht, das Ergebnis später abzurufen.
 
-Die SDKs wiederholen einige Fehler innerhalb eines begrenzten Budgets. Sobald sie einen Fehler zurückgeben, behalten Sie die Anfrage und den Schlüssel, anstatt einen neuen Schlüssel zu erzeugen. Für reines HTTP wiederholt dieses Beispiel nur die beiden expliziten Hinweise zur Abholung:
+Ein `504` mit `deadline_exceeded` bedeutet, dass Router das Warten eingestellt hat, und nicht, dass die Anfrage abgelehnt wurde. Es bedeutet eines von zwei Dingen, und `Retry-After` sagt Ihnen, welches:
+
+- **Ohne `Retry-After`**: Router hat keine Generierung zum Abrufen, aus einem dieser Gründe:
+  - Die Zeit lief ab, bevor Router den Anbieter aufgerufen hat, zum Beispiel weil der Anfrageinhalt zur Frist noch hochgeladen wurde.
+  - Der Anbieter hat den Auftrag nie angenommen.
+
+  Senden Sie dieselbe Anfrage und denselben Schlüssel erneut: Sie läuft als neuer Aufruf. Wenn der Anbieter mit Erfolg geantwortet hat, Router das Ergebnis aber nicht behalten konnte, erhält die Wiederholung mit demselben Schlüssel `409` mit `invalid_input`. Verwenden Sie einen neuen Schlüssel, um die Anfrage erneut auszuführen.
+- **Mit `Retry-After`**: Der Anbieter hat die Generierung angenommen, und Router hat eine Referenz darauf behalten. Warten Sie `Retry-After` Sekunden und senden Sie dann dieselbe Anfrage und denselben Schlüssel. Router gibt das Ergebnis mit `Idempotent-Replayed: true` zurück, sobald die Generierung abgeschlossen ist, dasselbe `504`, solange sie noch läuft, oder die eigene Fehlerkategorie, wenn sie fehlgeschlagen ist.
+
+Ein `504` mit `provider_timeout` bedeutet stattdessen, dass dem Anbieter die Zeit ausgegangen ist. `X-Comfy-Upstream-Status` enthält den Status des Anbieters, wenn der Anbieter einen gesendet hat.
+
+Eine Generierung, die der Anbieter abschließt, wird berechnet, auch wenn Ihr Client ein `504` erhalten hat oder nicht mehr verbunden war. Das Schließen der Verbindung bricht keine Arbeit ab, die der Anbieter bereits angenommen hat.
+
+Wenn der Router-Server, der Ihren Aufruf verarbeitet, mitten im Aufruf stoppt, kann eine Wiederholung mit demselben Schlüssel `409` mit `concurrency_limit_exceeded` erhalten. Router hält den Schlüssel bis zu 15 Minuten lang, wenn der Anbieter den Auftrag angenommen hat, Router aber seine Referenz nicht aufgezeichnet hat. Senden Sie nach jedem `Retry-After` weiterhin denselben Schlüssel. Sobald der Schlüssel freigegeben ist, ruft die Wiederholung die ursprüngliche Generierung ab, wenn Router ihre Referenz aufgezeichnet hat, oder startet eine neue, kostenpflichtige Generierung, wenn nicht.
+
+Für direktes HTTP wiederholt dieses Beispiel nur die drei Antworten, die eine laufende Generierung abrufen, und verwendet das Timeout von 660 Sekunden:
 
 ```python
 import os
@@ -177,6 +291,7 @@ def collect(model, arguments, key, attempts=3):
             category = response.headers.get("X-Comfy-Error-Type")
             collecting = (response.status_code, category) in {
                 (409, "concurrency_limit_exceeded"),
+                (502, "provider_error"),
                 (504, "deadline_exceeded"),
             }
             delay = response.headers.get("Retry-After", "")
@@ -186,10 +301,26 @@ def collect(model, arguments, key, attempts=3):
     raise ValueError("attempts must be positive")
 ```
 
-Übergeben Sie das ursprüngliche Modell, den Body und den gespeicherten Schlüssel. Dies begrenzt die Anzahl der Versuche, nicht die gesamte reale Laufzeit: Jeder Aufruf kann bis zum Client-Timeout dauern, und jede Wartezeit richtet sich nach `Retry-After`. Bei HTTP-Fehlern bleibt die Antwort zur Prüfung erhalten; Transportfehler werden weitergegeben, ohne den Schlüssel zu ersetzen. Planen Sie die spätere Abholung mit dem gespeicherten Schlüssel, wenn Ihre Anwendung ein längeres Wiederherstellungsfenster benötigt.
+Übergeben Sie das ursprüngliche Modell, den ursprünglichen Body und den gespeicherten Schlüssel. Das Beispiel begrenzt die Versuche, nicht die Gesamtzeit: Jeder Aufruf kann bis zum Client-Timeout dauern, und jede Wartezeit folgt `Retry-After`. Bei einem HTTP-Fehler löst `raise_for_status()` eine Ausnahme aus, die die Antwort enthält, sodass Sie sie prüfen können. Bei einem Transportfehler wird die Ausnahme ausgelöst, und Ihr gespeicherter Schlüssel bleibt unverändert. Wenn Ihre Anwendung ein längeres Wiederherstellungsfenster benötigt, planen Sie einen späteren Abruf mit dem gespeicherten Schlüssel.
+
+## Raten- und Parallelitätslimits behandeln
+
+Der Router begrenzt, wie schnell und wie viel jeder Aufrufer gleichzeitig ausführen kann, und beide Limits antworten mit `429`. Lesen Sie `X-Comfy-Error-Type`, um sie zu unterscheiden, denn sie werden auf unterschiedliche Weise aufgehoben:
+
+- **`rate_limited`**: Sie haben Ihr Anfragenkontingent aufgebraucht, das kontinuierlich über ein Zeitfenster von einer Minute aufgefüllt wird.
+  - **Vorgehen**: Warten Sie `Retry-After` Sekunden, bevor Sie Ihre nächste Anfrage senden. Das Abschließen laufender Aufrufe füllt das Kontingent nicht wieder auf.
+  - **Was zählt**: Das Kontingent zählt jede Router-Anfrage, einschließlich Katalogabfragen, Schätzungen und Abfragen des Warteschlangenstatus. Es folgt Ihrem authentifizierten Konto, nicht Ihrer IP-Adresse.
+  - **Was nicht zählt**: Aufrufe, die mit Ihrem eigenen Anbieter-Schlüssel ausgeführt werden.
+  - **Wenn der Anbieter den Aufruf gedrosselt hat**: `X-Comfy-Upstream-Status` ist `429`, und `Retry-After` ist nur vorhanden, wenn der Anbieter einen solchen Header gesendet hat.
+- **`concurrency_limit_exceeded`**: Sie belegen so viel gleichzeitig laufende Kapazität, wie Ihnen erlaubt ist. `detail` nennt das erreichte Limit: die Anzahl gleichzeitiger Aufrufe, die Anzahl gleichzeitiger Aufrufe von als teuer eingestuften Modellen oder die Ausgaben, die für noch laufende Aufrufe gebunden sind. Die Ablehnung wegen teurer Modelle enthält `X-Model-Concurrency-Limit`, `X-Model-Concurrency-Current` und `X-Model-Concurrency-Remaining`, und die Ablehnung wegen gebundener Ausgaben enthält die Header `X-Committed-Spend-*`. Versuchen Sie es erneut, sobald einer Ihrer laufenden Aufrufe abgeschlossen ist.
+
+Keine der beiden Ablehnungen wird berechnet, und beide geben den `Idempotency-Key` frei, sodass Sie es mit demselben Schlüssel erneut versuchen können. Cachen Sie Katalog- und Schemaabfragen, damit sie Ihr Kontingent nicht verbrauchen. Die Zustellung über die Warteschlange hat ein eigenes `429` bei vollem Rückstau: siehe [Zustellung über die Warteschlange](/de/development/comfy-router/queue).
 
 ## Nächste Schritte
 
+Wenn Sie weitergehen möchten, lesen Sie, wie Router fehlgeschlagene Aufrufe abrechnet, langlaufende Aufträge zustellt und seine Header benennt.
+
 - [Abrechnung](/de/development/comfy-router/billing): Was eine Ablehnung, ein Timeout oder eine Wiederholung kostet.
+- [Zustellung in der Warteschlange](/de/development/comfy-router/queue): Langlaufende Aufträge ausführen, ohne eine Verbindung offen zu halten, und Fehler bei Anfragen in der Warteschlange behandeln.
 - [Headers](/de/development/comfy-router/headers): Idempotenz, Request-IDs und Header zur Steuerung der Wiederholungsversuche.
 - [API-Referenz](/de/development/comfy-router/reference#error-buckets): Alle Fehlerkategorien, die Router zurückgibt.
