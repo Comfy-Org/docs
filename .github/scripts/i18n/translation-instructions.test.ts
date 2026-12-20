@@ -50,7 +50,8 @@ describe("buildTranslationInstructions", () => {
 
   test("title rule states precedence over preservation and over the formula", () => {
     const text = buildTranslationInstructions(langs[0], []);
-    expect(text).toContain("the frontmatter `title` is always re-checked against the title rule");
+    expect(text).toContain("on a model or tutorial page the frontmatter `title` is always re-checked against the title rule");
+    expect(text).toContain("interface, development and utility pages keep their `ComfyUI <Topic>` shape");
     expect(text).toContain("`Wan Animate 2: Motion Transfer`");
     expect(text).toContain("do not insert `ComfyUI` or the locale equivalent just to match the formula");
   });
