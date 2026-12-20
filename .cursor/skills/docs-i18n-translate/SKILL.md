@@ -105,11 +105,11 @@ lead with it: a localized model or tutorial title never opens with `ComfyUI`
 
 `description` conveys the same scope as EN and stays within 40-160 characters
 (target 120-155) in every locale: condense instead of exceeding 160, and never
-pad a complete description to reach the target. The frontmatter `title` is
-exempt from the "preserve unchanged wording" rule: it is always translated
-against the title rule, so an existing title that opens with `ComfyUI` on a
-model or tutorial page is rewritten even when the English title did not change.
-A title that already leads with the model name and names the capability
+pad a complete description to reach the target. The title rule overrides
+"preserve unchanged wording" only for non-compliant titles: an existing model or
+tutorial title that opens with `ComfyUI` or drops the model name is rewritten
+even when the English title did not change, while a title that already complies
+is preserved as is. A title that already leads with the model name and names the capability
 (`Wan Animate 2: Motion Transfer`) is valid and keeps its shape; do not insert
 `in ComfyUI` just to match the formula. Interface, development and utility pages
 with no single model to lead with keep their own title shape. When an EN page's

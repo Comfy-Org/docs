@@ -18,7 +18,7 @@ export function buildTranslationInstructions(
   return [
     `Translate the English source into ${lang.name}.`,
     "The English source is authoritative — always follow it for meaning.",
-    "If a current translation is provided, use it as context: preserve wording where the English is unchanged; only update sections that differ from the English. Exception: the frontmatter `title` is exempt from wording preservation; always translate it against the title rule below, even when the English title did not change.",
+    "If a current translation is provided, use it as context: preserve wording where the English is unchanged; only update sections that differ from the English. Exception: a frontmatter `title` that violates the title rule below (for example an existing model or tutorial title that opens with ComfyUI or drops the model name) is rewritten even when the English title did not change; a title that already complies with the title rule is preserved as is.",
     "Keep Markdown reference definitions and their reference IDs unchanged. Do not expand repeated references into inline links.",
     "Keep external URLs unchanged. Preserve Markdown link destinations and translate only their labels. Keep punctuation and particles outside URLs.",
     "Preserve ALL MDX/JSX syntax exactly: component tags, import statements, code blocks, URLs, frontmatter YAML structure.",
