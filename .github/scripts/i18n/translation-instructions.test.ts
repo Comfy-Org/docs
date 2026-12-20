@@ -50,11 +50,12 @@ describe("buildTranslationInstructions", () => {
 
   test("title rule states precedence over preservation and over the formula", () => {
     const text = buildTranslationInstructions(langs[0], []);
-    expect(text).toContain("on a model or tutorial page built around one model name, the frontmatter `title` is always re-checked");
-    expect(text).toContain("rewrite an existing title there (tutorial pages included)");
-    expect(text).toContain("utility pages (for example `tutorials/utility/*`, which have no single model name), interface pages and development pages take precedence and keep their `ComfyUI <Topic>` shape");
+    expect(text).toContain("the frontmatter `title` is exempt from wording preservation");
+    expect(text).toContain("always translate it against the title rule below");
+    expect(text).toContain("on a model or tutorial page built around one model name leads with the official model name");
     expect(text).toContain("`Wan Animate 2: Motion Transfer`");
     expect(text).toContain("do not insert `ComfyUI` or the locale equivalent just to match the formula");
+    expect(text).toContain("Interface, development and utility pages with no single model to lead with keep their own title shape");
   });
 
   test("description rule forbids padding short copy", () => {
