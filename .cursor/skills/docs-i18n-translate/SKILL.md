@@ -104,15 +104,22 @@ lead with it: a localized model or tutorial title never opens with `ComfyUI`
 | ru | `{Model} в ComfyUI: {capability}` |
 
 `description` conveys the same scope as EN and stays within 40-160 characters
-(target 120-155) in every locale: condense instead of exceeding 160. When an EN
-page's title/description changes in this repo, the zh/ja/ko values are updated
-in the same commit. Rules and examples: [.cursor/rules/docs-frontmatter.mdc](../../rules/docs-frontmatter.mdc).
+(target 120-155) in every locale: condense instead of exceeding 160, and never
+pad a complete description to reach the target. The model-first rule overrides
+the "preserve unchanged wording" rule for the frontmatter `title`: an existing
+title that opens with `ComfyUI` is rewritten even when the English title did not
+change. A title that already leads with the model name and names the capability
+(`Wan Animate 2: Motion Transfer`) is valid and keeps its shape; do not insert
+`in ComfyUI` just to match the formula. When an EN page's title/description
+changes in this repo, the zh/ja/ko values are updated in the same commit. Rules
+and examples: [.cursor/rules/docs-frontmatter.mdc](../../rules/docs-frontmatter.mdc).
 
 ### Numbers and grammar in localized prose
 
-- German prose uses German separators: `.` for thousands and `,` as the decimal
-  mark (`100.000`, `2.000.000`, `0,1 mm`). Version numbers, code spans, API field
-  names (`height_mm`) and file sizes stay byte-for-byte English.
+- German running prose uses German separators: `.` for thousands and `,` as the
+  decimal mark (`100.000`, `2.000.000`, `0,1 mm`). This is the one exception to
+  exact numeric preservation: prices and credits, version numbers, code spans,
+  API field names (`height_mm`) and file sizes stay byte-for-byte English.
 - Russian keeps the grammatical case after prepositions and in fixed phrases
   (`при значении`, never `при значения`).
 

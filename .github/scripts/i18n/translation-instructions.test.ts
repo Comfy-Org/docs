@@ -41,6 +41,32 @@ describe("buildTranslationInstructions", () => {
     expect(ru).toContain("never `при значения`");
   });
 
+  test("link preservation rules survive the extraction", () => {
+    const text = buildTranslationInstructions(langs[0], []);
+    expect(text).toContain("Keep Markdown reference definitions and their reference IDs unchanged");
+    expect(text).toContain("Do not expand repeated references into inline links");
+    expect(text).toContain("Preserve Markdown link destinations and translate only their labels");
+  });
+
+  test("title rule states precedence over preservation and over the formula", () => {
+    const text = buildTranslationInstructions(langs[0], []);
+    expect(text).toContain("the frontmatter `title` is always re-checked against the title rule");
+    expect(text).toContain("`Wan Animate 2: Motion Transfer`");
+    expect(text).toContain("do not insert `ComfyUI` or the locale equivalent just to match the formula");
+  });
+
+  test("description rule forbids padding short copy", () => {
+    const text = buildTranslationInstructions(langs[0], []);
+    expect(text).toContain("Do not pad a description that already states its facts");
+  });
+
+  test("German rule declares itself the numeric-preservation exception", () => {
+    const de = buildTranslationInstructions({ code: "de", name: "German" }, []);
+    expect(de).toContain("This is the one exception to exact numeric preservation");
+    const base = buildTranslationInstructions({ code: "es", name: "Spanish" }, []);
+    expect(base).toContain("The only exception is German running prose");
+  });
+
   test("preserve terms are injected", () => {
     const text = buildTranslationInstructions(langs[0], ["ComfyUI", "LoRA"]);
     expect(text).toContain("Do NOT translate these technical terms: ComfyUI, LoRA");
