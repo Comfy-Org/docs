@@ -90,10 +90,35 @@ Other rules that the reviews keep flagging:
 ### Title / description frontmatter (localized pages)
 
 `title` and `description` frontmatter carry localized meaning, not word-for-word
-translation. Localized titles keep the official product name untranslated;
-descriptions convey the same scope as EN within 40-160 chars. When an EN page's
-title/description changes in this repo, the zh/ja/ko values are updated in the
-same commit. Rules and examples: [.cursor/rules/docs-frontmatter.mdc](../../rules/docs-frontmatter.mdc).
+translation. Localized titles keep the official product name untranslated and
+lead with it: a localized model or tutorial title never opens with `ComfyUI`
+(`ComfyUI での…`, `ComfyUI의…`, `ComfyUI 中的…`). Use the locale formula:
+
+| Locale | Model or tutorial page |
+|--------|------------------------|
+| zh | `{Model}：ComfyUI {capability}` (fullwidth `：`) |
+| ja | `{Model}: ComfyUI {capability}` (ASCII `:`) |
+| ko | `{Model}: ComfyUI {capability}` (ASCII `:`) |
+| es | `{Model} en ComfyUI: {capability}` |
+| de | `{Model} in ComfyUI: {capability}` |
+| ru | `{Model} в ComfyUI: {capability}` |
+
+`description` conveys the same scope as EN and stays within 40-160 characters
+(target 120-155) in every locale: condense instead of exceeding 160. When an EN
+page's title/description changes in this repo, the zh/ja/ko values are updated
+in the same commit. Rules and examples: [.cursor/rules/docs-frontmatter.mdc](../../rules/docs-frontmatter.mdc).
+
+### Numbers and grammar in localized prose
+
+- German prose uses German separators: `.` for thousands and `,` as the decimal
+  mark (`100.000`, `2.000.000`, `0,1 mm`). Version numbers, code spans, API field
+  names (`height_mm`) and file sizes stay byte-for-byte English.
+- Russian keeps the grammatical case after prepositions and in fixed phrases
+  (`при значении`, never `при значения`).
+
+Both rules are part of `buildTranslationInstructions` in
+`.github/scripts/i18n/translation-instructions.ts`, so a new locus of the class
+belongs there (and in its test) rather than in a one-off page fix.
 
 ## Environment (`.env.local`)
 
