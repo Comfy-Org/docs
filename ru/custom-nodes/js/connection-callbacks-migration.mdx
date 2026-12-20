@@ -2,20 +2,22 @@
 title: "Миграция обратных вызовов подключений для расширений фронтенда"
 sidebarTitle: "Обратные вызовы подключений"
 description: "Порядок обратных вызовов onConnectionsChange и удаления узлов, SubgraphIO на границах подграфов и graph.events в расширениях ComfyUI."
-translationSourceHash: 06a9ae24
+translationSourceHash: 9a2f855a
 translationFrom: custom-nodes/js/connection-callbacks-migration.mdx
 translationBlockHashes:
   "_intro": cd84d91b
   "Check for SubgraphIO at subgraph boundaries": c049a9fe
   "Subscribe to node lifecycle events with graph.events": 1100692e
   "Node removal fires callbacks in this order (partially tested)": 720324f8
-  "Workflow load resolves peer nodes before onConnectionsChange runs": 2b775215
+  "Workflow load resolves peer nodes before onConnectionsChange runs": 87ff3f70
+  "Unresolvable subgraph links are pruned on load": 09efbd4a
   "API prompt import does not reconnect resolved inputs": 619d6b69
   "Reject connections before they are made": b9b94a8e
   "Removing a link inside the output callback skips the input callback": 3317def4
   "Replace removed slot events": 5c3ec663
   "Read connection state from callback arguments or node methods": 9da17ab0
 ---
+
 Сигнатуры колбэков не изменились. `onConnectionsChange`, `onConnectInput`, `onConnectOutput` и `onBeforeConnectInput` сохраняют прежние аргументы и момент вызова. Об изменениях в регистрации связей и API `LinkNetwork` см. в разделе [Миграция регистрации связей](/ru/custom-nodes/js/link-registration-migration).
 
 ## Проверка SubgraphIO на границах подграфа
@@ -79,9 +81,19 @@ graph.events.addEventListener('node:added', (e) => {
 узла, сделайте это на шаге 2 через `graph.getNodeById()`. К моменту
 `node:removed` узел уже исчез.
 
-## Загрузка рабочего процесса создаёт соседние узлы до вызова onConnectionsChange
+## Загрузка рабочего процесса разрешает соседние узлы до вызова onConnectionsChange
 
-`graph.configure()` создаёт все узлы рабочего процесса до того, как запустится собственный `configure()` любого узла, и вызывает `onConnectionsChange` для восстановленных соединений. Поэтому, когда ваш колбэк `onConnectionsChange` срабатывает во время загрузки, каждый соседний узел уже существует, а его соединение уже зарегистрировано, так что `graph.getNodeById()` и поиск соединений изнутри этого колбэка работают корректно.
+`graph.configure()` создаёт все узлы рабочего процесса до того, как запустится собственный `configure()` любого узла, и вызывает `onConnectionsChange` для восстановленных соединений. Поэтому, когда ваш колбэк `onConnectionsChange` срабатывает во время загрузки для восстановленного соединения, каждый соседний узел уже существует, а его соединение уже зарегистрировано, так что `graph.getNodeById()` и поиск соединений изнутри этого колбэка работают корректно. Соединения, удалённые из определения подграфа, являются исключением, как описано в следующем разделе.
+
+## Неразрешимые ссылки подграфа удаляются при загрузке
+
+При загрузке определения подграфа ссылки внутри него, которые никогда не смогут разрешиться, удаляются. Ссылка не может разрешиться, если отсутствует её исходный или целевой узел, если слот на границе подграфа выходит за допустимый диапазон или если узел удалил сериализованный вход, на который указывала ссылка. Каждая удалённая ссылка вызывает `onConnectionsChange(type, index, false, link, slotOrIO)` на каждом ещё существующем конечном узле. Новое уведомление `false` во время загрузки означает, что ссылка была удалена при очистке, а не что её отключил пользователь.
+
+- **Время выполнения.** Очистка выполняется при настройке определения подграфа, после его узлов и их вызовов `configure()` и до запуска любых обработчиков `onGraphConfigured` или `onAfterGraphConfigured`. Узлы, определяющие любой из этих обработчиков, не считаются удалившими вход, поскольку они могут добавлять входы в этих обработчиках. Исключение — вложенные узлы подграфов.
+- **Состояние внутри колбэка.** Каждая удалённая ссылка уже удалена из подграфа, а устаревшие ID очищены из входных и выходных слотов на границе подграфа до вызова первого колбэка. Ссылки, которые всё ещё разрешаются, не затрагиваются.
+- **Изоляция ошибок.** Каждый колбэк конечной точки выполняется в собственном `try`. Исключение выводится как предупреждение и не пропускает другую конечную точку, остальные удалённые ссылки или оставшуюся часть загрузки.
+
+Обработчики, которые трактуют отключение при загрузке как действие пользователя, например удаление динамического входа, должны проверять `app.configuringGraph`; это значение равно `true`, пока загружается рабочий процесс.
 
 ## Импорт промпта API не переподключает разрешённые входы
 
