@@ -1,21 +1,21 @@
 ---
-title: "ComfyUI MiniMax H3: Anleitung zur Videogenerierung"
-description: "Open-Weights-MiniMax H3 in ComfyUI: Workflows für Text zu Video, Bild zu Video und Referenz zu Video mit nativem Stereo-Audio, Tipps zum Schreiben von Prompts und Sage-Attention-Beschleunigung."
+title: "MiniMax H3 in ComfyUI: Videogenerierung mit offenen Gewichten"
+description: "Open-Weights-MiniMax H3 in ComfyUI: Workflows für Text zu Video, Bild zu Video und Referenz zu Video mit nativem Stereo-Audio und Sage Attention."
 sidebarTitle: "Übersicht"
-translationSourceHash: 39ca2080
+translationSourceHash: 67ba7337
 translationFrom: tutorials/video/minimax/minimax-h3.mdx
 translationBlockHashes:
   "_intro": 94f54ee8
   "Key features": 8ca92280
   "Getting started": ced94a98
-  "Choosing the checkpoint precision": 83105324
+  "Choosing the checkpoint precision": 4a53fdf9
   "Workflow index": bdc3b9f8
-  "Setting the output resolution": 8b9bf85a
+  "Setting the output resolution": 1fda252d
   "Clip length": 2d495d82
   "Step count": d2a8a6f8
   "Sampler and scheduler": 0e6c2466
-  "Speeding up generation with Sage Attention": ebfc1e2e
-  "Speeding up generation with sparse attention": 2abdd1b5
+  "Speeding up generation with Sage Attention": 24cc9a70
+  "Speeding up generation with sparse attention": 801c9acf
   "Commercial licensing": 201e2de5
 ---
 
@@ -74,8 +74,6 @@ Die Links führen zu `fl2va` (T2V/I2V); `ref2va`-Dateien liegen im selben Ordner
 
 Wenn der VRAM knapp ist, gehen Sie eine Größenstufe herunter: CPU-Offload kostet mehr als Abstriche bei der Präzision. Auf der RTX-30-Serie sind INT8-Matrixoperationen etwa 2× so schnell wie FP16, und es gibt keinen FP8-Pfad, daher ist INT8 bei gleicher Dateigröße oft schneller als FP8.
 
-Community-Quantisierungen, die kleiner als die INT8-Builds sind, verkleinern die Datei weiter, bringen aber Speicher, keine Geschwindigkeit: Das Sampling ist rechengebunden, eine geringere Bitbreite erhöht den Rechenaufwand, statt ihn zu senken, und INT8 bleibt der schnellste Matrixpfad. Wählen Sie eine kleinere Quantisierung nur, wenn die Gewichte sonst nicht passen. Mit genügend System-RAM für die Gewichte lagert ComfyUI sie aus und H3 läuft auch auf einer 4-GB-GPU, nur langsamer.
-
 H3 benötigt außerdem Video- und Audio-VAEs: [Video fp16 / int8_convrot](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main/vae) und [Audio fp32](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/vae/minimax_h3_audio_vae_fp32.safetensors). Die Vorlagen verwenden int8-Video + fp32-Audio; int8-Video dekodiert auf ComfyUI 0.36.0+ etwa 2× schneller. Tauschen Sie die Dateien im `VAELoader` wie beim Diffusionsmodell aus.
 
 ## Workflow-Index
@@ -129,10 +127,6 @@ Verwenden Sie einen **Latent-Upscaler** auf dem 24-Kanal-Video-Latent, um Ghosti
 Latent-Upscaling spart Zeit, nicht den Spitzen-VRAM (das Refine läuft weiterhin in Zielgröße). Behandeln Sie Refine als partielles Denoise: `denoise` **0.1–0.5** erhält die Komposition; gehen Sie nur höher, um den ersten Durchlauf zu überarbeiten. Geben Sie dem Refine-Sampler genügend Steps, um den mehrstufigen Verlauf neu aufzubauen (siehe Sampler und Scheduler).
 
 Video- und Audio-Latents sind getrennt (24 + 32 Kanäle). Der Upscaler vergrößert nur räumlich das Video; Audio bleibt unverändert, bis Refine beide denoiset. Ein niedriges Refine-`denoise` erhält das Audio des ersten Durchlaufs. Um Audio exakt zu behalten, dekodieren Sie den ersten Durchlauf mit `VAEDecodeAudio` vor dem Refine und verbinden Sie diese Spur mit dem finalen `CreateVideo` (fügen Sie `SaveAudioAdvanced` für einen verlustfreien Export hinzu).
-
-Ein 2x-Upscale mit anschließendem Refine in Zielgröße kann die Haut in Nahaufnahmen überhärten: Gesichter wirken wächsern, feine Textur erscheint rissig. Wenn das Ziel es zulässt, setzen Sie `scale` auf **1.5** (1024 × 576 auf 1536 × 864 bleibt im 32-Pixel-Raster) und halten Sie das Refine-`denoise` niedrig.
-
-Ein externer Video-Upscaler auf einem fertigen Clip ist die Rückfalloption für Clips ohne Latent-Upscale-Durchlauf. Er entfernt Kompressionsrauschen in weiten Aufnahmen, tut sich aber mit Gesichtern schwer und hinterlässt Banding.
 
 ## Cliplänge
 
@@ -202,26 +196,18 @@ Morphing am Clip-Ende oder verzerrter Text im Bild tritt mit Sage oft durch die 
 - Vorlagen verwenden **`int8_convrot`**-Checkpoints. **Comfy Kitchen unterstützt sie nicht** ([Issue #15529](https://github.com/Comfy-Org/ComfyUI/issues/15529)). Verwenden Sie die Standard-Attention oder wechseln Sie `UNETLoader` auf **`pruned_bf16`** und ändern Sie dann das Backend.
 - Bei **bf16**-Checkpoints beseitigt **Comfy Kitchen Attention** (Kanaldrehung vor der Quantisierung) die Artefakte bei ähnlicher Geschwindigkeit.
 
-Fügen Sie **Model Attention Backend** (`comfy kitchen attention`) auf dem Modellpfad zu `BasicGuider` ein (nach LoRA/turbo). Setzt `comfy-kitchen`-INT8-Kernel auf Ihrer Hardware voraus.
-
-Bevorzugen Sie den Node gegenüber dem Startparameter `--use-ck-attention` (0.32.0+): Der Parameter schaltet die Standard-Attention für jedes Modell um, der Node wirkt nur auf das Modell, in dessen Kette er sitzt. Der Gewinn folgt dem Attention-Aufwand: Große Bildflächen und Jobs mit Referenzbildern profitieren, kurze, niedrig aufgelöste Clips ohne Referenzen kaum.
-
-Comfy Kitchen Attention ist ebenfalls INT8: Sie quantisiert die Attention-Eingaben zur Laufzeit. Die Kanaldrehung beseitigt die Artefakte; die Quantisierung kostet weiterhin feine Details, deshalb ist das Backend eine Geschwindigkeitsoption, kein verlustfreier Pfad. Wirkt ein Render weicher als erwartet, vergleichen Sie ihn bei gleichem Seed mit `pytorch attention`, bevor Sie Schritte, Auflösung oder LoRA-Stärke ändern.
+Fügen Sie **Model Attention Backend** (`comfy kitchen attention`) auf dem Modellpfad zu `BasicGuider` ein (NACH LoRA/turbo), oder verwenden Sie `--use-ck-attention` (0.32.0+). Setzt `comfy-kitchen`-INT8-Kernel auf Ihrer Hardware voraus.
 
 ## Generierung mit Sparse Attention beschleunigen
 
-**Model Sparse Attention** (0.35.0+, experimentell) senkt die Attention-Kosten bei langen Clips. Jede Methode braucht CUDA und einen kompilierten `sol_attn`-Kernel aus `comfy-kitchen`; ohne ihn bleiben die Ebenen dicht. Für Basis-H3 nehmen Sie `method` **`sol-attn`** oder **`spark-attn`** (0.48.0+), das ohne Training und ohne passende Gewichte läuft. `sla` und `vsa` funktionieren nur mit darauf trainierten Gewichten.
+**Model Sparse Attention** (0.35.0+, experimentell) senkt die Attention-Kosten bei langen Clips. Für Basis-H3 verwenden Sie `method` **`sol-attn`** (`sla`/`vsa` benötigen passende Gewichte). Erfordert CUDA + `sol_attn` aus `comfy-kitchen`, andernfalls bleiben die Ebenen dicht.
 
-- **`start_percent`** standardmäßig **0.0** (0.2 vor 0.48.0), **`end_percent`** standardmäßig **1.0**. Ein späterer Start (~**0.4**) und ein früheres Ende (~**0.9**) schützen die Anfangs- und Endframes.
-- Behalten Sie **`sink_conditioning`** auf **`exact_kv_and_rows`** bei H3 (schützt gepackte Text-, Audio- und Referenzzeilen). Mit `spark-attn` laufen alle Konditionierungszeilen dicht.
-- **`sol-attn`**: **`tau`** höher = sparsamer/schneller (`1.0` ~16 % exakte Blöcke, `1.3` Standard, `2.0` ~2,7 %).
-- **`spark-attn`**: **`keep_percent`** ist der Anteil exakt gehaltener Key-Blöcke pro Query-Block, Standard **20**. Niedrigere Werte sind schneller und weiter von dicht entfernt. Senken Sie auf **10**, wenn Sie mehr Tempo brauchen, und erhöhen Sie den Wert, wenn das Ergebnis weich wirkt. Die ersten Schritte sind langsamer als der Rest, messen Sie also den ganzen Clip.
-- **`extra_tokens`** (erweitert): Top-Token, die jeder Query-Block zusätzlich zu seinen gewählten Blöcken exakt beachtet, Standard **256** und zugleich Maximum (0 bis 256 in Schritten von 64; **0** deaktiviert). Niedrigere Werte sparen Zeit und rücken näher an das Sparse-Muster. `sol-attn` und `sla` nutzen den Wert, `spark-attn` und `vsa` ignorieren ihn.
-- Sequenzen unterhalb von `min_tokens` (Standard **12288**) bleiben dicht und bringen keinen Gewinn.
+- Standardwerte sind `start_percent` **0.2** und `end_percent` **1.0**. Ein späterer Start (~**0.4**) und ein früheres Ende (~**0.9**) schützen die Anfangs- und Endframes.
+- Behalten Sie **`sink_conditioning`** auf **`exact_kv_and_rows`** bei H3 (schützt gepackte Text-, Audio- und Referenzzeilen).
+- **`tau`**: höher = sparsamer/schneller (`1.0` ~16 % exakte Blöcke, `1.3` Standard, `2.0` ~2,7 %).
+- Kurze Sequenzen unterhalb von `min_tokens` (Standard **12288**) bringen kaum Gewinn.
 
 FastH3 verwendet **`vsa`** mit `keep_percent` **10**; siehe [FastH3-Seite](/de/tutorials/video/minimax/minimax-h3-fastvideo).
-
-Den dichten Teil innerhalb desselben Laufs übernimmt **Model Attention Backend**, wenn dieser Node ebenfalls auf der Modelllinie liegt; sonst laufen diese Aufrufe mit dichter PyTorch-Attention. Beide Nodes stapeln sich: Sparse Attention übernimmt die geeigneten Aufrufe, das Backend den Rest, etwa `dense_blocks`, Sequenzen unter `min_tokens` und den Teil des Zeitplans außerhalb von `start_percent` und `end_percent`. Das Backend braucht einen `bf16`-Checkpoint, da Comfy Kitchen Attention mit den mitgelieferten `int8_convrot`-Builds nicht läuft. Ein Render mit 5 s und 1 MP sowie einer Referenzabbildung dauerte auf einer RTX 3090 185 s mit Standard-Attention, 113 s mit `comfy kitchen attention` und etwa 80 s mit zusätzlichem `sol-attn`.
 
 ### Prüfen, ob Sparse Attention aktiv ist
 
