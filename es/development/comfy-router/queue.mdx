@@ -2,226 +2,78 @@
 title: "Poner en cola solicitudes de Comfy Router"
 sidebarTitle: "Solicitudes en cola"
 description: "Envía una ejecución de Comfy Router, consulta su estado y recógela o cancélala después con las rutas de cola o los SDK de Python y TypeScript."
-translationSourceHash: 1cb97acd
+translationSourceHash: f738f9f1
 translationFrom: development/comfy-router/queue.mdx
 translationBlockHashes:
-  "_intro": bb9adff0
-  "Choose a delivery mode": 04a18c01
-  "Queue routes": e666df87
-  "Submit and collect a request": 8e776a91
-  "Queue response shapes": 5d24692b
-  "Save outputs to your workspace": fd6ac22c
-  "Idempotency and billing": 13db3c04
-  "Queue error responses": 20a13cff
-  "Next": af716b3d
+  "_intro": 1134ffbc
+  "Choose a delivery mode": 7a364dcd
+  "Before you start": cff03149
+  "Submit a request": 6d1380a3
+  "Check the status": fd9dc856
+  "Collect the result": 70ee54d4
+  "Cancel a request": 42a06f46
+  "Collect results without a long-running process": 5c0313f4
+  "Idempotency and billing": 7568dac3
+  "Handle a request that didn't succeed": 1871c40f
+  "Fix a refused queue request": a75fdf03
+  "Next": 96c82ff0
 ---
 
-`POST /v2/models/{provider}/{model}` mantiene la conexión abierta hasta que el modelo termina. La entrega en cola usa el mismo ID de modelo y el mismo cuerpo de solicitud nativo, pero responde en cuanto Router ha admitido la ejecución. Recibes un `request_id` de inmediato y recuperas el resultado cuando está listo, desde el mismo proceso o desde otro.
 
-**La ruta síncrona está limitada a 10 minutos.** El plazo predeterminado de Router se puede configurar en cada despliegue. Una llamada síncrona que lo alcanza se corta con `504` / `deadline_exceeded`, sin importar si el proveedor sigue trabajando. Pon en cola una ejecución si puede superar el plazo o si quien llama no puede mantener una conexión abierta tanto tiempo. Consulta [Las llamadas se cortan en un plazo límite del servidor](/es/development/comfy-router/limitations#las-llamadas-se-cortan-por-un-plazo-límite-del-servidor) para saber qué te dice el plazo sobre la facturación y qué no.
 
-Usa la cola cuando una generación pueda durar más que la conexión que puedes mantener, cuando una solicitud web tenga que responder de inmediato, cuando envíes en un proceso y recojas en otro, o cuando quieras muchas generaciones en curso a la vez. El orden, la admisión, los reintentos, los tiempos de espera, la facturación y la caducidad se deciden en el servidor. Los SDK solo añaden sondeo y comodidad de uso, nada más.
+Con Comfy Router, puedes ejecutar un modelo en una cola en lugar de mantener la conexión abierta: envías la solicitud y recibes un `request_id` de inmediato. Recuperas el resultado más tarde, desde el mismo proceso o desde otro. La ruta síncrona, `POST /v2/models/{provider}/{model}`, mantiene la conexión abierta hasta que el modelo termina. De forma predeterminada, Router cierra la conexión después de 10 minutos. Esta página cubre la entrega en cola: envías una solicitud, consultas su estado, recuperas el resultado o cancelas la solicitud, y gestionas una solicitud que no tuvo éxito.
 
 ## Elegir un modo de entrega
+
+Ambos modos aceptan el mismo ID de modelo y el mismo cuerpo de solicitud. La ruta en cola responde en cuanto Router ha admitido la ejecución.
 
 | | Síncrono | En cola |
 | --- | --- | --- |
 | Ruta | `POST /v2/models/{provider}/{model}` | `POST /v2/models/{provider}/{model}/requests` |
 | Respuesta | `200` con la salida nativa del modelo | `201` con un `request_id` y tres URL |
-| Resultado | En la respuesta | Se recoge más tarde, byte por byte la misma salida |
-| Límite de tiempo | El [plazo límite de 10 minutos](/es/development/comfy-router/limitations#las-llamadas-se-cortan-por-un-plazo-límite-del-servidor) del Router y, después, `504` / `deadline_exceeded` | Ninguno en la ejecución. El resultado finalizado se [conserva 24 horas](#idempotencia-y-facturación) |
+| Resultado | En la respuesta | Se recoge más tarde, la misma salida que devuelve la ruta síncrona |
+| Límite de tiempo | 10 minutos por defecto y, después, `504` con `deadline_exceeded` | Hasta 6 horas esperando en la cola y, después, `queue_timeout` |
 
-Los SDK (`comfy-sdk` y `@comfyorg/sdk`, 0.3.0 o posterior) exponen la cola como tres métodos junto a `run`:
+Envía una ejecución a la cola cuando pueda tardar más de 10 minutos, cuando quien llama no pueda mantener la conexión tanto tiempo o cuando envíes desde un proceso y recojas en otro.
 
-- **`submit(model, body)`** envía la solicitud y devuelve un handle de inmediato. El handle incluye `status()`, `get()`, `cancel()` y un iterador de eventos (`iter_events()` en Python, `events()` en TypeScript).
-- **`subscribe(model, body, ...)`** es enviar, consultar y recoger en una sola llamada, con un callback de progreso.
-- **`handle(model, request_id)`** reconstruye un handle en otro proceso a partir de los dos IDs, sin hacer ninguna llamada.
+El `client.models.submit()` del SDK de Python envía la solicitud a la cola y devuelve un handle. Para saber cómo se comportan los ayudantes de cola de los SDK, consulta [`events()` no es `subscribe()`](/development/api-development/sdks#events-is-not-subscribe).
 
-Los dos IDs hacen falta en todas partes porque ambos identifican la solicitud: la ruta es `/v2/models/{provider}/{model}/requests/{request_id}`.
+## Antes de empezar
 
-<Note>
-  Aquí `events()` **no** es el `job.events()` del cliente de Comfy Cloud. Este consulta la ruta de estado y devuelve observaciones de la cola (estado y posición en la cola) para una solicitud del Router. El de Cloud es un flujo SSE en vivo de una tarea de flujo de trabajo de ComfyUI que transporta progreso, vistas previas y salidas. `subscribe()` es además una tercera cosa distinta: no es un iterador en absoluto, sino enviar, consultar y recoger combinados en una sola llamada. Consulta [`events()` no es `subscribe()`](/es/development/api-development/sdks#events-no-es-subscribe).
-</Note>
+Antes de enviar una solicitud, asegúrate de tener:
 
-## Rutas de la cola
+- **Una clave API de Comfy que pertenece a un espacio de trabajo de Comfy**: la cola está limitada al espacio de trabajo detrás de la clave.
+- **La clave en la variable de entorno `COMFY_API_KEY`**: los ejemplos de esta página la leen desde ahí. Una variable que exportas con `export` solo dura para la sesión actual de la terminal, así que agrégala a tu perfil de shell para conservarla.
+- **Una terminal compatible con Bash que tenga `curl` y `uuidgen`**.
 
-| Ruta | Respuesta |
-| --- | --- |
-| `POST /v2/models/{provider}/{model}/requests` | `201` con `request_id`, `status`, `queue_position`, `status_url`, `response_url`, `cancel_url` |
-| `GET /v2/models/{provider}/{model}/requests/{request_id}/status` | `200` con el `status` y el `queue_position` actuales, más una indicación de `Retry-After` |
-| `GET /v2/models/{provider}/{model}/requests/{request_id}` | `200` con la salida nativa del modelo una vez finalizada, `202` con el cuerpo de estado mientras no lo esté |
-| `PUT /v2/models/{provider}/{model}/requests/{request_id}/cancel` | `202` `CANCELLATION_REQUESTED`, o `409` `ALREADY_COMPLETED` |
+Antes de enviar, comprueba que tu clave puede usar la cola sin costo. Lee el estado de un ID de solicitud que no existe:
 
-`status` es uno de `IN_QUEUE`, `IN_PROGRESS` o `COMPLETED`. No existe un estado aparte de fallido o cancelado: una solicitud que no tuvo éxito es `COMPLETED` y lleva un `error_type`, así que bifurca según la presencia de ese campo, no según un cuarto valor de estado. Los SDK lo hacen por ti: `get()` lanza o rechaza con el error tipado de Router en lugar de devolver el fallo como resultado.
-
-No hay eventos de progreso, webhooks ni niveles de prioridad: la ruta de estado es la forma de seguir una solicitud. La [referencia de la API](/es/development/comfy-router/reference#endpoints) contiene el contrato completo de cada ruta.
-
-## Enviar y recoger una solicitud
-
-Esto encola la misma solicitud que envía el [inicio rápido](/es/development/comfy-router/quickstart) y recoge la imagen. Primero exporta tu clave como `COMFY_API_KEY`.
-
-<CodeGroup>
-```python Python
-from comfy_sdk import Comfy
-
-# Lee COMFY_API_KEY del entorno.
-# Cada llamada a submit() genera su propia Idempotency-Key y la reutiliza para los reintentos automáticos.
-with Comfy() as client:
-    handle = client.models.submit(
-        "bfl/flux-2-pro",
-        {"prompt": "a red teapot on a windowsill, morning light"},
-    )
-    print("request_id:", handle.request_id)  # junto con el ID del modelo, es todo lo que necesita otro proceso
-
-    # Consulta hasta que la solicitud se complete, esperando el Retry-After que indica el servidor.
-    for update in handle.iter_events():
-        print(update.status, update.queue_position)
-
-    # La carga propia del proveedor, el mismo valor que devuelve models.run().
-    # Una solicitud que falló o se canceló lanza aquí el error tipado de Router.
-    result = handle.get()
-
-print("image:", result["result"]["sample"])
+```bash
+curl -i "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/00000000-0000-0000-0000-000000000000/status" \
+  -H "X-API-Key: $COMFY_API_KEY"
 ```
 
-```typescript TypeScript
-import { comfy } from "@comfyorg/sdk";
+Cuando tu clave funciona, Router responde `404` con `X-Comfy-Error-Type: request_not_found`, porque ninguna solicitud tiene ese ID. Un `401` significa que la clave no es válida. Un `403` con `not_enabled` significa que la clave no puede usar la cola.
 
-// Lee COMFY_API_KEY del entorno.
-// Cada llamada a submit() genera su propia Idempotency-Key y la reutiliza para los reintentos automáticos.
-type FluxResult = { result: { sample: string } };
-const handle = await comfy.models.submit<FluxResult>("bfl/flux-2-pro", {
-  prompt: "a red teapot on a windowsill, morning light",
-});
-console.log("requestId:", handle.requestId); // junto con el ID del modelo, es todo lo que necesita otro proceso
+## Enviar una solicitud
 
-// Consulta hasta que la solicitud se complete, esperando el Retry-After que indica el servidor.
-for await (const update of handle.events()) {
-  console.log(update.status, update.queuePosition);
-}
+Al enviar, la ejecución se coloca en la cola de tu espacio de trabajo y obtienes el `request_id` que necesitas para cada paso posterior.
 
-// El mismo resultado que devuelve models.run(). Una solicitud que falló o se canceló se rechaza aquí.
-const result = await handle.get();
-if (result.kind !== "json") throw new Error("expected a JSON result");
+<Warning>
+  Enviar una solicitud ejecuta el modelo y gasta créditos.
+</Warning>
 
-console.log("image:", result.data.result.sample);
-```
+Envía el cuerpo de solicitud nativo del modelo a la ruta en cola, con un nuevo `Idempotency-Key`:
 
-```bash cURL
-BASE="https://api.comfy.org/v2/models/bfl/flux-2-pro"
-
-# 1. Envía. Router responde 201 con request_id, status_url, response_url y cancel_url.
-curl "$BASE/requests" \
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests" \
   -H "X-API-Key: $COMFY_API_KEY" \
   -H "Idempotency-Key: $(uuidgen)" \
   -H "Content-Type: application/json" \
   -d '{"prompt": "a red teapot on a windowsill, morning light"}'
-
-# 2. Consulta hasta que el estado sea COMPLETED, esperando los segundos de Retry-After que indica cada respuesta.
-REQUEST_ID="<request_id from the 201 body>"
-curl -i "$BASE/requests/$REQUEST_ID/status" -H "X-API-Key: $COMFY_API_KEY"
-
-# 3. Recoge. 200 con la salida nativa del modelo, 202 con el cuerpo de estado mientras sigue ejecutándose.
-curl "$BASE/requests/$REQUEST_ID" -H "X-API-Key: $COMFY_API_KEY"
-
-# 4. Cancela una solicitud que no ha terminado. Una petición, no una garantía.
-curl -X PUT "$BASE/requests/$REQUEST_ID/cancel" -H "X-API-Key: $COMFY_API_KEY"
-```
-</CodeGroup>
-
-Cada [página de modelo](/es/development/comfy-router/models) incluye esta forma para su propio modelo en **Poner en cola y recoger después**, junto al fragmento síncrono.
-
-### Seguir el progreso y recoger en una sola llamada
-
-Cuando sí quieres esperar pero también quieres mostrar el progreso, `subscribe` combina envío, consulta y recogida en una sola llamada:
-
-<CodeGroup>
-```python Python
-def on_update(update):
-    print(update.status, update.queue_position)
-
-result = client.models.subscribe(
-    "bfl/flux-2-pro",
-    {"prompt": "a red teapot on a windowsill, morning light"},
-    on_queue_update=on_update,
-    timeout=300,
-)
 ```
 
-```typescript TypeScript
-const result = await comfy.models.subscribe<FluxResult>(
-  "bfl/flux-2-pro",
-  { prompt: "a red teapot on a windowsill, morning light" },
-  {
-    onQueueUpdate: (update) => console.log(update.status, update.queuePosition),
-    timeoutMs: 300_000,
-  },
-);
-```
-</CodeGroup>
-
-El tiempo de espera es un límite del lado del cliente, sin significado en el servidor. Cuando se agota, `subscribe` hace un intento de cancelación de mejor esfuerzo antes de lanzar. Una cancelación solo surte efecto en una solicitud que aún no ha empezado a ejecutarse: una generación que ya está en curso en el socio se completa y se cobra, la recoja alguien o no. Usa `submit` cuando la solicitud deba sobrevivir a quien la llama.
-
-### Recoger desde otro proceso
-
-Guarda el `request_id` junto al ID del modelo. Ambos son necesarios para reconstruir un handle, y no se hace ninguna llamada hasta que lo uses.
-
-<CodeGroup>
-```python Python
-handle = client.models.handle("bfl/flux-2-pro", request_id)
-result = handle.get()
-```
-
-```typescript TypeScript
-const handle = comfy.models.handle<FluxResult>("bfl/flux-2-pro", requestId);
-const result = await handle.get();
-```
-</CodeGroup>
-
-### Consultar el estado o cancelar
-
-`status()` es una sola consulta y devuelve el estado actual. `cancel()` pide al servidor que detenga una solicitud que no ha terminado. Es una petición, no una garantía: una ejecución que ya está en marcha en el socio puede completarse de todos modos, y el siguiente `status()` es lo que es cierto.
-
-<CodeGroup>
-```python Python
-update = handle.status()
-print(update.status, update.queue_position, update.error_type)
-
-handle.cancel()
-```
-
-```typescript TypeScript
-const update = await handle.status();
-console.log(update.status, update.queuePosition, update.errorType);
-
-await handle.cancel();
-```
-</CodeGroup>
-
-### Python asíncrono
-
-`AsyncComfy` replica cada nombre, argumento y orden de argumentos. No existe `submit_async`, por la misma razón por la que no existe `run_async`.
-
-```python
-from comfy_sdk import AsyncComfy
-
-async with AsyncComfy() as client:
-    handle = await client.models.submit(
-        "bfl/flux-2-pro",
-        {"prompt": "a red teapot on a windowsill, morning light"},
-    )
-    async for update in handle.iter_events():
-        print(update.status, update.queue_position)
-    result = await handle.get()
-```
-
-### Errores que lanzan los SDK
-
-Una solicitud que terminó sin éxito se reporta como `COMPLETED` con un `error_type`. `get()` y `subscribe()` lo convierten en el error tipado de Router que corresponde al grupo: las clases de `comfy_sdk.router_exceptions` en Python, y `routerErrors.*` en TypeScript. El iterador de eventos no lanza en ese caso, porque es una vista del progreso de la cola: una finalización que lleva un `error_type` se entrega como la última observación, y es `get()` el que recoge. Un `403` `not_enabled` en el envío llega como `NotEnabled` y es terminal, así que los SDK no lo reintentan.
-
-## Formas de respuesta de la cola
-
-**Enviar, `201`.** En este punto, `status` siempre es `IN_QUEUE`. Las tres URL son absolutas y requieren la misma clave que el envío para autenticarse.
+De forma predeterminada, Router comprueba el cuerpo con el esquema de entrada del modelo antes de poner la ejecución en cola, así que un cuerpo que el modelo rechazaría se rechaza de inmediato con `422`. Cuando Router admite la ejecución, responde `201`:
 
 ```json
 {
@@ -234,22 +86,32 @@ Una solicitud que terminó sin éxito se reporta como `COMPLETED` con un `error_
 }
 ```
 
-`request_id` también es el valor del encabezado `X-Comfy-Request-Id` del envío. Mantén el ID del modelo junto a él: la solicitud se identifica por ambos.
+Guarda el `request_id` del cuerpo junto con el ID del modelo, aquí `bfl/flux-2-pro`. Todas las rutas de la cola identifican la solicitud con ambos. No uses en su lugar el encabezado `X-Comfy-Request-Id`: identifica esta llamada HTTP, no la solicitud en cola. Las tres URL son las rutas que usan las secciones siguientes y aceptan la misma clave que el envío.
 
-**Estado, `200`.** La misma forma, con el estado actual. `queue_position` cuenta las solicitudes que tienes por delante y llega a `0` cuando la ejecución está al frente. `Retry-After` en esta respuesta es la estimación de Router sobre cuándo vale la pena volver a consultar. Es una indicación, no un límite, y una solicitud al final de la cola recibe un tiempo de espera mayor que una que ya se está ejecutando. Consultar más rápido no te permite saber nada antes y consume tu propio cupo de límite de velocidad.
+Para definir la variable de shell que usan los ejemplos siguientes:
 
-```json
-{
-  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
-  "status": "IN_PROGRESS",
-  "queue_position": 0,
-  "status_url": "...",
-  "response_url": "...",
-  "cancel_url": "..."
-}
+```bash
+REQUEST_ID="<request_id from the 201 body>"
 ```
 
-Una solicitud que finalizó sin éxito es `COMPLETED` con un `error_type`, que lleva la misma categoría general que la lectura del resultado asigna a `X-Comfy-Error-Type`. El campo está ausente en caso de éxito en lugar de ser `null`.
+## Comprobar el estado
+
+La lectura de estado te indica si la solicitud está en espera, en ejecución o finalizada, sin transferir el resultado. Consúltala repetidamente hasta que `status` sea `COMPLETED`:
+
+```bash
+curl -i "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/status" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Router responde `200` con la misma forma que en el envío. `status` es uno de tres valores:
+
+| `status` | Significado |
+| --- | --- |
+| `IN_QUEUE` | En espera de un turno. `queue_position` cuenta las solicitudes que van delante de la tuya, y `0` significa que la tuya es la siguiente. |
+| `IN_PROGRESS` | En ejecución. `queue_position` no aparece. |
+| `COMPLETED` | Finalizado. Si la solicitud no tuvo éxito, el cuerpo incluye un `error_type`. |
+
+No existe un estado independiente de fallido o cancelado. Una solicitud que no tuvo éxito queda como `COMPLETED` con un `error_type`. Cuando hay éxito, `error_type` no aparece en lugar de ser `null`, así que comprueba si el campo está presente:
 
 ```json
 {
@@ -262,65 +124,139 @@ Una solicitud que finalizó sin éxito es `COMPLETED` con un `error_type`, que l
 }
 ```
 
-**Resultado.** `200` contiene la salida nativa propia del modelo, byte por byte lo que la ruta síncrona devuelve para el mismo modelo y entrada, bajo el `Content-Type` propio del proveedor. Mientras la solicitud no ha finalizado, la lectura responde `202` con el cuerpo de estado anterior, de modo que un cliente que solo consulta la URL del resultado interpreta un solo tipo. Una solicitud fallida vuelve como una respuesta de error con `X-Comfy-Error-Type` establecido y las mismas categorías que la ruta síncrona.
+[Gestionar una solicitud que no tuvo éxito](#manejar-una-solicitud-que-no-tuvo-éxito) enumera cada `error_type` y qué hacer.
 
-**Cancelar.** `202` con `CANCELLATION_REQUESTED` significa que la solicitud se aceptó, no que la ejecución se haya detenido. Una ejecución que el socio ya tiene en curso puede completarse de todos modos, y una generación del socio que llegue a completarse se cobra, tanto si alguien la recoge como si no. Consulta el estado después: una cancelación que surtió efecto aparece como `COMPLETED` con `error_type: cancelled`. Una solicitud que caducó antes de poder ejecutarse muestra `queue_timeout` de la misma manera. Una solicitud que ya había finalizado responde `409` con `ALREADY_COMPLETED`.
+Mientras la solicitud no haya finalizado, la respuesta incluye un encabezado `Retry-After`. Úsalo para marcar el ritmo de tus consultas:
 
-## Guardar las salidas en tu espacio de trabajo
+- **Qué contiene**: el número de segundos que debes esperar antes de volver a consultar.
+- **Su rango**: por defecto, entre 2 y 10 segundos.
+- **Por qué esperarlo**: las lecturas de estado cuentan para tu [límite de solicitudes por llamador](/es/development/comfy-router/limitations#límite-de-tasa-de-solicitudes-por-solicitante), así que espera el valor de `Retry-After` en vez de consultar a un intervalo fijo corto.
 
-Los enlaces a los resultados en cola vencen después de 24 horas. Para conservar los archivos generados en tu espacio de trabajo de Comfy Cloud, envía `persist_outputs=true` en el envío en cola:
+Router no tiene un webhook de finalización, así que la lectura de estado es la forma de seguir una solicitud.
+
+## Recoger el resultado
+
+Cuando el estado sea `COMPLETED`, recoge el resultado desde `response_url`:
 
 ```bash
-curl "$BASE/requests?persist_outputs=true" \
-  -H "X-API-Key: $COMFY_API_KEY" \
-  -H "Idempotency-Key: $(uuidgen)" \
-  -H "Content-Type: application/json" \
-  -d '{"prompt": "a red teapot on a windowsill, morning light"}'
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID" \
+  -H "X-API-Key: $COMFY_API_KEY"
 ```
 
-Usa el mismo `$BASE` que en [Enviar y recopilar una solicitud](#enviar-y-recoger-una-solicitud): `https://api.comfy.org/v2/models/{provider}/{model}`. El cuerpo de la solicitud no cambia.
+Una solicitud que tuvo éxito responde `200` con la salida nativa del modelo, el mismo documento que devuelve la ruta síncrona para el mismo modelo y la misma entrada. Para `bfl/flux-2-pro`, la URL de la imagen está en `result.sample`. Mientras la solicitud no haya finalizado, esta ruta responde `202` con el cuerpo de estado y un encabezado `Retry-After`, así que puedes sondear esta ruta por sí sola.
 
-Después de una ejecución correcta, Router copia cada archivo multimedia generado en los recursos de ese espacio de trabajo. Los archivos se nombran `output-1.jpg`, `output-2.png`, etcétera. El número es la posición de la salida y la extensión coincide con el archivo. Cada recurso se etiqueta con `source:router-api` e incluye metadatos de `router` (`model`, `request_id` y `output_index`) para que puedas relacionarlo con la solicitud. Los archivos se conservan como otros recursos de salida del espacio de trabajo; no vencen con los enlaces a resultados de 24 horas.
+Una solicitud que no tuvo éxito responde en su lugar con una respuesta de error: el estado HTTP, el `error_type` en el cuerpo y el mismo valor en el encabezado `X-Comfy-Error-Type`.
 
-La generación se factura igual que una ejecución en cola sin la opción. El guardado se ejecuta después de que la solicitud ya haya finalizado y se haya cobrado, así que un guardado que falla no cambia el cargo, el estado de la solicitud ni el resultado que recoges. Las respuestas de estado y resultado no incluyen IDs de recursos ni un estado de guardado. Busca los archivos en los recursos del espacio de trabajo. Recoge el resultado cuanto antes si aún necesitas los enlaces de corta duración.
+Cuando el fallo es uno al que la ruta síncrona responde con un `5xx` (cualquier bucket cuyo propio estado sea 5xx, por ejemplo `provider_error`, `no_output`, `provider_timeout`, `deadline_exceeded`, `queue_timeout`, `service_unavailable` o `internal_error`), la recolección responde `409` en su lugar, el mismo estado que responde una solicitud cancelada. El cuerpo es la misma respuesta de error, con el `error_type` almacenado y su `detail`. Toma la decisión según `error_type` y no según el estado. Los fallos a los que se responde con un `4xx` no cambian.
 
-El guardado se aplica a las ejecuciones en cola cuya salida finalizada incluye una URL de medios generados. No es posible guardar algunos modelos de esta manera, incluidos los que solo devuelven bytes en línea. Si no es posible guardar una ejecución, la generación se completa igualmente y se puede recoger como de costumbre. Se guardan como máximo 16 archivos por solicitud, y cada archivo puede pesar hasta 512 MiB.
+Un `409` con `deadline_exceeded` no siempre es definitivo. Si el resultado del modelo llega tarde, dentro de la ventana de retención de resultados, Comfy aún puede facturar la solicitud y adjuntar ese resultado, y la recolección entonces responde `200` con él. Sigue sondeando esa solicitud en lugar de reenviarla, o pagarás también por el reenvío.
 
-Omitido, o `false` (el valor predeterminado): no se guarda nada. Solo se aceptan `true` y `false`; cualquier otro valor se rechaza con `400` y `error_type: invalid_input`. La ruta síncrona no admite la opción: `persist_outputs=true` en `POST /v2/models/{provider}/{model}` se rechaza con `400` y `error_type: invalid_input`. Usa el envío en cola.
+Descarga cada archivo al que apunta el resultado cuando lo recojas, en lugar de almacenar la URL. Las URL de un resultado caducan:
 
-Un espacio de trabajo con la retención de datos cero habilitada nunca puede guardar salidas; la solicitud se rechaza con `403` y `error_type: persist_outputs_forbidden`. No se pone nada en cola ni se cobra. Envía de nuevo sin `persist_outputs` para ejecutar la solicitud sin guardar, o pregunta a un administrador del espacio de trabajo acerca de la configuración de retención de este. Si aún no se puede confirmar la configuración de retención del espacio de trabajo, el envío se rechaza con `503` y `error_type: service_unavailable`; reintenta con retroceso exponencial.
+- **Una URL en el almacenamiento de Comfy**: caduca. [Recursos de resultados](/es/development/comfy-router/reference#recursos-del-resultado) indica cuánto duran las URL de cada modelo.
+- **Una URL propia del proveedor**: cuando Router no puede copiar un archivo al almacenamiento de Comfy, el resultado conserva la URL propia del proveedor. Para ese resultado, la recolección responde `410` con `result_expired` 5 minutos después de que finalice la solicitud.
 
-Un reenvío con la misma `Idempotency-Key` debe enviar el mismo valor de `persist_outputs` que el original, o se rechaza con `409`.
+Para conservar los archivos de una ejecución en tu espacio de trabajo de Comfy Cloud, consulta [Guardar las salidas de Router en tu espacio de trabajo](/es/development/comfy-router/save-outputs).
 
-Los helpers `submit()` de los SDK de Python y TypeScript no aceptan esta opción. Envíala como parámetro de consulta en el envío en cola, como en el ejemplo de curl anterior.
+## Cancelar una solicitud
 
-La [referencia de la API](/es/development/comfy-router/reference#endpoints) documenta el parámetro en el envío en cola.
+Cancela una solicitud cuando ya no necesites su resultado.
+
+<Warning>
+  Cancelar una solicitud `IN_PROGRESS` no garantiza que no se te cobre. El proveedor puede finalizar la generación, y una generación finalizada se cobra.
+</Warning>
+
+Envía `PUT` a `cancel_url`:
+
+```bash
+curl -X PUT "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/cancel" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Router responde de una de dos maneras:
+
+- **`202` con `CANCELLATION_REQUESTED`**: la solicitud no había finalizado y Router la marcó como cancelada.
+- **`409` con `ALREADY_COMPLETED`**: la solicitud ya había finalizado, así que no había nada que cancelar.
+
+```json
+{
+  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+  "status": "CANCELLATION_REQUESTED"
+}
+```
+
+Puedes cancelar una solicitud que esté en `IN_QUEUE` o `IN_PROGRESS`. Lo que detiene la cancelación depende de cuál sea:
+
+- **`IN_QUEUE`**: la solicitud nunca llega al proveedor y no se te cobra.
+- **`IN_PROGRESS`**: Router deja de esperar el resultado, pero el proveedor puede finalizar la generación de todos modos, y se cobra una generación que finalice.
+
+Después de una cancelación, la lectura de estado muestra `COMPLETED` con `error_type: cancelled`. Al recoger una solicitud cancelada, la respuesta es `409` con `cancelled`, a menos que el proveedor haya finalizado y cobrado la generación: en ese caso, esa recogida devuelve el resultado que pagaste.
+
+## Recopilar resultados sin un proceso de larga duración
+
+El proceso que envía una ejecución no tiene que ser el mismo que la recopila, así que una aplicación cuyas funciones terminan rápido, como una aplicación sin servidor, aún puede recopilar ejecuciones largas. Cualquier proceso que tenga una clave del mismo espacio de trabajo puede leer el estado y recopilar el resultado, porque la cola identifica una solicitud por el espacio de trabajo, el ID del modelo y el `request_id`. Para recopilar resultados desde una aplicación sin servidor:
+
+1. En la función que gestiona la solicitud de tu usuario, envía la ejecución.
+2. Guarda el `request_id` junto con el ID del modelo en tu base de datos.
+3. Ejecuta un worker programado, como una tarea cron, que lea el estado de cada solicitud guardada.
+4. Cuando el estado sea `COMPLETED`, recopila el resultado.
+5. Descarga los archivos del resultado.
+6. Marca la solicitud como completada en tu base de datos.
+7. Cuando el estado sea `IN_QUEUE` o `IN_PROGRESS`, deja la solicitud para la siguiente ejecución del worker.
+
+Router mantiene legible el resultado de una solicitud finalizada durante 24 horas después de que se completa. Programa el worker con la frecuencia suficiente para recopilar cada resultado dentro de esas 24 horas, y antes para un resultado que contiene la URL de un proveedor.
 
 ## Idempotencia y facturación
 
-- **El mismo cargo que la ruta síncrona.** Se te factura cuando el proveedor factura a Comfy. El tiempo de espera en la cola no se cobra.
-- **Una `Idempotency-Key` por envío.** El SDK genera una clave nueva por cada llamada a `submit`, así que dos envíos deliberados de la misma entrada son dos solicitudes. Un reintento de la misma llamada con la misma clave no encola una segunda ejecución: devuelve el identificador original con `Idempotent-Replayed: true`. Pasa tu propia clave cuando una respuesta perdida podría haberte costado el `request_id`. Consulta [Encabezados](/es/development/comfy-router/headers).
-- **Los resultados caducan.** Una solicitud finalizada se conserva durante 24 horas después de completarse. Después de eso, las lecturas de estado y de resultado responden `410` y el resultado ya no está. Recoge el resultado de inmediato y descarga las URL de recursos que traiga la salida. Si prefieres conservar los archivos en tu espacio de trabajo, consulta [Guardar las salidas en tu espacio de trabajo](#guardar-las-salidas-en-tu-espacio-de-trabajo).
-- **Las consultas también son solicitudes.** Las lecturas de estado y de resultado cuentan para el [límite de solicitudes por solicitante](/es/development/comfy-router/limitations#límite-de-tasa-de-solicitudes-por-solicitante). Respeta `Retry-After` en lugar de consultar con un intervalo corto fijo.
+La `Idempotency-Key` hace que reintentar un envío sea seguro, y la cola conserva un resultado finalizado durante un tiempo limitado.
 
-## Respuestas de error de la cola
+- **Reutiliza la clave cuando reintentes el mismo envío.** Si se pierde la respuesta de un envío, vuelve a enviar la misma solicitud con la misma clave. Router no encola una segunda ejecución: responde con el identificador de la solicitud original y `Idempotent-Replayed: true`. Todas las personas del espacio de trabajo comparten las claves, y Router conserva cada clave durante 24 horas después de que envíes la solicitud. Usa una clave nueva para cada nueva ejecución. Consulta [Encabezados](/es/development/comfy-router/headers) para ver las reglas completas de la clave.
+- **Pagas lo mismo que cobra la ruta síncrona.** Una ejecución en cola se factura de la misma manera que el mismo cuerpo de solicitud en la ruta síncrona. Una solicitud que agota el tiempo de espera en la cola nunca llega al proveedor, y no se te cobra por ella. Para consultar precios y cantidades de créditos, consulta [Precios de Comfy Router](https://router.comfy.org/pricing/).
+- **Recoge el resultado a tiempo.** Un resultado que Router ya no conserva responde `410` con `result_expired`. Para volver a ejecutar el modelo, envía una nueva solicitud. Consulta [Recoger resultados sin un proceso de larga duración](#recopilar-resultados-sin-un-proceso-de-larga-duración) para saber cuánto tiempo conserva Router un resultado.
 
-| Estado | `X-Comfy-Error-Type` | Significado |
+## Manejar una solicitud que no tuvo éxito
+
+Lee el `error_type` del cuerpo de estado o del encabezado `X-Comfy-Error-Type` cuando lo recopiles. El `detail` del cuerpo agrega una oración sobre esta solicitud, como cuánto tiempo esperó una solicitud con tiempo de espera agotado.
+
+| `error_type` | Qué ocurrió | Qué hacer |
 | --- | --- | --- |
-| `402` | `insufficient_credits` | El espacio de trabajo no puede financiar la ejecución. No se encola nada ni se cobra nada, y la misma `Idempotency-Key` se puede reenviar una vez que tenga fondos. |
-| `403` | `not_enabled` | Este solicitante no puede usar la cola: una clave que no tiene un espacio de trabajo detrás (claves clásicas anteriores a los espacios de trabajo), una solicitud con tu propia clave, o un modelo que la cola no puede ejecutar. También se devuelve el mismo error cuando `persist_outputs=true` y guardar salidas no está habilitado en este entorno; envía de nuevo la solicitud sin el flag para ejecutarla sin guardar. Es definitivo para esa solicitud, no reintentes. |
-| `403` | `persist_outputs_forbidden` | El espacio de trabajo tiene habilitada la retención de datos cero, así que la salida no se puede guardar. No se encola nada ni se cobra nada. Envía de nuevo la solicitud sin `persist_outputs`, o pregunta a un administrador del espacio de trabajo sobre la configuración de retención del espacio de trabajo. |
-| `404` | `model_not_found` | El ID `{provider}/{model}` no corresponde a ningún modelo de Router. |
-| `404` | `request_not_found` | No existe ninguna solicitud con ese ID para este solicitante y este modelo. |
-| `409` | `concurrency_limit_exceeded` | La misma `Idempotency-Key` todavía se está admitiendo. Espera el `Retry-After` y reenvía la misma clave para obtener el handle original. |
-| `409` | `invalid_input` | La `Idempotency-Key` está retenida para una solicitud diferente. Envía esta con una clave nueva. |
-| `409` | `ALREADY_COMPLETED` en el cuerpo | Solo en la ruta de cancelación: la solicitud ya había finalizado, así que no había nada que cancelar. |
-| `410` | | La solicitud existió y ya está fuera de su ventana de retención, 24 horas después de completarse. Es permanente para ese ID. |
-| `422` | `invalid_input` | El modelo rechazó la entrada. El cuerpo incluye el detalle por campo, exactamente como en la ruta síncrona. |
+| `cancelled` | La solicitud fue cancelada. | Enviar una nueva solicitud si aún necesitas el resultado. Consulta [Cancelar una solicitud](#cancelar-una-solicitud) para saber cuándo se cobra una solicitud cancelada. |
+| `queue_timeout` | La solicitud esperó 6 horas sin iniciar. Nunca llegó al proveedor y no se te cobra. | Enviar una nueva solicitud. |
+| `insufficient_credits` | Cuando llegó el turno de la solicitud, el espacio de trabajo no pudo cubrirla. No se te cobra. | Agregar créditos al espacio de trabajo y luego enviar una nueva solicitud. |
+| `budget_exceeded` | Cuando llegó el turno de la solicitud, se había alcanzado un presupuesto del espacio de trabajo. | Enviar una nueva solicitud cuando el presupuesto del espacio de trabajo lo permita. |
+| `content_policy_violation` | El proveedor rechazó la solicitud por motivos de política de contenido. Volver a enviar la misma entrada falla de la misma manera. | Cambiar el prompt o los archivos de entrada y luego enviar una nueva solicitud. |
+| `invalid_input` | El proveedor rechazó la entrada. | Leer `detail` y `upstream_detail` cuando el cuerpo lo incluya, corregir la entrada y luego enviar una nueva solicitud. |
+| `provider_error` | El proveedor informó un fallo o devolvió una respuesta que Router no pudo leer como resultado. | Enviar una nueva solicitud. |
+| `provider_timeout` | El proveedor no respondió dentro de su plazo. | Enviar una nueva solicitud. |
+| `forbidden` | Router rechazó la solicitud cuando llegó su turno, por ejemplo porque el modelo ya no estaba disponible a través de Router. | Leer `detail`. Cuando el modelo no está disponible, `detail` nombra la ruta `/proxy/` del modelo, que aún lo atiende. |
+| `not_enabled` | Router no puede ejecutar este modelo o capacidad en la cola. | Leer `detail`, que indica si debes volver a enviar más tarde o ejecutar el modelo de otra manera. |
+| `internal_error` | El propio Router falló. | Enviar una nueva solicitud. Si vuelve a fallar, contactar a soporte con el `X-Comfy-Request-Id` de la respuesta. |
 
-Todas las respuestas de error incluyen `X-Comfy-Request-Id`. Cítalo cuando contactes a soporte.
+También pueden aparecer otros valores del conjunto completo, como `service_unavailable` o `rate_limited`. Consulta [Grupos de errores](/es/development/comfy-router/reference#categorías-de-error) para cada uno.
+
+## Corregir una solicitud de cola rechazada
+
+Las rutas de la cola rechazan algunas solicitudes antes de que algo se ponga en cola. Cada respuesta de error incluye `X-Comfy-Error-Type` y `X-Comfy-Request-Id`. Cita `X-Comfy-Request-Id` cuando contactes a soporte.
+
+| Estado | `X-Comfy-Error-Type` | Significado y qué hacer |
+| --- | --- | --- |
+| `401` | `unauthorized` | La solicitud no incluía una clave utilizable. Revisa `COMFY_API_KEY`. |
+| `402` | `insufficient_credits` | El espacio de trabajo no tiene suficientes créditos para ejecutar el modelo. Agrega créditos y envía de nuevo. |
+| `403` | `not_enabled` | Esta clave o este modelo no puede usar la cola: una clave sin espacio de trabajo, una solicitud de clave propia (bring-your-own-key) o un modelo que la cola no puede ejecutar. Lee `detail`, que indica la causa. No reintentes la misma solicitud. En su lugar, ejecuta en la ruta síncrona un modelo que la cola no puede ejecutar. |
+| `404` | `model_not_found` | El ID `{provider}/{model}` no corresponde a ningún modelo de Router. Revisa el ID del modelo. |
+| `404` | `request_not_found` | No existe ninguna solicitud con ese ID para este espacio de trabajo y modelo. Comprueba que el ID del modelo en la URL sea el que enviaste. |
+| `409` | `concurrency_limit_exceeded` | El envío original para este `Idempotency-Key` todavía se está procesando. Espera el valor de `Retry-After` y vuelve a enviar la misma clave para obtener el identificador original. |
+| `409` | `invalid_input` | El `Idempotency-Key` ya se usó para una solicitud diferente. Envía esta solicitud con una clave nueva. |
+| `409` | `ALREADY_COMPLETED` en el cuerpo | Solo en la ruta de cancelación: la solicitud ya había finalizado. |
+| `410` | `result_expired` | La solicitud finalizó, pero Router ya no conserva su resultado. No reintentes la lectura. Envía una nueva solicitud para ejecutar el modelo de nuevo. |
+| `422` | `invalid_input` | El esquema de entrada del modelo rechazó el cuerpo. El cuerpo enumera cada campo que falló. |
+| `429` | `queue_backlog_full` | Ya tienes tantas solicitudes en cola sin finalizar como se te permite: de forma predeterminada, tu límite de concurrencia más 100. Envía de nuevo cuando algunas de ellas finalicen. |
+| `429` | `rate_limited` | Enviaste demasiadas solicitudes en una ventana de tiempo. Espera el valor de `Retry-After`. |
 
 ## Siguiente
 
+Una vez que puedas poner una ejecución en cola y recuperarla, estas páginas cubren los reintentos, el contrato completo y cómo guardar las salidas.
+
 - [Errores y reintentos](/es/development/comfy-router/errors): consulta las respuestas de error y reintenta sin que se te cobre por segunda vez.
 - [Referencia de la API](/es/development/comfy-router/reference#endpoints): el contrato completo de cada ruta de la cola.
+- [Guardar las salidas del Router en tu espacio de trabajo](/es/development/comfy-router/save-outputs): conserva los archivos de una ejecución en cola en tu espacio de trabajo de Comfy Cloud.

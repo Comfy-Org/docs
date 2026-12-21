@@ -2,26 +2,31 @@
 title: "Errores y reintentos de Comfy Router"
 sidebarTitle: "Errores y reintentos"
 description: "Consulta las respuestas de error y los detalles de validación de Comfy Router, reintenta con la misma Idempotency-Key y recupérate tras los timeouts."
-translationSourceHash: 4aa30beb
+translationSourceHash: 2b06a13c
 translationFrom: development/comfy-router/errors.mdx
 translationBlockHashes:
-  "_intro": c6490339
-  "Read errors defensively": 65a4930f
-  "Validation errors": 24eacd50
-  "Retry safely": e9469646
-  "Retry outcomes": 4ce558e5
-  "Timeouts and collection": cb83f8f6
-  "Next": 2ae95bd4
+  "_intro": 8a3c6a26
+  "Read an error response": 9946c264
+  "Decide whether to retry": 101d8978
+  "Fix authentication and access errors": a9b2226a
+  "Handle content policy refusals": ba761f15
+  "Fix validation errors": 44c6673c
+  "Retry safely": 8c4ebf0f
+  "Set your client timeout and recover after a timeout": 9de7ca48
+  "Handle rate and concurrency limits": 649bca07
+  "Next": 6b763cc3
 ---
-Una llamada al Router fallida incluye su estado HTTP, una categoría de error en `X-Comfy-Error-Type` y un ID de solicitud en `X-Comfy-Request-Id`. Conserva los tres datos, además de la `Idempotency-Key` que enviaste, antes de decidir si reintentar.
 
-## Leer los errores de forma defensiva
+Cuando una llamada al Router falla, la respuesta te indica por qué y si un reintento puede tener éxito: un estado HTTP, una categoría de error en el encabezado `X-Comfy-Error-Type` y un ID de solicitud en `X-Comfy-Request-Id`. Un reintento también puede iniciar y cobrar una segunda generación, así que la forma en que reintentas importa tanto como si lo haces. Lee primero el error, consulta la categoría en la tabla de abajo y luego reintenta con la misma `Idempotency-Key` solo cuando la categoría indique que un reintento puede ayudar.
 
-Una solicitud fallida puede devolver la página de error HTML de un proxy, JSON truncado o texto sin formato. No dejes que un error de análisis de JSON oculte el estado HTTP ni el ID de solicitud. Estos auxiliares usan un `httpx.Response` en Python y un `Response` de Fetch en TypeScript; los SDK ya exponen campos de error para las llamadas normales del SDK.
+## Leer una respuesta de error
+
+Cada error de Router lleva su categoría en `X-Comfy-Error-Type` y su ID de solicitud en `X-Comfy-Request-Id`. La mayoría de los errores tienen un cuerpo JSON con una cadena `detail` y el mismo `error_type`. Un `422` tiene en su lugar un arreglo `detail[]`, sin `error_type` en el cuerpo, así que lee la categoría desde el encabezado. Conserva el ID de la solicitud: inclúyelo cuando contactes a soporte.
+
+Una solicitud fallida puede devolver una página de error HTML de un proxy, JSON truncado o texto sin formato. No dejes que un error de análisis de JSON oculte el estado HTTP ni el ID de la solicitud. Estas funciones auxiliares leen una respuesta HTTP sin procesar de forma defensiva. Cada pestaña es la misma función auxiliar en un idioma diferente, así que elige la que uses.
 
 <CodeGroup>
-
-```python
+```python Python
 def read_router_error(response):
     body = None
     if response.headers.get("content-type", "").startswith("application/json"):
@@ -40,7 +45,7 @@ def read_router_error(response):
     }
 ```
 
-```typescript
+```typescript TypeScript
 async function readRouterError(response: Response) {
   let body: unknown;
   try {
@@ -62,94 +67,207 @@ async function readRouterError(response: Response) {
 }
 ```
 
-```swift
-// Agrégalo a tu Package.swift:
-//   .package(url: "https://github.com/Comfy-Org/comfy-swift-sdk.git", from: "0.5.0")
-import ComfySwiftSDK
-
-// El SDK lee la respuesta de forma defensiva por ti: un fallo del Router se lanza
-// como ComfyError.router con el estado HTTP, el ID de solicitud, el bucket de error
-// y cualquier detalle de validación por campo ya extraídos, incluso cuando el cuerpo
-// era una página de error HTML o JSON truncado. Captúralo desde cualquier llamada a client.models.
-struct RouterErrorInfo {
-    let status: Int
-    let requestId: String?
-    let errorType: String
-    let message: String
-    let validation: [RouterValidationErrorDetail]
-}
-
-// `client.models.run` es `async throws`, así que un `catch` sin tipo vincula `Error`.
-// Toma `Error` aquí para que el valor capturado se pueda pasar directamente.
-func readRouterError(_ error: Error) -> RouterErrorInfo? {
-    guard let comfyError = error as? ComfyError,
-          case .router(let router) = comfyError else { return nil }
-    return RouterErrorInfo(
-        status: router.httpStatus,
-        requestId: router.requestId,
-        errorType: router.errorType.rawValue,
-        message: router.detail,
-        validation: router.validationErrors
-    )
-}
-```
-
 </CodeGroup>
 
-## Errores de validación
+Router puede agregar categorías. Trata una categoría que no reconozcas como `internal_error` cuando decidas qué hacer, y conserva el valor original en tus registros.
 
-Un `422` de Router significa que la validación falló antes de la llamada al proveedor y no se factura. Su cuerpo tiene un arreglo `detail[]`, con una entrada por cada campo rechazado. La categoría del error está en `X-Comfy-Error-Type`, no en el cuerpo. Por ejemplo:
+## Decidir si reintentar
+
+Cada categoría te indica si la misma solicitud puede tener éxito más adelante. Busca la categoría en `X-Comfy-Error-Type` y luego sigue su fila. "Misma clave" significa la `Idempotency-Key` que enviaste con la llamada fallida.
+
+| Categoría | Estado | ¿Reintentar? | Qué hacer |
+| --- | --- | --- | --- |
+| `invalid_input` | `400`, `413`, `422` o `409` | No | Corrige la solicitud. En un `409`, lee [la respuesta a un reintento con la misma clave](#leer-la-respuesta-a-un-reintento-con-la-misma-clave). |
+| `content_policy_violation` | `400` | No con la misma entrada | Cambia el prompt o las entradas. Consulta [rechazos por política de contenido](#manejar-los-rechazos-por-políticas-de-contenido). |
+| `unauthorized` | `401` | No | Envía una Clave API de Comfy válida. Consulta [errores de autenticación](#corregir-errores-de-autenticación-y-acceso). |
+| `byok_credential_rejected` | `401` | No | Corrige la clave del proveedor almacenada para este proveedor. |
+| `insufficient_credits` | `402` | Después de agregar créditos | Agrega créditos y luego envía la misma clave de nuevo. |
+| `budget_exceeded` | `402` | Después de que el presupuesto se reinicie o se aumente | Espera la hora de reinicio en `budget.resets_at` o aumenta el presupuesto. |
+| `forbidden` | `403` | No | Es posible que tu cuenta o espacio de trabajo no puedan usar este modelo o proveedor. |
+| `not_enabled` | `403` | No | Lee `detail` para ver la causa. |
+| `persist_outputs_forbidden` | `403` | No | Envía de nuevo sin `persist_outputs`. |
+| `model_not_found` | `404` | No | Corrige el ID del modelo. `detail` sugiere hasta tres modelos o nombra el sucesor de un modelo retirado. |
+| `request_not_found` | `404` | No | Revisa el `request_id` y el modelo en la URL. |
+| `cancelled` | `409` | No | Envía una nueva solicitud. |
+| `result_expired` | `410` | No | Envía una nueva solicitud. |
+| `concurrency_limit_exceeded` | `429` o `409` | Sí | En `429`, reintenta cuando finalice una de tus llamadas. En `409`, espera `Retry-After` y envía la misma clave. |
+| `rate_limited` | `429` | Sí | Espera `Retry-After` segundos. |
+| `queue_backlog_full` | `429` | Sí | Envía de nuevo cuando terminen algunas de tus solicitudes en cola. |
+| `internal_error` | `500` | Sí | Reintenta con la misma clave. Guarda el ID de la solicitud para soporte. |
+| `provider_error` | `502` | Lee `detail` | Si hay `Retry-After`, envía la misma clave después de la espera para recoger la generación. |
+| `no_output` | `502` | Sí | `detail` indica si debes enviar la misma clave o una nueva. |
+| `budget_check_unavailable` | `503` | Sí | Espera `Retry-After` y luego envía la misma solicitud. |
+| `service_unavailable` | `503` | Sí | Reintenta con espera progresiva o después de `Retry-After` cuando esté presente. |
+| `deadline_exceeded` | `504` | Sí | Envía la misma solicitud y la misma clave. Consulta [tiempos de espera](#configurar-el-tiempo-de-espera-del-cliente-y-recuperarte-tras-un-tiempo-de-espera). |
+| `provider_timeout` | `504` | Sí | El proveedor se quedó sin tiempo. Reintenta con la misma clave. |
+| `queue_timeout` | `504` | No | La solicitud en cola nunca comenzó. Envía una nueva solicitud. |
+
+Estas categorías indican que la misma solicitud falla siempre de la misma forma, así que no las reintentes sin cambios:
+
+- **Corrige la solicitud**: `invalid_input`, `model_not_found` y `request_not_found`. Corrige el cuerpo o los ID y luego envía la misma clave de nuevo. Un rechazo que Router lanza antes de llamar al proveedor libera la clave, así que la solicitud corregida se ejecuta.
+- **Corrige tus credenciales**: `unauthorized`, `byok_credential_rejected` y `forbidden`.
+- **Cambia la configuración**: `not_enabled` y `persist_outputs_forbidden` dependen de tu cuenta, el modelo o la ruta, no del momento.
+- **Financia el espacio de trabajo**: `insufficient_credits` y `budget_exceeded` solo desaparecen cuando el espacio de trabajo vuelve a tener créditos o presupuesto. [Facturación](/es/development/comfy-router/billing) explica cómo agregar créditos.
+- **Empezar de nuevo**: `cancelled`, `result_expired` y `queue_timeout` terminan una solicitud en cola definitivamente. Una nueva solicitud es una nueva ejecución.
+- **Cambia la entrada**: `content_policy_violation` rechaza la misma entrada de nuevo, a menos que `detail` indique que el proveedor rechazó la salida generada.
+
+Estas categorías pueden desaparecer por sí solas, así que reinténtalas:
+
+- **Espera el tiempo indicado**: `rate_limited`, `budget_check_unavailable` y un `503` que incluya `Retry-After`. Envía la solicitud de nuevo después de `Retry-After` segundos.
+- **Espera a que termine tu propio trabajo**: `concurrency_limit_exceeded` en `429` desaparece cuando finaliza una de tus llamadas en curso, y `queue_backlog_full` desaparece a medida que finalizan tus solicitudes en cola.
+- **Recoge la generación en curso**: `deadline_exceeded`, `concurrency_limit_exceeded` en `409` y `provider_error` con `Retry-After`. Envía la misma solicitud con la misma clave después de `Retry-After`.
+- **Reintenta con espera progresiva**: `service_unavailable`, `provider_timeout`, `internal_error` y `no_output`.
+
+Que se cobre una llamada fallida depende de cómo terminó, no de si reintentas. Antes de reintentar, comprueba [si se cobró una llamada fallida](/es/development/comfy-router/billing#comprobar-si-se-cobró-una-llamada-fallida).
+
+### Distinguir categorías que comparten un código de estado
+
+Más de una categoría comparte varios estados y debes actuar de forma distinta en cada categoría. Lee `X-Comfy-Error-Type`, no solo el estado:
+
+| Estado | Categoría | Qué significa | Qué hacer |
+| --- | --- | --- | --- |
+| `401` | `unauthorized` | Router no aceptó tu credencial de Comfy. | Corrige la Clave API de Comfy. |
+| `401` | `byok_credential_rejected` | El proveedor rechazó tu propia clave de proveedor. | Corrige la clave almacenada para ese proveedor. |
+| `403` | `forbidden` | Tu credencial no tiene permiso para usar este modelo o proveedor. | No reintentes. Elige otro modelo o proveedor. |
+| `403` | `not_enabled` | Router, el modelo o la opción no están habilitados para esta llamada. | No reintentes. Lee `detail`. |
+| `409` | `concurrency_limit_exceeded` | La llamada original para esta clave aún se está ejecutando. | Espera `Retry-After` y luego envía la misma clave. |
+| `409` | `invalid_input` | La clave no puede atender esta solicitud. | Usa una nueva clave o lee `detail`. |
+| `429` | `concurrency_limit_exceeded` | Estás usando toda la capacidad en curso que tienes permitida. | Reintenta cuando finalice una de tus llamadas. || `429` | `rate_limited` | Agotaste tu cuota de solicitudes o el proveedor limitó la llamada. | Espera `Retry-After`. |
+| `502` | `provider_error` | La respuesta del proveedor no se pudo leer como un resultado. | Con `Retry-After`, envía la misma clave después de la espera. |
+| `502` | `no_output` | El modelo terminó sin producir una imagen. | Reintenta. `detail` indica qué clave usar. |
+| `504` | `deadline_exceeded` | Router dejó de esperar al alcanzar su propio límite de tiempo. | Envía la misma solicitud y clave. |
+| `504` | `provider_timeout` | El proveedor se quedó sin tiempo. | Reintenta con la misma clave. |
+| `504` | `queue_timeout` | Una solicitud en cola esperó demasiado para comenzar. | Envía una nueva solicitud. |
+
+En un `400`, `422` o `504`, `X-Comfy-Upstream-Status` te dice quién respondió. Cuando `X-Comfy-Upstream-Status` está presente, su valor es el estado propio del proveedor, así que el proveedor rechazó la llamada o se quedó sin tiempo. Cuando el encabezado no está presente, Router respondió por su cuenta.
+
+## Corregir errores de autenticación y acceso
+
+Router comprueba tu credencial antes de llamar al proveedor, así que un error de autenticación significa que no se ejecutó nada ni se hizo ningún cargo. Puedes confirmar una clave sin costo listando el catálogo con `GET /v2/models`, lo que no consume créditos:
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" https://api.comfy.org/v2/models \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Imprime `200` cuando Router acepta la clave, o `401` cuando no la acepta.
+
+Un `401` corresponde a uno de dos casos:
+
+- **`unauthorized`**: la solicitud no llevaba ninguna credencial de Comfy o Router no la aceptó. Comprueba que `COMFY_API_KEY` contenga la clave completa y que la envíes como `X-API-Key` o `Authorization: Bearer`. Una solicitud que envíe un `Idempotency-Key` sin una credencial válida también recibe este error.
+- **`byok_credential_rejected`**: la llamada se ejecutó con tu propia clave del proveedor y el proveedor la rechazó. Enviar la misma clave de nuevo falla de la misma manera. Revisa la clave almacenada para ese proveedor. El estado del propio proveedor (`401` o `403`) está en `X-Comfy-Upstream-Status`, y no se incluye el cuerpo de su respuesta.
+
+Un `403` significa que Router sabe quién eres, pero no ejecutará esta llamada. Lee `X-Comfy-Error-Type` y luego `detail`:
+
+- **`forbidden`**: tu cuenta o espacio de trabajo no puede realizar esta llamada. No reintentes. `detail` indica la causa:
+  - "Partner node access is disabled for this account." significa que la cuenta está bloqueada para llamadas a socios.
+  - "This workspace's partner-provider policy does not allow this provider." significa que el espacio de trabajo bloquea a ese proveedor.
+- **`not_enabled`**: Router o este modelo no está habilitado para esta llamada. En la ruta síncrona, `detail` indica cuál de las causas aplica: Router está deshabilitado, el proveedor que indicaste en `model_provider` no está habilitado para ti, el modelo se ejecuta solo mediante [entrega en cola](/es/development/comfy-router/queue), o Router aún no puede ejecutar el modelo. No reintentes y no lo consideres una caída del servicio.
+- **`persist_outputs_forbidden`**: un envío en cola solicitó guardar las salidas de un espacio de trabajo con retención de datos cero. Consulta [guardar salidas](/es/development/comfy-router/save-outputs).
+
+## Manejar los rechazos por políticas de contenido
+
+Un proveedor rechaza una solicitud por motivos de política de contenido cuando tu prompt o tus medios de referencia infringen su política, o cuando rechaza la salida que generó el modelo. Router devuelve `400` con `content_policy_violation`. Cuál de los dos casos ocurrió determina si un reintento puede funcionar:
+
+- **Tu entrada fue rechazada**: `detail` dice "The request was refused by the model's content policy. Retrying the same input will not succeed." Cambia el prompt o los medios de referencia antes de volver a enviar la solicitud.
+- **La salida generada fue rechazada**: en la ruta síncrona, `detail` indica que el proveedor rechazó la salida generada por el modelo y que la misma entrada puede funcionar. Cambiar el prompt o la referencia puede funcionar, y en algunos proveedores la misma entrada también puede funcionar.
+
+  <Warning>
+    Una nueva `Idempotency-Key` inicia una nueva generación, que se factura si se completa.
+  </Warning>
+
+  Reintenta con una nueva `Idempotency-Key`.
+
+Cuando el proveedor indica qué rechazó, el encabezado `X-Comfy-Refusal-Subject` y el campo `refusal_subject` del cuerpo señalan de qué lado y de qué medio se trata, como `input_text` o `output_video`.
+
+Donde está habilitado, cuando el proveedor indica por qué rechazó, el encabezado `X-Comfy-Refusal-Category` y el campo `refusal_category` del cuerpo lo señalan, como uno de `real_person`, `copyright`, `sexual`, `violence` o `minor_safety`, y `detail` suele terminar con una oración que nombra el motivo (lee el motivo en el campo, no en `detail`). Ambos están ausentes en un rechazo que no indica ningún motivo, y en el resultado de una solicitud en cola.
+
+Un rechazo por política de contenido proviene de una llamada que llegó al proveedor, así que Router lo registra con tu `Idempotency-Key`. Un reintento con la misma clave devuelve el mismo rechazo. Envía la entrada modificada con una nueva clave.
+
+Que se cobre o no un rechazo depende del modelo. Revisa `billing.charges_on_policy_rejection` del modelo antes de llamarlo, como explica [facturación](/es/development/comfy-router/billing#comprobar-si-se-cobra-un-rechazo-por-política). Los precios por modelo están en [router.comfy.org/pricing](https://router.comfy.org/pricing/).
+
+<span id="validation-errors" />
+
+## Corregir errores de validación
+
+Un `422` de Router significa que Router rechazó el cuerpo contra el esquema de entrada del modelo antes de llamar al proveedor. No se cobra y libera el `Idempotency-Key`, así que envía el cuerpo corregido con la misma clave. El cuerpo de la respuesta contiene un arreglo `detail[]`, con una entrada por cada campo rechazado. La categoría es `invalid_input`, en `X-Comfy-Error-Type`, no en el cuerpo. Por ejemplo:
 
 ```json
 {"detail": [{"loc": ["body", "prompt"], "msg": "Field required", "type": "missing"}]}
 ```
 
-Esta es una forma de ejemplo. Los modelos con un esquema de entrada permisivo pueden reenviar un campo faltante al proveedor en lugar de devolver un `422` de Router.
-
 | Campo | Significado |
 | --- | --- |
-| `loc` | Ruta al campo rechazado, con el segmento más externo primero. |
-| `msg` | Motivo del fallo legible para humanos. |
-| `type` | Motivo específico del proveedor, como `missing`, `greater_than` o `image_too_small`. |
-| `ctx` | Límite o datos adicionales opcionales para ese error del proveedor. |
+| `loc` | Ruta al campo rechazado, empezando por el segmento más externo. |
+| `msg` | Motivo legible para humanos de la falla. |
+| `type` | Motivo específico, como `missing`, `greater_than` o `image_too_small`. |
+| `ctx` | Datos adicionales opcionales que envió el proveedor sobre ese motivo. |
 
-`400` describe un problema a nivel de solicitud, como un cursor mal formado, en lugar de este cuerpo de validación por campo. La [referencia de errores](/es/development/comfy-router/reference#categorías-de-error) enumera las categorías admitidas. Trata una categoría desconocida como `internal_error` para el control de flujo, pero conserva el valor original para el diagnóstico. No rechaces de forma estricta un nuevo valor de error ni implementes categorías de error previstas como si ya ocurrieran.
+Un modelo sin un esquema de entrada definido acepta cualquier objeto JSON, así que Router reenvía al proveedor un cuerpo con un campo faltante en lugar de devolver su propio `422`. Cuando es el proveedor quien rechaza el cuerpo, el `422` incluye `X-Comfy-Upstream-Status`. Ese caso sí llegó al proveedor, así que Router lo registra contra tu clave: envía el cuerpo corregido con una clave nueva.
+
+Un `400` con `invalid_input` describe un problema con la solicitud en su conjunto, como un cuerpo con formato incorrecto o un cursor de paginación, en lugar de con un campo en particular.
 
 ## Reintentar de forma segura
 
-Conserva la clave junto con el ID del modelo y el cuerpo de la solicitud **antes de enviar**. Reutilízala en cada intento de esa llamada lógica. Router no te devuelve el `Idempotency-Key` en su respuesta. El SDK de Python incluye su clave en las excepciones generadas; en TypeScript, conserva tú mismo la clave que proporcionaste.
+<Warning>
+  No crees una clave nueva porque una llamada se agotó el tiempo de espera o se perdió la conexión. Si el proveedor ya aceptó la generación, una clave nueva puede iniciar una segunda ejecución y un segundo cargo. Reutiliza la misma clave hasta que sepas que la llamada original no se puede recuperar.
+</Warning>
 
-Las claves se comparten dentro del espacio de trabajo que incluye la credencial, o se limitan al usuario cuando esta no incluye ningún espacio de trabajo. Usa un UUID único en todo ese ámbito y reintenta con la misma credencial. Reutilizar la clave de otro miembro del espacio de trabajo puede devolver su resultado registrado o un conflicto; cambiar las credenciales puede iniciar una llamada independiente y facturable.
+Una `Idempotency-Key` te permite reintentar una llamada lógica sin pagarla dos veces: Router cobra por cada clave como máximo una vez. Sin una clave, cada reintento es una nueva ejecución y un nuevo cargo.
 
-Router conserva el estado de respuesta o de colección vinculado a la clave durante 24 horas; un reintento no inicia una nueva ventana de retención. Una vez que ese estado expire, no esperes que la clave anterior recupere un resultado ni que impida un nuevo envío. Una clave tampoco vuelve a habilitar una URL de recurso que haya expirado.
+1. Genera un UUID para la llamada. Las claves pueden tener hasta 255 caracteres.
+2. Guárdala junto con el ID del modelo y el cuerpo de la solicitud antes de enviar.
+3. Envíala como `Idempotency-Key` y reutilízala en cada reintento de esa llamada.
 
-## Resultados de reintento
+Router nunca devuelve la clave en una respuesta, así que una clave que no guardaste no puede recuperar una generación por la que se te cobró.
+
+Las claves se comparten dentro del espacio de trabajo al que pertenece tu credencial, o se limitan a tu usuario cuando la credencial no tiene espacio de trabajo. Haz que cada clave sea única en todo el espacio de trabajo y reintenta con la credencial con la que empezaste. Otro miembro del espacio de trabajo que reutilice tu clave obtiene tu resultado registrado o un `409` si la solicitud es diferente. Un reintento con otra credencial puede caer en un ámbito distinto, donde se ejecuta y se cobra de nuevo.
+
+Router conserva el registro de una clave durante 24 horas desde la primera solicitud, y un reintento no reinicia esa ventana. Después de que expire, la clave anterior ya no recupera un resultado ni impide una nueva ejecución.
+
+<span id="retry-outcomes" />
+
+### Leer la respuesta a un reintento con la misma clave
+
+Un reintento con la misma clave recibe una de estas respuestas. Cualquier otra respuesta sigue la fila de su categoría en [Decidir si reintentar](#decidir-si-reintentar).
 
 | Estado | Categoría | Qué significa | Qué hacer |
 | --- | --- | --- | --- |
-| `200` | Encabezado `Idempotent-Replayed: true` | El router reprodujo un resultado o devolvió una generación recopilada. | Usa el resultado; la reproducción no es un segundo cargo de Comfy. |
-| `409` | `concurrency_limit_exceeded` | La llamada original para esa clave sigue en ejecución. | Espera `Retry-After` y luego reenvía la misma clave. |
-| `504` | `deadline_exceeded`, con `Retry-After` | El router conservó un identificador del trabajo aceptado por el proveedor. | Espera el intervalo indicado y reenvía la misma solicitud y clave para recopilarlo. Es posible que siga en ejecución. |
-| `429` | `rate_limited` | Se agotó la cuota de solicitudes. | Espera `Retry-After` y luego reintenta con la misma clave. |
-| `429` | `concurrency_limit_exceeded` | El límite de llamadas simultáneas o de gasto comprometido rechazó la solicitud. | Reduce la concurrencia y reintenta con la misma clave. Revisa los encabezados de gasto. |
-| `409` | `invalid_input` | La solicitud difiere de la solicitud original de la clave, o su registro no se puede reproducir. | Revisa el conflicto. Restaura la solicitud original si cambió. Inicia una nueva clave solo cuando quieras hacer una llamada nueva, que podría ser facturable. |
-| `504` sin indicio de recopilación, otro `5xx`, o sin respuesta | Varía | El estado por sí solo no identifica si el trabajo se aceptó, se conservó o se liberó. | Conserva la misma clave y la misma solicitud. Usa una política de reintento acotada; no se garantiza la recuperación. |
+| `200` | Encabezado `Idempotent-Replayed: true` | Router reprodujo el resultado original o recuperó la generación original. | Usa el resultado. La reproducción no se cobra de nuevo. |
+| `409` | `invalid_input` | La solicitud difiere de la solicitud original de la clave, o Router no puede reproducir la respuesta original. | Restaura la solicitud original si cambió. De lo contrario, usa una clave nueva solo cuando quieras hacer una llamada nueva que podría ser facturable. |
 
-Los conflictos comparan el método, la ruta del modelo, los parámetros de consulta y el cuerpo. Una clave puede volverse no reproducible después de una respuesta demasiado grande, de un error al escribir la respuesta o de un recurso que no se puede reproducir de forma segura. Esperar no recupera un resultado ya consumido. Una nueva clave inicia una nueva llamada; no recupera la salida anterior.
+Para decidir si un reintento es la misma solicitud, Router verifica estas reglas:
 
-Un rechazo antes del despacho al proveedor libera la clave. Una llamada despachada puede conservar un identificador del proveedor o volverse no reproducible. No deduzcas el estado de la clave ni la facturación a partir del código de estado únicamente.
+- **Qué compara Router**: el método, la ruta y la cadena de consulta, y el cuerpo.
+- **Qué sigue coincidiendo**: un cuerpo que solo difiere en la firma de una URL firmada de un recurso de Comfy, a menos que la llamada original haya fallado.
+- **Qué no puede reproducir Router**: una respuesta demasiado grande para almacenarla. Router tampoco puede reproducir una respuesta que nombra un recurso que Comfy no aloja, una vez que han pasado unos minutos.
 
-No generes una clave completamente nueva solo porque una llamada agotó el tiempo de espera o la conexión se interrumpió. Si el router ya aceptó la generación, una nueva clave puede crear una segunda ejecución lógica y, por lo tanto, un segundo resultado facturable. Reutiliza la misma clave hasta que sepas que la llamada original no se puede recuperar.
+Esperar no recupera un resultado que Router no puede reproducir, y una clave nueva inicia una llamada nueva en lugar de recuperar la salida anterior.
 
-## Tiempos de espera y recopilación
+Un rechazo antes de que Router llame al proveedor libera la clave, así que la siguiente solicitud con ella se ejecuta. Una llamada que llegó al proveedor conserva un identificador del que Router puede recuperar el resultado o queda registrada con la clave. No infieras el estado de la clave ni la facturación solo a partir del estado.
 
-Una llamada a Router puede mantener la conexión durante 10 minutos de forma predeterminada. Configura el tiempo de espera de tu cliente por encima de ese límite para conservar el `504` tipado y el ID de solicitud en lugar de un aborto local opaco. Si tu aplicación no puede mantener una conexión durante tanto tiempo, [entrega en cola](/es/development/comfy-router/queue) devuelve un `request_id` de inmediato y te permite recopilar el resultado más tarde.
+<span id="timeouts-and-collection" />
 
-`deadline_exceeded` es el límite de espera de Router; `provider_timeout` es el plazo límite del proveedor. Una generación del proveedor que se completa puede facturarse aunque el llamador haya recibido un tiempo de espera agotado o se haya desconectado. La cancelación del cliente detiene la espera y los reintentos del SDK, pero no necesariamente cancela el trabajo ya aceptado por el proveedor.
+## Configurar el tiempo de espera del cliente y recuperarte tras un tiempo de espera
 
-Para los proveedores de tipo enviar y consultar, un identificador conservado permite que una solicitud con la misma clave siga recopilando la generación original. Las llamadas despachadas y cortadas sin un identificador recuperable pueden consumir la clave sin un resultado reproducible; un reintento con la misma clave devuelve entonces `409`. Las fallas transitorias atribuidas al proveedor sin un éxito capturado aún pueden liberar la clave para otro intento. La ausencia de un identificador por sí sola no te indica cuál de los resultados aplica.
+Router mantiene una llamada síncrona durante hasta 10 minutos de forma predeterminada, contados desde que la solicitud comienza a llegar, así que la subida cuenta para ese tiempo. Después de eso, responde `504` con `deadline_exceeded`. Configura el tiempo de espera de tu cliente HTTP por encima de ese límite, por ejemplo, 660 segundos (11 minutos), para que recibas el `504` de Router y el ID de solicitud en lugar de un tiempo de espera local sin ninguno de los dos. Si tu aplicación no puede mantener una conexión durante tanto tiempo, usa la [entrega en cola](/es/development/comfy-router/queue), que devuelve un `request_id` de inmediato y te permite recoger el resultado más tarde.
 
-Los SDK reintentan algunas fallas dentro de un presupuesto acotado. Una vez que devuelven un error, conserva la solicitud y la clave en lugar de generar una nueva. Para HTTP sin procesar, este ejemplo reintenta solo las dos pistas explícitas de recopilación:
+Un `504` con `deadline_exceeded` significa que Router dejó de esperar, no que la solicitud se haya rechazado. Significa una de dos cosas, y `Retry-After` te indica cuál:
+
+- **Sin `Retry-After`**: Router no conserva ninguna generación para recoger, por una de estas razones:
+  - Se agotó el tiempo antes de que Router llamara al proveedor, por ejemplo, porque el cuerpo de la solicitud todavía se estaba subiendo al llegar el límite.
+  - El proveedor nunca aceptó el trabajo.
+
+  Envía de nuevo la solicitud y la clave: se ejecuta como una llamada nueva. Si el proveedor respondió con éxito, pero Router no pudo conservar el resultado, el reintento con la misma clave recibe `409` con `invalid_input`. Usa una clave nueva para ejecutar la solicitud de nuevo.
+- **Con `Retry-After`**: el proveedor aceptó la generación y Router conservó un identificador de ella. Espera `Retry-After` segundos y luego envía la solicitud y la clave de nuevo. Router devuelve el resultado con `Idempotent-Replayed: true` cuando la generación termina, el `504` de nuevo mientras todavía sigue en ejecución, o la categoría de error que corresponda si falló.
+
+Un `504` con `provider_timeout` significa que, en cambio, se le agotó el tiempo al proveedor. `X-Comfy-Upstream-Status` contiene el estado del proveedor cuando este envió uno.
+
+Una generación que el proveedor completa se cobra, incluso cuando tu cliente recibió un `504` o se desconectó. Cerrar la conexión no cancela el trabajo que el proveedor ya aceptó.
+
+Si el servidor de Router que atiende tu llamada se detiene a mitad de la llamada, un reintento con la misma clave puede recibir `409` con `concurrency_limit_exceeded`. Router retiene la clave hasta por 15 minutos cuando el proveedor aceptó el trabajo, pero Router no grabó su identificador. Sigue enviando la misma clave después de cada `Retry-After`. Una vez que se libera la clave, el reintento recoge la generación original cuando Router grabó su identificador, o inicia una generación nueva que se cobra cuando no lo hizo.
+
+Para HTTP sin procesar, este ejemplo reintenta solo las tres respuestas que recogen una generación en ejecución y usa el tiempo de espera de 660 segundos:
 
 ```python
 import os
@@ -173,6 +291,7 @@ def collect(model, arguments, key, attempts=3):
             category = response.headers.get("X-Comfy-Error-Type")
             collecting = (response.status_code, category) in {
                 (409, "concurrency_limit_exceeded"),
+                (502, "provider_error"),
                 (504, "deadline_exceeded"),
             }
             delay = response.headers.get("Retry-After", "")
@@ -182,10 +301,26 @@ def collect(model, arguments, key, attempts=3):
     raise ValueError("attempts must be positive")
 ```
 
-Pasa el modelo, el cuerpo y la clave guardada originales. Esto limita los intentos, no el tiempo total transcurrido: cada llamada puede durar hasta el tiempo de espera del cliente y cada espera sigue el valor de `Retry-After`. Los errores HTTP conservan la respuesta para su inspección; los errores de transporte se propagan sin reemplazar la clave. Programa la recopilación posterior con la clave guardada si tu aplicación necesita una ventana de recuperación más larga.
+Pasa el modelo, el cuerpo y la clave guardada originales. El ejemplo limita los intentos, no el tiempo total: cada llamada puede durar hasta el tiempo de espera del cliente, y cada espera sigue a `Retry-After`. Ante un error HTTP, `raise_for_status()` lanza una excepción que contiene la respuesta, para que puedas inspeccionarla. Ante un error de transporte, se lanza la excepción y tu clave guardada permanece sin cambios. Si tu aplicación necesita una ventana de recuperación más larga, programa una recogida posterior con la clave guardada.
+
+## Manejar los límites de tasa y concurrencia
+
+Router limita la velocidad y la cantidad simultánea de ejecución de cada llamador, y ambos límites responden con `429`. Lee `X-Comfy-Error-Type` para distinguirlos, porque se restablecen de maneras distintas:
+
+- **`rate_limited`**: agotaste tu cuota de solicitudes, que se recarga de forma continua a lo largo de una ventana de un minuto.
+  - **Qué hacer**: espera `Retry-After` segundos antes de tu siguiente solicitud. Terminar las llamadas en curso no recarga la cuota.
+  - **Qué cuenta**: la cuota contabiliza cada solicitud a Router, incluidas las lecturas de catálogo, las estimaciones y las lecturas de estado en cola. Sigue a tu cuenta autenticada, no a tu dirección IP.
+  - **Qué no cuenta**: las llamadas que se ejecutan con tu propia clave de proveedor.
+  - **Cuando el proveedor limitó la llamada**: `X-Comfy-Upstream-Status` es `429`, y `Retry-After` solo está presente cuando el proveedor lo envió.
+- **`concurrency_limit_exceeded`**: tienes ocupada toda la capacidad en curso que se te permite. `detail` indica el límite alcanzado: la cantidad de llamadas simultáneas, la cantidad de llamadas simultáneas a modelos clasificados como costosos, o el gasto comprometido en llamadas que aún están en ejecución. El rechazo por modelos costosos incluye `X-Model-Concurrency-Limit`, `X-Model-Concurrency-Current` y `X-Model-Concurrency-Remaining`, y el rechazo por gasto comprometido incluye los encabezados `X-Committed-Spend-*`. Reintenta en cuanto termine una de tus llamadas en curso.
+
+Ninguno de los dos rechazos genera cargos, y ambos liberan la `Idempotency-Key`, así que reintenta con la misma clave. Guarda en caché las lecturas de catálogo y esquema para que no gasten tu cuota. La entrega en cola tiene su propio `429` cuando la acumulación está llena: consulta [entrega en cola](/es/development/comfy-router/queue).
 
 ## Próximos pasos
 
+Para ir más allá, consulta cómo Router factura las llamadas fallidas, entrega las tareas largas y nombra sus encabezados.
+
 - [Facturación](/es/development/comfy-router/billing): qué cuesta un rechazo, un tiempo de espera agotado o una repetición.
+- [Entrega en cola](/es/development/comfy-router/queue): ejecuta tareas largas sin mantener una conexión abierta y maneja los errores de las solicitudes en cola.
 - [Encabezados](/es/development/comfy-router/headers): idempotencia, IDs de solicitud y encabezados de cadencia de reintentos.
 - [Referencia de API](/es/development/comfy-router/reference#categorías-de-error): cada categoría de errores que devuelve Router.

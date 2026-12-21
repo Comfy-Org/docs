@@ -18,7 +18,7 @@ Translate **Mintlify docs** (not CMS). English is source of truth; ja / zh / ko 
 ```
 index.mdx, changelog/index.mdx, …   ← English (edit here)
         │
-        ▼  pnpm translate            ← MDX only (does NOT touch docs.json)
+        ▼  pnpm translate            ← MDX + Router cache and model nav on full runs
 {ja,zh,ko}/…                        ← translated MDX (commit to git)
 snippets/{ja,zh,ko}/…
         │
@@ -90,10 +90,45 @@ Other rules that the reviews keep flagging:
 ### Title / description frontmatter (localized pages)
 
 `title` and `description` frontmatter carry localized meaning, not word-for-word
-translation. Localized titles keep the official product name untranslated;
-descriptions convey the same scope as EN within 40-160 chars. When an EN page's
+translation. Localized titles keep the official product name untranslated and
+lead with it: a localized model or tutorial title never opens with `ComfyUI`
+(`ComfyUI での…`, `ComfyUI의…`, `ComfyUI 中的…`). Use the locale formula:
+
+| Locale | Model or tutorial page |
+|--------|------------------------|
+| zh | `{Model}：ComfyUI {capability}` (fullwidth `：`) |
+| ja | `{Model}: ComfyUI {capability}` (ASCII `:`) |
+| ko | `{Model}: ComfyUI {capability}` (ASCII `:`) |
+| es | `{Model} en ComfyUI: {capability}` |
+| de | `{Model} in ComfyUI: {capability}` |
+| ru | `{Model} в ComfyUI: {capability}` |
+
+`description` conveys the same scope as EN and stays within 40-160 characters
+(target 120-155) in every locale: condense instead of exceeding 160, and never
+pad a complete description to reach the target. The title rule overrides
+"preserve unchanged wording" only for non-compliant titles: an existing model or
+tutorial title that opens with `ComfyUI` or drops the model name is rewritten
+even when the English title did not change, while a title that already complies
+is preserved as is. A title that already leads with the model name and names the capability
+(`Wan Animate 2: Motion Transfer`) is valid and keeps its shape; do not insert
+`in ComfyUI` just to match the formula. Interface, development and utility pages
+with no single model to lead with keep their own title shape. When an EN page's
 title/description changes in this repo, the zh/ja/ko values are updated in the
-same commit. Rules and examples: [.cursor/rules/docs-frontmatter.mdc](../../rules/docs-frontmatter.mdc).
+same commit. Rules and examples:
+[.cursor/rules/docs-frontmatter.mdc](../../rules/docs-frontmatter.mdc).
+
+### Numbers and grammar in localized prose
+
+- German running prose uses German separators: `.` for thousands and `,` as the
+  decimal mark (`100.000`, `2.000.000`, `0,1 mm`). This is the one exception to
+  exact numeric preservation: prices and credits, version numbers, code spans,
+  API field names (`height_mm`) and file sizes stay byte-for-byte English.
+- Russian keeps the grammatical case after prepositions and in fixed phrases
+  (`при значении`, never `при значения`).
+
+Both rules are part of `buildTranslationInstructions` in
+`.github/scripts/i18n/translation-instructions.ts`, so a new locus of the class
+belongs there (and in its test) rather than in a one-off page fix.
 
 ## Environment (`.env.local`)
 
@@ -112,7 +147,8 @@ Requires **Bun**.
 
 | Command | Action |
 |---------|--------|
-| `pnpm translate` | Pending pages + snippets, all languages |
+| `pnpm translate` | Pending pages + snippets and automatic Router prose translation, all languages |
+| `pnpm translate:router` | Translate missing Router prose, render pages and sync model navigation |
 | `pnpm translate:dry-run` | Preview pending work |
 | `pnpm translate:force` | Re-translate everything |
 | `pnpm translate -- --lang zh,ja` | Specific languages |
@@ -231,7 +267,7 @@ When user updates English docs and needs translations:
 - [ ] After long pages, run `pnpm translate:check-truncation`
 - [ ] Commit translated MDX + updated `translationSourceHash` / `translationBlockHashes`
 - [ ] Do not commit `.github/i18n-logs/`
-- [ ] Do **not** expect `pnpm translate` to edit `docs.json`; if EN nav structure changed, run `pnpm translate:sync-docs-json` (or `--with-docs-json`) separately
+- [ ] Full translations sync the Router model group in `docs.json`. For other EN navigation changes, run `pnpm translate:sync-docs-json` (or `--with-docs-json`) separately
 - [ ] Optional quality pass: skill `docs-i18n-review`
 
 ## Key files

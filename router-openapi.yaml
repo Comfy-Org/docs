@@ -67,6 +67,41 @@ paths:
           $ref: '#/components/responses/RouterRateLimited'
         '503':
           $ref: '#/components/responses/RouterRequestError'
+  /v2/models/requests:
+    get:
+      summary: List your queued requests that asked to save their outputs.
+      description: 'One page of the caller''s own queued requests that were submitted with `persist_outputs: true`, newest first, in the workspace the caller is acting in. Each entry carries the request''s identity, its queue state, the three URLs that address it, and where the save of its outputs stands, including the ids of the assets it saved. A request whose save is still `pending` or `saving`, or whose save `failed`, is listed too. Requests submitted without `persist_outputs: true` are never listed, and no entry carries a request''s input or its generated output. The history outlives the stored result: a request''s generated output is held for 24 hours after it completes, after which the result read answers `410 result_expired`, but the request stays listed with its `asset_save_status`, `asset_outputs` and `assets`, so this list is how a caller finds a saved request''s `request_id` and asset ids again. While saving outputs is not enabled - the same condition under which the queued submit refuses `persist_outputs=true` - this route answers `403` with `error_type: not_enabled`.'
+      operationId: listRouterModelRequests
+      tags:
+      - Comfy Router
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RouterRequestListCursor'
+      - $ref: '#/components/parameters/RouterRequestListLimit'
+      responses:
+        '200':
+          description: OK - one page of the caller's save-enabled queued requests, newest first. `requests` is empty, not absent, when there are none.
+          headers:
+            X-Comfy-Request-Id:
+              $ref: '#/components/headers/RouterRequestIdHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RouterQueueRequestList'
+        '400':
+          $ref: '#/components/responses/RouterRequestError'
+        '401':
+          $ref: '#/components/responses/RouterRequestError'
+        '403':
+          $ref: '#/components/responses/RouterRequestError'
+        '429':
+          $ref: '#/components/responses/RouterRateLimited'
+        '503':
+          $ref: '#/components/responses/RouterRequestError'
+        default:
+          $ref: '#/components/responses/RouterRequestError'
   /v2/models/{provider}/{model}:
     get:
       summary: Read one partner model's catalog entry by canonical model ID.
@@ -392,7 +427,7 @@ paths:
   /v2/models/{provider}/{model}/requests/{request_id}:
     get:
       summary: Collect the result of one submitted request.
-      description: The collect endpoint. On a request that has finished successfully it returns the partner model's own native output, byte for byte what the synchronous route's `200` carries for the same model and the same input - so the two delivery modes produce one result shape and a caller can move between them without a second parser.
+      description: 'The collect endpoint. On a request that has finished successfully it returns the partner model''s own native output, byte for byte what the synchronous route''s `200` carries for the same model and the same input - so the two delivery modes produce one result shape and a caller can move between them without a second parser. On a request admitted with `persist_outputs: true` that `200` carries no Router field for the output save, for the same reason: the body is never re-enveloped, not even to report it. Read the save''s outcome from `X-Comfy-Asset-Save-Status`/`X-Comfy-Asset-Outputs`/`X-Comfy-Assets` on this same `200`, or from `asset_save_status`/`asset_outputs`/`assets` on the status read, which carries them in its own body and stays readable once this route answers a settled request `410 result_expired`.'
       operationId: getRouterModelRequestResult
       tags:
       - Comfy Router
@@ -413,6 +448,12 @@ paths:
               $ref: '#/components/headers/RouterNoSniffHeader'
             X-Comfy-Credits-Used:
               $ref: '#/components/headers/RouterCreditsUsedHeader'
+            X-Comfy-Asset-Save-Status:
+              $ref: '#/components/headers/RouterAssetSaveStatusHeader'
+            X-Comfy-Asset-Outputs:
+              $ref: '#/components/headers/RouterAssetOutputsHeader'
+            X-Comfy-Assets:
+              $ref: '#/components/headers/RouterAssetsHeader'
           content:
             application/json:
               schema:
@@ -443,7 +484,7 @@ paths:
         '429':
           $ref: '#/components/responses/RouterRateLimited'
         '503':
-          $ref: '#/components/responses/RouterRequestError'
+          $ref: '#/components/responses/RouterResultReadUnavailable'
         '409':
           $ref: '#/components/responses/RouterRequestError'
         '504':
@@ -453,7 +494,7 @@ paths:
   /v2/models/{provider}/{model}/requests/{request_id}/cancel:
     put:
       summary: Ask for one submitted request to be cancelled.
-      description: 'Asks Comfy to stop a request that has not finished. It is a request, not a guarantee, and the `202` says exactly that: `CANCELLATION_REQUESTED` means the ask was accepted, not that the run has stopped. A run already on the wire at a partner may complete anyway - and a partner generation that completes is charged, whether or not anyone collected it - so a caller who needs to know what actually happened reads the status endpoint afterwards, where a cancellation that took effect is `COMPLETED` carrying an `error_type` like every other terminal outcome.'
+      description: Asks Comfy to stop a submitted request. A `202 CANCELLATION_REQUESTED` acknowledges the ask. Poll the request status to learn whether it stopped.
       operationId: cancelRouterModelRequest
       tags:
       - Comfy Router
@@ -475,7 +516,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/RouterQueueCancelResponse'
         '409':
-          description: 'Conflict - `ALREADY_COMPLETED`. The request had already reached a terminal state, so there was nothing to cancel. It is terminal for the ask: retrying it will return the same answer. Whether that terminal state was a success, a failure or an earlier cancellation is not carried here - the status endpoint answers that.'
+          description: Conflict. `ALREADY_COMPLETED` means the request is terminal.
           headers:
             X-Comfy-Request-Id:
               $ref: '#/components/headers/RouterRequestIdHeader'
@@ -483,6 +524,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RouterQueueCancelResponse'
+        '422':
+          $ref: '#/components/responses/RouterQueueCancelInFlight'
         '400':
           $ref: '#/components/responses/RouterRequestError'
         '401':
@@ -513,7 +556,7 @@ paths:
       - $ref: '#/components/parameters/RouterQueueRequestId'
       responses:
         '200':
-          description: OK - the request's current queue state. `status` is one of the three states; `queue_position` is present while the request is still `IN_QUEUE`; `error_type` is present only on a `COMPLETED` request that failed or was cancelled. `X-Comfy-Credits-Used` is present on a request that completed successfully once its cost is known, with the value the result collect carries.
+          description: 'OK - the request''s current queue state. `status` is one of the three states; `queue_position` is present while the request is still `IN_QUEUE`; `error_type` is present only on a `COMPLETED` request that failed or was cancelled. `X-Comfy-Credits-Used` is present on a request that completed successfully once its cost is known, with the value the result collect carries. `asset_save_status`, `asset_outputs` and `assets` are present only for a request admitted with `persist_outputs: true`; they report the output save and are independent of `status`/`error_type` - a save that is `failed` or `partial` never changes whether the request itself succeeded - and this is the one read where they stay readable once the collect route has aged the stored result out to `410 result_expired`.'
           headers:
             X-Comfy-Request-Id:
               $ref: '#/components/headers/RouterRequestIdHeader'
@@ -545,8 +588,892 @@ paths:
           $ref: '#/components/responses/RouterRequestError'
         default:
           $ref: '#/components/responses/RouterRequestError'
+  /v2/native/kling/image-to-video/kling-4.0:
+    post:
+      summary: Submit a Kling 4.0 image-to-video task in Kling's native shape.
+      description: 'Optional provider-native alternative to `/v2/models/kling/kling-4.0`: the body is Kling''s own image-to-video request and the answer is Kling''s own task response shape. Poll the task on `GET /v2/native/kling/tasks`. Admission, limits and billing are the same as for the text-to-video submit, at the Kling 4.0 Router list price. `callback_url` and `external_task_id` are never forwarded to Kling, so poll by the task id the submit returns (`data.id`). Only `application/json` bodies are accepted. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.'
+      operationId: createRouterNativeKlingImageToVideo
+      x-comfy-hand-wired: true
+      tags:
+      - Comfy Router
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      requestBody:
+        description: Kling's native Kling 4.0 image-to-video request.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KlingV4Image2VideoRequest'
+      responses:
+        '200':
+          description: OK - the task-creation response, in Kling's own shape.
+          headers:
+            X-Comfy-Request-Id:
+              $ref: '#/components/headers/RouterRequestIdHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KlingV2CreateTaskResponse'
+        '400':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '401':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '403':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '404':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '413':
+          $ref: '#/components/responses/RouterRequestError'
+        '415':
+          $ref: '#/components/responses/RouterRequestError'
+        '429':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '500':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '503':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        default:
+          $ref: '#/components/responses/RouterNativeRequestError'
+  /v2/native/kling/image-to-video/kling-4.0-flash:
+    post:
+      summary: Submit a Kling 4.0 Flash image-to-video task in Kling's native shape.
+      description: 'Optional provider-native alternative to `/v2/models/kling/kling-4.0-flash`: the body is Kling''s own image-to-video request and the answer is Kling''s own task response shape. Poll the task on `GET /v2/native/kling/tasks`. Admission, limits and billing are the same as for the text-to-video submit, at the Kling 4.0 Flash Router list price. `callback_url` and `external_task_id` are never forwarded to Kling, so poll by the task id the submit returns (`data.id`). Only `application/json` bodies are accepted. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.'
+      operationId: createRouterNativeKlingFlashImageToVideo
+      x-comfy-hand-wired: true
+      tags:
+      - Comfy Router
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      requestBody:
+        description: Kling's native Kling 4.0 Flash image-to-video request.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KlingV4FlashImage2VideoRequest'
+      responses:
+        '200':
+          description: OK - the task-creation response, in Kling's own shape.
+          headers:
+            X-Comfy-Request-Id:
+              $ref: '#/components/headers/RouterRequestIdHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KlingV2CreateTaskResponse'
+        '400':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '401':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '403':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '404':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '413':
+          $ref: '#/components/responses/RouterRequestError'
+        '415':
+          $ref: '#/components/responses/RouterRequestError'
+        '429':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '500':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '503':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        default:
+          $ref: '#/components/responses/RouterNativeRequestError'
+  /v2/native/kling/omni-video/kling-4.0:
+    post:
+      summary: Submit a Kling 4.0 omni-video task in Kling's native shape.
+      description: 'Optional provider-native alternative to `/v2/models/kling/kling-4.0`: the body is Kling''s own omni-video request and the answer is Kling''s own task response shape. Poll the task on `GET /v2/native/kling/tasks`. Admission, limits and billing are the same as for the text-to-video submit, at the Kling 4.0 Router list price. `callback_url` and `external_task_id` are never forwarded to Kling, so poll by the task id the submit returns (`data.id`). Only `application/json` bodies are accepted. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.'
+      operationId: createRouterNativeKlingOmniVideo
+      x-comfy-hand-wired: true
+      tags:
+      - Comfy Router
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      requestBody:
+        description: Kling's native Kling 4.0 omni-video request.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KlingV4OmniVideoRequest'
+      responses:
+        '200':
+          description: OK - the task-creation response, in Kling's own shape.
+          headers:
+            X-Comfy-Request-Id:
+              $ref: '#/components/headers/RouterRequestIdHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KlingV2CreateTaskResponse'
+        '400':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '401':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '403':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '404':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '413':
+          $ref: '#/components/responses/RouterRequestError'
+        '415':
+          $ref: '#/components/responses/RouterRequestError'
+        '429':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '500':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '503':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        default:
+          $ref: '#/components/responses/RouterNativeRequestError'
+  /v2/native/kling/omni-video/kling-4.0-flash:
+    post:
+      summary: Submit a Kling 4.0 Flash omni-video task in Kling's native shape.
+      description: 'Optional provider-native alternative to `/v2/models/kling/kling-4.0-flash`: the body is Kling''s own omni-video request and the answer is Kling''s own task response shape. Poll the task on `GET /v2/native/kling/tasks`. Admission, limits and billing are the same as for the text-to-video submit, at the Kling 4.0 Flash Router list price. `callback_url` and `external_task_id` are never forwarded to Kling, so poll by the task id the submit returns (`data.id`). Only `application/json` bodies are accepted. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.'
+      operationId: createRouterNativeKlingFlashOmniVideo
+      x-comfy-hand-wired: true
+      tags:
+      - Comfy Router
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      requestBody:
+        description: Kling's native Kling 4.0 Flash omni-video request.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KlingV4FlashOmniVideoRequest'
+      responses:
+        '200':
+          description: OK - the task-creation response, in Kling's own shape.
+          headers:
+            X-Comfy-Request-Id:
+              $ref: '#/components/headers/RouterRequestIdHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KlingV2CreateTaskResponse'
+        '400':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '401':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '403':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '404':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '413':
+          $ref: '#/components/responses/RouterRequestError'
+        '415':
+          $ref: '#/components/responses/RouterRequestError'
+        '429':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '500':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '503':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        default:
+          $ref: '#/components/responses/RouterNativeRequestError'
+  /v2/native/kling/tasks:
+    get:
+      summary: Poll Kling tasks submitted on the native pass-through.
+      description: 'Polls tasks submitted on `/v2/native/kling/...` and answers in Kling''s own query response shape. Pass the task ids the submits returned (`data.id`) in `task_ids`; a task can only be polled by the account that submitted it, and only here. `external_task_ids` is refused, because `external_task_id` is never forwarded on submit. When the poll returns a task finished, `X-Comfy-Credits-Used` carries the credits Comfy charges for it at the Router list price of the model that was submitted: a Kling 4.0 task at the Kling 4.0 Router list price, and a Kling 4.0 Flash task at the Kling 4.0 Flash Router list price. It is absent whenever no cost is reported (an unfinished task, for one), and absent means "not reported", not "free". Kling''s own `billing` details (Kling''s cost, not Comfy''s price) are never returned. A finished poll of a Kling 4.0 task or a Kling 4.0 Flash task that carries the header also carries one entry in the finished task''s `billing` array (`data[0].billing`): `{"charge_type": "cash", "cash_type": "balance", "currency": "USD", "list_price": "<n.nn>", "comfy_credits": "<n.nn>"}`. `comfy_credits` is the same figure as that response''s `X-Comfy-Credits-Used`, written to two decimal places. `list_price` is the task''s total at Kling''s published rate, in USD, for display only; it is `""` when that total cannot be computed from the request alone. There is no `amount` or `package_type`. The entry is left off when the credits figure is not available. `X-Comfy-Credits-Used` remains the source of truth for the charge. A poll without the header has no `billing` array. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.'
+      operationId: getRouterNativeKlingTasks
+      x-comfy-hand-wired: true
+      tags:
+      - Comfy Router
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      parameters:
+      - name: task_ids
+        in: query
+        required: true
+        schema:
+          type: string
+        description: Task IDs (`data.id`) returned by the native submit, separated by ",".
+      responses:
+        '200':
+          description: OK - the task query response, in Kling's own shape.
+          headers:
+            X-Comfy-Request-Id:
+              $ref: '#/components/headers/RouterRequestIdHeader'
+            X-Comfy-Credits-Used:
+              $ref: '#/components/headers/RouterCreditsUsedHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KlingV2QueryTaskResponse'
+        '400':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '401':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '403':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '404':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '429':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '500':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '503':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        default:
+          $ref: '#/components/responses/RouterNativeRequestError'
+  /v2/native/kling/text-to-video/kling-4.0:
+    post:
+      summary: Submit a Kling 4.0 text-to-video task in Kling's native shape.
+      description: 'Optional provider-native alternative to `/v2/models/kling/kling-4.0`: the body is Kling''s own text-to-video request and the answer is Kling''s own task response shape. Poll the task on `GET /v2/native/kling/tasks`. The call is authenticated, admitted against the same caller limits and concurrency slots, and billed like a Router call to the same model, at the Kling 4.0 Router list price. `callback_url` and `external_task_id` are never forwarded to Kling, so no callback is ever sent: poll by the task id the submit returns (`data.id`). Only `application/json` bodies are accepted. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.'
+      operationId: createRouterNativeKlingTextToVideo
+      x-comfy-hand-wired: true
+      tags:
+      - Comfy Router
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      requestBody:
+        description: Kling's native Kling 4.0 text-to-video request.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KlingV4Text2VideoRequest'
+      responses:
+        '200':
+          description: OK - the task-creation response, in Kling's own shape.
+          headers:
+            X-Comfy-Request-Id:
+              $ref: '#/components/headers/RouterRequestIdHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KlingV2CreateTaskResponse'
+        '400':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '401':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '403':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '404':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '413':
+          $ref: '#/components/responses/RouterRequestError'
+        '415':
+          $ref: '#/components/responses/RouterRequestError'
+        '429':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '500':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '503':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        default:
+          $ref: '#/components/responses/RouterNativeRequestError'
+  /v2/native/kling/text-to-video/kling-4.0-flash:
+    post:
+      summary: Submit a Kling 4.0 Flash text-to-video task in Kling's native shape.
+      description: 'Optional provider-native alternative to `/v2/models/kling/kling-4.0-flash`: the body is Kling''s own text-to-video request and the answer is Kling''s own task response shape. Poll the task on `GET /v2/native/kling/tasks`. The call is authenticated, admitted against the same caller limits and concurrency slots, and billed like a Router call to the same model, at the Kling 4.0 Flash Router list price. `callback_url` and `external_task_id` are never forwarded to Kling, so no callback is ever sent: poll by the task id the submit returns (`data.id`). Only `application/json` bodies are accepted. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.'
+      operationId: createRouterNativeKlingFlashTextToVideo
+      x-comfy-hand-wired: true
+      tags:
+      - Comfy Router
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      requestBody:
+        description: Kling's native Kling 4.0 Flash text-to-video request.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KlingV4FlashText2VideoRequest'
+      responses:
+        '200':
+          description: OK - the task-creation response, in Kling's own shape.
+          headers:
+            X-Comfy-Request-Id:
+              $ref: '#/components/headers/RouterRequestIdHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KlingV2CreateTaskResponse'
+        '400':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '401':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '403':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '404':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '413':
+          $ref: '#/components/responses/RouterRequestError'
+        '415':
+          $ref: '#/components/responses/RouterRequestError'
+        '429':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '500':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        '503':
+          $ref: '#/components/responses/RouterNativeRequestError'
+        default:
+          $ref: '#/components/responses/RouterNativeRequestError'
 components:
   schemas:
+    KlingV2CreateTaskResponse:
+      type: object
+      description: Response returned when a Kling 3.0 Turbo task is created.
+      properties:
+        code:
+          type: integer
+          description: Error code. 0 indicates success.
+        message:
+          type: string
+          description: Error message.
+        request_id:
+          type: string
+          description: Request ID generated by the system.
+        data:
+          type: object
+          properties:
+            id:
+              type: string
+              description: The created task ID.
+            status:
+              type: string
+              description: Task status. One of "submitted", "processing", "succeeded" or "failed".
+            create_time:
+              type: integer
+              format: int64
+              description: Task creation time. Unix timestamp in milliseconds.
+            update_time:
+              type: integer
+              format: int64
+              description: Task update time. Unix timestamp in milliseconds.
+            external_id:
+              type: string
+              description: The custom task ID for this task, if any.
+    KlingV2Output:
+      type: object
+      description: A generated output. The fields present depend on `type` (video, image, audio, voice or element).
+      properties:
+        type:
+          type: string
+          description: Output content type. One of "video", "image", "audio", "voice" or "element".
+        id:
+          type: string
+          description: Output ID generated by the system.
+        url:
+          type: string
+          description: URL of the generated result (hotlink-protected). Cleared after 30 days.
+        watermark_url:
+          type: string
+          description: URL of the watermarked result (hotlink-protected).
+        duration:
+          type: string
+          description: Duration of the generated video in seconds.
+        group_id:
+          type: string
+          description: Grouping marker, present only for grouped images.
+        mp3_url:
+          type: string
+          description: MP3 URL of the generated audio (hotlink-protected).
+        wav_url:
+          type: string
+          description: WAV URL of the generated audio (hotlink-protected).
+        mp3_duration:
+          type: string
+          description: Duration of the generated MP3 audio in seconds.
+        wav_duration:
+          type: string
+          description: Duration of the generated WAV audio in seconds.
+        name:
+          type: string
+          description: Name of the generated material.
+        owned_by:
+          type: string
+          description: Source of the material. "kling" denotes the official library; numbers are creator IDs.
+        status:
+          type: string
+          description: Status of the material. One of "succeeded" or "deleted".
+    KlingV2QueryTaskResponse:
+      type: object
+      description: Response returned when querying Kling v2 tasks by ID.
+      properties:
+        code:
+          type: integer
+          description: Error code. 0 indicates success.
+        message:
+          type: string
+          description: Error message.
+        request_id:
+          type: string
+          description: Request ID generated by the system.
+        data:
+          type: array
+          description: Tasks matching the query.
+          items:
+            $ref: '#/components/schemas/KlingV2Task'
+    KlingV2Task:
+      type: object
+      description: A single Kling v2 task record.
+      properties:
+        id:
+          type: string
+          description: The task ID.
+        status:
+          type: string
+          description: Task status. One of "submitted", "processing", "succeeded" or "failed".
+        message:
+          type: string
+          description: Task status information, displaying the failure reason when the task fails.
+        create_time:
+          type: integer
+          format: int64
+          description: Task creation time. Unix timestamp in milliseconds.
+        update_time:
+          type: integer
+          format: int64
+          description: Task update time. Unix timestamp in milliseconds.
+        external_id:
+          type: string
+          description: The custom task ID for this task, if any.
+        outputs:
+          type: array
+          description: Generated outputs for the task.
+          items:
+            $ref: '#/components/schemas/KlingV2Output'
+        billing:
+          type: array
+          description: Billing details for the task.
+          items:
+            type: object
+            properties:
+              charge_type:
+                type: string
+                description: Consumption account type. "cash" for balance, "unit" for a resource package.
+              amount:
+                type: string
+                description: Consumption amount, accurate to two decimal places.
+              package_type:
+                type: string
+                description: Consumable resource bundle type (only present when charge_type is "unit"). One of "video", "image" or "audio".
+              list_price:
+                type: string
+                description: List price of the task before any discount, as a decimal string. Some tasks return it; others may omit it.
+              cash_type:
+                type: string
+                description: Cash account the charge was drawn from (only present when charge_type is "cash"), for example "balance". Some tasks return it; others may omit it.
+              currency:
+                type: string
+                description: ISO 4217 currency code of `amount` and `list_price`, for example "USD". Some tasks return it; others may omit it.
+    KlingV4Content:
+      type: object
+      description: 'One item of a Kling 4.0 `contents` array. The fields present depend on `type`: a "prompt" item carries `text`; a frame, "refer_image", "feature_video" or "base_video" item carries `url`; an "element" item carries `element_id` and a "voice" item carries `voice_id`, each with its own `id` so the prompt can refer to it.'
+      required:
+      - type
+      properties:
+        type:
+          type: string
+          enum:
+          - prompt
+          - first_frame
+          - middle_frame
+          - last_frame
+          - refer_image
+          - feature_video
+          - base_video
+          - element
+          - voice
+          description: 'Input type. Image-to-video accepts only "prompt", "first_frame", "middle_frame" and "last_frame", and refuses any other type. Omni video also accepts "refer_image", "feature_video" (a reference video), "base_video" (the video to edit, at most one), "element" (a subject, named by `element_id`) and "voice" (a voice, named by `voice_id`). Kling 4.0 Flash, both on its /proxy image-to-video and omni-video routes and as the Comfy Router id kling/kling-4.0-flash, takes a narrower set than Kling 4.0: "prompt" and "first_frame" for image-to-video, and "prompt", "first_frame", "refer_image", "feature_video", "base_video" and "element" for omni video, with no "voice".'
+        text:
+          type: string
+          description: 'Text prompt, when type is "prompt". Up to 26,000 English characters or 11,000 non-English characters; comfy-api enforces 1 to 26,000 characters, and Kling itself refuses longer non-English text. Refer to another item by writing @ followed by that item''s `id`: with an element item whose `id` is "hero" and a voice item whose `id` is "narrator", write for example "@hero walks into the room and @narrator says hello".'
+        url:
+          type: string
+          description: Image or video URL, when type is a frame, "refer_image", "feature_video" or "base_video". Images may also be Base64. Images are .jpg, .jpeg or .png up to 30MB, at least 300px per side, with an aspect ratio between 2:5 and 5:2. Videos are .mp4 or .mov up to 300MB and 3 to 30 seconds long.
+        id:
+          type: string
+          description: Reference ID for this input, chosen by the caller, that the prompt uses as @id. Must be unique within the task. Required for "element" and "voice".
+        element_id:
+          type: string
+          description: Kling element ID, when type is "element". An element is a subject (a character or an object) that already exists on Kling; this item names it and does not upload it. Kling scopes element IDs to the Kling account that created them, so an ID created on another Kling account does not resolve. Up to 7 elements per omni video request. A video character element bills at the video-input rate; the estimate uses the stored reference_type of the caller's own element to tell the two apart, so a body naming any other id gets no estimate. Kling 4.0 Flash (its /proxy routes and the Router id kling/kling-4.0-flash) does not resolve elements for the estimate, so a Flash body naming any element gets no estimate.
+        voice_id:
+          type: string
+          description: 'Kling voice ID, when type is "voice": a Kling preset voice or a custom voice. Kling scopes custom voice IDs to the Kling account that created them. Up to 3 voices per omni video request. Kling 4.0 Flash (its /proxy routes and the Router id kling/kling-4.0-flash) does not accept voice items.'
+    KlingV4FlashImage2VideoRequest:
+      type: object
+      description: Request body for a Kling 4.0 Flash image-to-video generation from a first frame image. The aspect ratio follows the image. `settings.duration` and `settings.resolution` are required so the request never falls back to Kling's own defaults.
+      required:
+      - contents
+      - settings
+      properties:
+        contents:
+          type: array
+          minItems: 1
+          maxItems: 2
+          description: The prompt and one first frame image. Each item's type is "prompt" or "first_frame".
+          items:
+            $ref: '#/components/schemas/KlingV4Content'
+        settings:
+          type: object
+          description: Output configuration such as resolution and duration.
+          required:
+          - duration
+          - resolution
+          properties:
+            resolution:
+              type: string
+              enum:
+              - 720p
+              description: Resolution of the generated video. Kling 4.0 Flash renders "720p" only. Required.
+            duration:
+              type: integer
+              minimum: 3
+              maximum: 20
+              description: Video length in seconds, 3 through 20. Required.
+        options:
+          type: object
+          allOf:
+          - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
+          nullable: true
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.'
+    KlingV4FlashOmniVideoRequest:
+      type: object
+      description: Request body for a Kling 4.0 Flash omni video generation. Up to 15 inputs in total, with at most 10 images, 5 videos (at most 1 "base_video") and 7 elements. A request with a "feature_video", a "base_video" or a video character element bills at the video-input rate. `settings.resolution` is required, and so is `settings.duration` unless `contents` holds a "base_video", so the request never falls back to Kling's own defaults.
+      required:
+      - contents
+      - settings
+      properties:
+        contents:
+          type: array
+          minItems: 1
+          maxItems: 16
+          description: The prompt and the reference inputs, up to 15. Each item's type is one of "prompt", "first_frame", "refer_image", "feature_video", "base_video" or "element".
+          items:
+            $ref: '#/components/schemas/KlingV4Content'
+        settings:
+          type: object
+          description: Output configuration such as resolution, aspect ratio and duration.
+          required:
+          - resolution
+          properties:
+            audio:
+              type: string
+              enum:
+              - native
+              - original
+              description: How the generated video gets its audio. "native" generates audio that matches the video. "original" keeps the audio of the "base_video", or of the first "feature_video" when there is no "base_video", and needs at least one of them. Default "native".
+            resolution:
+              type: string
+              enum:
+              - 720p
+              description: Resolution of the generated video. Kling 4.0 Flash renders "720p" only. Required.
+            aspect_ratio:
+              type: string
+              enum:
+              - '21:9'
+              - '16:9'
+              - '9:16'
+              - '1:1'
+              - '4:3'
+              - '3:4'
+              - adaptive
+              description: Aspect ratio (width:height) of the generated frames. One of "21:9", "16:9", "9:16", "1:1", "4:3", "3:4" or "adaptive". Default "adaptive".
+            duration:
+              type: integer
+              minimum: 3
+              maximum: 20
+              description: Video length in seconds, 3 through 20. Required unless `contents` holds a "base_video", where an edit may omit it to keep the base video's length. Every call is billed from the price Kling reports for the finished task.
+        options:
+          type: object
+          allOf:
+          - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
+          nullable: true
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.'
+    KlingV4FlashText2VideoRequest:
+      type: object
+      example:
+        prompt: A neon-lit alley in the rain, slow dolly forward.
+        settings:
+          resolution: 720p
+          aspect_ratio: '16:9'
+          duration: 5
+      description: Request body for a Kling 4.0 Flash text-to-video generation. `settings.duration` and `settings.resolution` are required so the request never falls back to Kling's own defaults. Kling 4.0 Flash renders 720p only, for 3 to 20 seconds.
+      required:
+      - prompt
+      - settings
+      properties:
+        prompt:
+          type: string
+          minLength: 1
+          maxLength: 26000
+          description: Prompt that may include positive and negative descriptions. Up to 26,000 English characters or 11,000 non-English characters; comfy-api enforces 1 to 26,000 characters, and Kling itself refuses longer non-English text.
+        settings:
+          type: object
+          description: Output configuration such as resolution, aspect ratio and duration.
+          required:
+          - duration
+          - resolution
+          properties:
+            resolution:
+              type: string
+              enum:
+              - 720p
+              description: Resolution of the generated video. Kling 4.0 Flash renders "720p" only. Required.
+            aspect_ratio:
+              type: string
+              enum:
+              - '21:9'
+              - '16:9'
+              - '9:16'
+              - '1:1'
+              - '4:3'
+              - '3:4'
+              nullable: true
+              description: Aspect ratio (width:height) of the generated frames. One of "21:9", "16:9", "9:16", "1:1", "4:3" or "3:4". Default "16:9".
+            duration:
+              type: integer
+              minimum: 3
+              maximum: 20
+              description: Video length in seconds, 3 through 20. Required.
+        options:
+          type: object
+          allOf:
+          - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
+          nullable: true
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.'
+    KlingV4Image2VideoRequest:
+      type: object
+      description: Request body for a Kling 4.0 image-to-video generation from first, middle and last frame images. The aspect ratio follows the images. The prompt is a `contents` item of type "prompt"; a top-level `prompt` is refused rather than ignored. `settings.duration` and `settings.resolution` are required so the request never falls back to Kling's own defaults, which are the most expensive configuration.
+      required:
+      - contents
+      - settings
+      properties:
+        contents:
+          type: array
+          minItems: 1
+          maxItems: 11
+          description: The prompt and up to 10 frame images. Each item's type is one of "prompt", "first_frame", "middle_frame" or "last_frame".
+          items:
+            $ref: '#/components/schemas/KlingV4Content'
+        settings:
+          type: object
+          description: Output configuration such as resolution and duration.
+          required:
+          - duration
+          - resolution
+          properties:
+            resolution:
+              type: string
+              enum:
+              - 720p
+              - 1080p
+              - 4k
+              description: Resolution of the generated video. One of "720p", "1080p" or "4k". Required.
+            dynamic_range:
+              type: string
+              enum:
+              - sdr
+              - hdr
+              nullable: true
+              description: Dynamic range of the generated video. One of "sdr" or "hdr". Default "sdr". "hdr" needs a "1080p" or "4k" resolution and is refused at "720p". An HDR video costs more per output second. An explicit null is treated as absent, as the /proxy Kling 4.0 check and Kling do.
+            duration:
+              type: integer
+              minimum: 3
+              maximum: 30
+              description: Video length in seconds, 3 through 30. Required.
+        options:
+          type: object
+          allOf:
+          - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
+          nullable: true
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.'
+    KlingV4OmniVideoRequest:
+      type: object
+      description: Request body for a Kling 4.0 omni video generation. The prompt is a `contents` item of type "prompt"; a top-level `prompt` is refused rather than ignored. Up to 15 inputs in total, with at most 10 images, 5 videos, 7 elements and 3 voices. A request with a "feature_video", a "base_video" or a video character element bills at the video-input rate. `settings.resolution` is required, and so is `settings.duration` unless `contents` holds a "base_video", so the request never falls back to Kling's own defaults, which are the most expensive configuration.
+      required:
+      - contents
+      - settings
+      properties:
+        contents:
+          type: array
+          minItems: 1
+          maxItems: 16
+          description: The prompt and the reference inputs, up to 15.
+          items:
+            $ref: '#/components/schemas/KlingV4Content'
+        settings:
+          type: object
+          description: Output configuration such as resolution, aspect ratio and duration.
+          required:
+          - resolution
+          properties:
+            resolution:
+              type: string
+              enum:
+              - 720p
+              - 1080p
+              - 4k
+              description: Resolution of the generated video. One of "720p", "1080p" or "4k". Required.
+            dynamic_range:
+              type: string
+              enum:
+              - sdr
+              - hdr
+              nullable: true
+              description: Dynamic range of the generated video. One of "sdr" or "hdr". Default "sdr". "hdr" needs a "1080p" or "4k" resolution and is refused at "720p". An HDR video costs more per output second. An explicit null is treated as absent, as the /proxy Kling 4.0 check and Kling do.
+            aspect_ratio:
+              type: string
+              enum:
+              - '21:9'
+              - '16:9'
+              - '9:16'
+              - '1:1'
+              - '4:3'
+              - '3:4'
+              - adaptive
+              description: Aspect ratio (width:height) of the generated frames. One of "21:9", "16:9", "9:16", "1:1", "4:3", "3:4" or "adaptive". Default "adaptive".
+            duration:
+              type: integer
+              minimum: 3
+              maximum: 30
+              description: Video length in seconds, 3 through 30. Required unless `contents` holds a "base_video", where an edit may omit it to keep the base video's length. Such a call is held and estimated at the 30-second maximum at the requested resolution, an upper bound rather than the price, and is billed from the price Kling reports for the finished task.
+        options:
+          type: object
+          allOf:
+          - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
+          nullable: true
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.'
+    KlingV4Text2VideoOptions:
+      type: object
+      additionalProperties: false
+      x-go-type: KlingV2Options
+      description: General configuration such as watermark options. `callback_url` and `external_task_id` are not supported. `/v2/models` refuses a request that sets either inside `options`; `/v2/native` and `/proxy` remove both before the request reaches Kling.
+      properties:
+        watermark_info:
+          type: object
+          nullable: true
+          description: Whether to generate watermarked results simultaneously. Custom watermarks are not supported. An explicit null is treated as absent, as the /proxy Kling 4.0 check and Kling do.
+          properties:
+            enabled:
+              type: boolean
+              description: true means generate watermarked result, false means do not generate. Default false.
+    KlingV4Text2VideoRequest:
+      type: object
+      description: Request body for a Kling 4.0 text-to-video generation. `settings.duration` and `settings.resolution` are required so the request never falls back to Kling's own defaults, which are the most expensive configuration.
+      example:
+        prompt: A neon-lit alley in the rain, slow dolly forward.
+        settings:
+          resolution: 1080p
+          aspect_ratio: '16:9'
+          duration: 5
+      required:
+      - prompt
+      - settings
+      properties:
+        prompt:
+          type: string
+          minLength: 1
+          maxLength: 26000
+          description: Prompt that may include positive and negative descriptions. Up to 26,000 English characters or 11,000 non-English characters; comfy-api enforces 1 to 26,000 characters, and Kling itself refuses longer non-English text.
+        settings:
+          type: object
+          description: Output configuration such as resolution, aspect ratio and duration.
+          required:
+          - duration
+          - resolution
+          properties:
+            resolution:
+              type: string
+              enum:
+              - 720p
+              - 1080p
+              - 4k
+              description: Resolution of the generated video. One of "720p", "1080p" or "4k". Required.
+            dynamic_range:
+              type: string
+              enum:
+              - sdr
+              - hdr
+              nullable: true
+              description: Dynamic range of the generated video. One of "sdr" or "hdr". Default "sdr". "hdr" needs a "1080p" or "4k" resolution and is refused at "720p". An HDR video costs more per output second. An explicit null is treated as absent, as the /proxy Kling 4.0 check and Kling do.
+            aspect_ratio:
+              type: string
+              enum:
+              - '21:9'
+              - '16:9'
+              - '9:16'
+              - '1:1'
+              - '4:3'
+              - '3:4'
+              nullable: true
+              description: Aspect ratio (width:height) of the generated frames. One of "21:9", "16:9", "9:16", "1:1", "4:3" or "3:4". Default "16:9". An explicit null is treated as absent, as the /proxy Kling 4.0 check and Kling do.
+            duration:
+              type: integer
+              minimum: 3
+              maximum: 30
+              description: Video length in seconds, 3 through 30. Required.
+        options:
+          type: object
+          allOf:
+          - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
+          nullable: true
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent, as the /proxy Kling 4.0 check and Kling do.'
+    RouterAsset:
+      type: object
+      description: One saved output, named by the asset id it was imported as, on `RouterQueueStatusFields.assets`. A convenience over `asset_outputs`, carrying one entry for every output whose `RouterAssetOutput.status` is `saved`, in the same order.
+      properties:
+        asset_id:
+          type: string
+          description: The id of the asset in the Cloud asset library.
+          example: a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7
+      required:
+      - asset_id
+    RouterAssetOutput:
+      type: object
+      description: One generated output's own save outcome, on `RouterQueueStatusFields.asset_outputs`. Router-authored only - `reason` is never partner text, output content or a URL.
+      properties:
+        output_index:
+          type: integer
+          description: The output's position in the request's own output document, the same index that output is addressed by elsewhere in that document.
+          example: 0
+        status:
+          $ref: '#/components/schemas/RouterAssetOutputStatus'
+        asset_id:
+          type: string
+          description: The id of the asset this output was saved as, in the Cloud asset library. Present only when `status` is `saved`.
+          example: a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7
+        reason:
+          type: string
+          description: A Router-authored reason this output was not saved. Present only when `status` is not `saved`.
+          example: output_too_large
+      required:
+      - output_index
+      - status
+    RouterAssetOutputStatus:
+      type: string
+      description: Whether one generated output was saved, on `RouterAssetOutput.status`. Always a final answer for that one output - never `pending` or `saving`, which describe the save as a whole (`RouterAssetSaveStatus`) rather than any one output's own outcome.
+      enum:
+      - saved
+      - failed
+      - not_applicable
+      example: saved
+    RouterAssetSaveStatus:
+      type: string
+      description: 'Where the save of a `persist_outputs` request''s generated output stands, on `RouterQueueStatusFields.asset_save_status`. `pending` - admitted, the save has not started. `saving` - started, not finished. `saved` - every output was saved. `failed` - no output was saved. `partial` - some outputs were saved and some were not; see `asset_outputs` for which and why. `not_applicable` - there was nothing to save: the run failed or was cancelled, or the workspace is under zero data retention. A save that is `failed` or `partial` never changes the request''s own `status` or `error_type`, the charge, or the stored result - a request that generated successfully stays `COMPLETED` with no `error_type` regardless of how its save ended.'
+      enum:
+      - pending
+      - saving
+      - saved
+      - failed
+      - partial
+      - not_applicable
+      example: saved
     RouterBilledWorkspace:
       type: object
       description: The wallet a refused call would have charged, on `RouterErrorResponse.billed_workspace`. Answers "which wallet is empty?" - it is not necessarily the workspace the caller's UI currently has selected, and a team member's personal credential names their personal wallet here even while a funded team is open. Present only alongside `denied_reason`.
@@ -564,7 +1491,7 @@ components:
       - type
     RouterChargesOnPolicyRejection:
       type: string
-      description: 'Whether a call this model refuses on content-policy grounds is nevertheless charged to the caller. Providers differ, the difference is invisible at call time, and a user who sees an error and a charge for the same call has no way to have known - so it is stated per model, before the call, rather than left to per-provider folklore. When it is `yes`, a `content_policy_violation` error on the synchronous route can carry `X-Comfy-Credits-Used`: it does when the provider refused the model''s generated output and Comfy recorded usage for that refused generation, and carries that amount. An input-side refusal, a same-key replay (`Idempotent-Replayed: true`), and a charge too small to show in the header''s two decimals do not carry it; a refusal without the header is not reported, not proof it was free.'
+      description: 'Whether a call this model refuses on content-policy grounds is nevertheless charged to the caller. Providers differ, the difference is invisible at call time, and a user who sees an error and a charge for the same call has no way to have known - so it is stated per model, before the call, rather than left to per-provider folklore. When it is `yes`, a `content_policy_violation` error on the synchronous route can carry `X-Comfy-Credits-Used`: it does when the provider refused the model''s generated output and Comfy recorded usage for that refused generation, and carries that amount. A same-key replay of that refusal (`Idempotent-Replayed: true`) restates the same amount and is not charged again. An input-side refusal does not carry it; a refusal without the header is not reported, not proof it was free.'
       example: unknown
     RouterCostEstimate:
       type: object
@@ -606,7 +1533,7 @@ components:
         credits:
           type: number
           format: double
-          description: '`amount` in Comfy credits using the platform conversion ($1 = 211 credits), rounded to 2 decimals - the figure `X-Comfy-Credits-Used` is expected to carry for an `exact` quote. That header is a rounded post-hoc figure, not a receipt; the settled charge in your workspace''s usage and billing records is final.'
+          description: '`amount` in Comfy credits using the platform conversion ($1 = 211 credits), rounded to 2 decimals - the figure `X-Comfy-Credits-Used` is expected to carry for an `exact` quote of at least 0.005 credits (below that the header keeps up to 6 decimals, so it can carry a non-zero figure where this reads `0`). That header is a rounded post-hoc figure, not a receipt; the settled charge in your workspace''s usage and billing records is final.'
         provider:
           type: string
           description: The provider leg this quote is for. On a queued submit it is the leg that will run. When the caller named no `model_provider`, Comfy Router selects the serving provider, and this value may be `comfy` - meaning Comfy Router chose the leg - rather than a specific provider name.
@@ -630,10 +1557,13 @@ components:
           $ref: '#/components/schemas/RouterErrorType'
         upstream_detail:
           type: string
-          description: 'A bounded, sanitized reason for an `invalid_input` rejection, or the provider''s moderation sentence for a `content_policy_violation`. On the synchronous route it is the reason the model provider gave, and it is present only when `X-Comfy-Upstream-Status` is a provider `4xx` or `2xx` and one of two things holds. Either `error_type` is `invalid_input` - i.e. the provider refused the request as malformed and said why - or `error_type` is `content_policy_violation` and the provider''s refusal is one of a fixed set of moderation sentences Router recognizes, such as `Azure MAI blocked this request through content moderation.`; Router never forwards a refusal''s free-form text. Usually that status is a `4xx`; it is a `2xx` for a provider that reports a rejected generation inside a success envelope (a BytePlus failed-task poll is HTTP `200` with the reason in its body). Router reads the reason of some providers only, so branch on its presence. It is absent on every other failure, including provider `5xx`, transport failures, other content-policy refusals and any refusal Router raised about itself, and it mirrors the `X-Comfy-Upstream-Detail` header. The queued collect (`GET /v2/models/{provider}/{model}/requests/{request_id}`) of a run that ended `invalid_input` or `content_policy_violation` carries the same reason in this field on its first collect, which then deletes it from the request: a later collect normally answers the same `error_type` and `detail` without it, so read it from the first collect. That read sends neither header. The queued collect also uses this field for Router''s own reason when Router refused the request before sending it to the provider and can state why in one sentence, which the synchronous route answers in `detail`; a refusal that names individual fields carries none.'
+          description: 'A bounded, sanitized reason for an `invalid_input` rejection, or the provider''s moderation sentence for a `content_policy_violation`. On the synchronous route it is the reason the model provider gave, and it is present only when `X-Comfy-Upstream-Status` is a provider `4xx` or `2xx` and one of two things holds. Either `error_type` is `invalid_input` - i.e. the provider refused the request as malformed and said why - or `error_type` is `content_policy_violation` and the provider''s refusal is one of a fixed set of moderation sentences Router recognizes, such as `Azure MAI blocked this request through content moderation.`; Router never forwards a refusal''s free-form text. Usually that status is a `4xx`; it is a `2xx` for a provider that reports a rejected generation inside a success envelope (a BytePlus failed-task poll is HTTP `200` with the reason in its body). Router reads the reason of some providers only, so branch on its presence. It is absent on every other failure, including provider `5xx`, transport failures, other content-policy refusals and any refusal Router raised about itself, and it mirrors the `X-Comfy-Upstream-Detail` header. The queued collect (`GET /v2/models/{provider}/{model}/requests/{request_id}`) of a run that ended `invalid_input` or `content_policy_violation` carries the same reason in this field on every collect while the request is retained, and the status read carries it as `RouterQueueStatusFields.upstream_detail`. A request from a zero-data-retention workspace is the exception: its first collect deletes the reason, so a later collect or status read answers the same `error_type` (and, on the collect, `detail`) without it. Those reads send neither header. The queued collect also uses this field for Router''s own reason when Router refused the request before sending it to the provider and can state why in one sentence, which the synchronous route answers in `detail`; a refusal that names individual fields carries none.'
         refusal_subject:
           type: string
           description: 'Which input or output a content-policy refusal was about, as a Router-level closed vocabulary: `input`, `output`, `input_text`, `input_image`, `input_video`, `input_audio`, `output_text`, `output_image`, `output_video`, `output_audio`. The bare `input` / `output` values name the side when the provider did not name a modality. Present only when `error_type` is `content_policy_violation` and the provider named the refused subject with a machine-readable code; absent otherwise. Never provider text. Named today for BytePlus, Runway, BFL, Gemini, Veo, Vertex, xAI and Wan refusals, and for the MiniMax Router''s Nano Banana legs'' Gemini refusals; a provider whose refusal does not say which side it was about leaves it absent. A queued request''s result read names it too, except for BytePlus, whose queued refusals leave it absent. It mirrors the `X-Comfy-Refusal-Subject` header.'
+        refusal_category:
+          type: string
+          description: 'Why a content-policy refusal was raised, as a Router-level closed vocabulary: `real_person`, `copyright`, `sexual`, `violence`, `minor_safety`. Present only when `error_type` is `content_policy_violation` and the provider named the reason with a machine-readable code; absent otherwise, including for a generic refusal that names no reason. Never provider text. Named today for BytePlus (`.PrivacyInformation` is `real_person`, `.PolicyViolation` is `copyright`) and Wan (`FaceDetectionSuspect` is `real_person`, `IPInfringementSuspect` is `copyright`) refusals; `sexual`, `violence` and `minor_safety` are reserved for providers whose codes name them. Sent on the synchronous route only, and only where the deployment enables it; a queued request''s result read does not carry it yet. When present, `detail` usually ends with one sentence naming the reason, but a more specific Router sentence can replace it, so read the reason from this field rather than from `detail`. It mirrors the `X-Comfy-Refusal-Category` header.'
         budget:
           $ref: '#/components/schemas/RouterSpendBudgetDetail'
         blocking_budgets:
@@ -728,7 +1658,7 @@ components:
         meaning: The provider rejected the key supplied for this call. It is returned under `401`. Check the key stored for this provider; sending the same key again will be refused the same way. An upstream `403` is the same refusal and is returned as this `401`, with the provider's own status on `X-Comfy-Upstream-Status`. This names the caller's provider key, not the caller's Comfy credential (`unauthorized`, `forbidden`) and not an outage of the provider (`provider_error`). The provider's response body is not included.
       - value: no_output
         tier: request
-        meaning: The model finished without producing the image it was asked for and named no content policy for it, so the request is retryable, and `detail` says whether a retry with the same `Idempotency-Key` runs it again. The provider answered successfully; this is returned under `502` because nothing about the request was wrong, and the same request usually succeeds. `detail` names the model's finish reason when the provider gave one. When no attempt of a synchronous request was billed, the key is released, `detail` says so, and a retry with the same key runs the request again. Otherwise retry with a new `Idempotency-Key`; a retry with the same key does not run the request again. On a queued request a resubmit with the same key can be answered with this stored failure rather than run again, so resubmit with a new key. It is distinct from `content_policy_violation`, which says a retry of the same input is pointless, and from `provider_error`, which says the provider failed. Outside the released case it says nothing about the charge.
+        meaning: The model finished without producing the image it was asked for and named no content policy for it, so the request is retryable, and `detail` says whether a retry with the same `Idempotency-Key` runs it again. The provider answered successfully; this is returned under `502` because nothing about the request was wrong, and the same request usually succeeds. `detail` names the model's finish reason when the provider gave one. When no attempt of a synchronous request was billed, the key is released, `detail` says so, and a retry with the same key runs the request again. Otherwise retry with a new `Idempotency-Key`; a retry with the same key does not run the request again. On a queued request a resubmit with the same key can be answered with this stored failure rather than run again, so resubmit with a new key. Outside the released case this bucket gives no information about the charge.
       - value: persist_outputs_forbidden
         tier: request
         meaning: 'A queued submit asked for `persist_outputs=true` from a workspace that has zero data retention enabled. Saving an output into the workspace would keep it, so such a workspace can never use the option. It is returned under `403`, which it shares with `forbidden` and `not_enabled`: it is not a judgement about the credential and not a rollout state, and it does not clear on its own. Nothing was queued and nothing was charged. Submit again without `persist_outputs` to run the request without saving its output, or ask a workspace admin about the workspace''s retention setting.'
@@ -873,6 +1803,50 @@ components:
       pattern: ^[a-z0-9]+([._-][a-z0-9]+)*$
       maxLength: 128
       example: flux-2-pro
+    RouterNativeErrorResponse:
+      description: 'The native pass-through''s error body: `RouterErrorResponse` when the pass-through raised the refusal (`X-Comfy-Error-Type` is set), `RouterNativeKlingErrorResponse` when Kling''s own error is returned, otherwise `RouterNativeGatewayErrorResponse`.'
+      anyOf:
+      - $ref: '#/components/schemas/RouterErrorResponse'
+      - $ref: '#/components/schemas/RouterNativeGatewayErrorResponse'
+      - $ref: '#/components/schemas/RouterNativeKlingErrorResponse'
+    RouterNativeGatewayError:
+      type: object
+      description: The refusal, when the gateway check reports it as an object.
+      properties:
+        message:
+          type: string
+          description: Human-readable description of the refusal.
+        code:
+          type: string
+          description: Machine-readable refusal code, when the check sets one.
+        type:
+          type: string
+          description: Machine-readable refusal type, when the check sets one.
+        provider:
+          type: string
+          description: The provider the refusal concerns, when the check names one.
+    RouterNativeGatewayErrorResponse:
+      type: object
+      description: The generic error body a shared gateway check answers with on the native pass-through, before the request reaches it, and the body of the `404` for a poll of a task the caller did not submit. It carries either a top-level `message` or an `error` object; it has no `error_type`, and `X-Comfy-Error-Type` is not sent.
+      properties:
+        message:
+          type: string
+          description: Human-readable description of the refusal.
+        error:
+          $ref: '#/components/schemas/RouterNativeGatewayError'
+    RouterNativeKlingErrorResponse:
+      type: object
+      description: Kling's own error body, returned as Kling sent it once a native call has reached Kling. `X-Comfy-Error-Type` is not sent.
+      properties:
+        code:
+          type: integer
+          description: Kling's error code.
+        message:
+          type: string
+          description: Kling's human-readable error message.
+        request_id:
+          type: string
+          description: Kling's request ID for the failed call.
     RouterPageCursor:
       type: string
       description: 'An opaque cursor into a Router list. It is produced by the server and only ever round-tripped: it is not an offset, not a model ID, not ordered, and not stable across catalog rebuilds, so parsing one, incrementing one, or persisting one beyond the walk it came from are all outside the contract. Cursor rather than offset because the catalog is a moving list - an offset walk silently skips or repeats entries when entries are added or removed mid-walk, and a caller cannot tell that it happened.'
@@ -886,6 +1860,21 @@ components:
       pattern: ^[a-z0-9]+([._-][a-z0-9]+)*$
       maxLength: 64
       example: bfl
+    RouterQueueCancelInFlightResponse:
+      type: object
+      properties:
+        request_id:
+          $ref: '#/components/schemas/RouterQueueRequestId'
+        status:
+          type: string
+          enum:
+          - IN_FLIGHT
+        detail:
+          type: string
+          description: Why the cancellation was refused.
+      required:
+      - request_id
+      - status
     RouterQueueCancelResponse:
       type: object
       description: The answer to a cancellation ask on the two statuses that describe a request this route resolved - the `202` and the `409`. One body shape across both rather than a success envelope plus an error envelope, because both are the same statement - what cancelling found - and a client that has to parse a different type per status code gains nothing from the split.
@@ -899,7 +1888,7 @@ components:
       - status
     RouterQueueCancelStatus:
       type: string
-      description: What a cancellation ask found, for the two outcomes that describe a request this route actually resolved. Both are mirrored by the HTTP status, so a client may branch on either.
+      description: The state reported by a cancellation response. `CANCELLATION_REQUESTED` acknowledges the cancellation request. `ALREADY_COMPLETED` reports a terminal request.
       enum:
       - CANCELLATION_REQUESTED
       - ALREADY_COMPLETED
@@ -917,6 +1906,73 @@ components:
       maxLength: 36
       description: Identifier of one queued Router request - the handle a caller polls, cancels and collects a result by.
       example: 6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21
+    RouterQueueRequestList:
+      type: object
+      description: One page of the caller's save-enabled queued requests, newest first. `next_cursor` is present exactly when another page exists, and is the only stop condition for a walk.
+      properties:
+        requests:
+          type: array
+          description: The requests on this page, newest first. Empty when there are none.
+          items:
+            $ref: '#/components/schemas/RouterQueueRequestSummary'
+        next_cursor:
+          $ref: '#/components/schemas/RouterPageCursor'
+      required:
+      - requests
+    RouterQueueRequestSummary:
+      type: object
+      description: 'One entry of the request history: a queued request''s identity and state, the three URLs that address it, and where the save of its outputs stands.'
+      allOf:
+      - $ref: '#/components/schemas/RouterQueueUrls'
+      - $ref: '#/components/schemas/RouterQueueRequestSummaryFields'
+    RouterQueueRequestSummaryFields:
+      type: object
+      description: The half of `RouterQueueRequestSummary` that is not the URL block. It carries no `queue_position` - read the request's status URL for that - and never the request's input or its generated output.
+      properties:
+        request_id:
+          $ref: '#/components/schemas/RouterQueueRequestId'
+        model_id:
+          $ref: '#/components/schemas/RouterModelId'
+        provider:
+          $ref: '#/components/schemas/RouterProviderSegment'
+        model:
+          $ref: '#/components/schemas/RouterModelSegment'
+        status:
+          $ref: '#/components/schemas/RouterQueueStatus'
+        error_type:
+          allOf:
+          - $ref: '#/components/schemas/RouterErrorType'
+          description: Present only on a `COMPLETED` request that did not succeed, with the same meaning as on the status read.
+        enqueued_at:
+          type: string
+          format: date-time
+          description: When the request was admitted to the queue. The list is ordered by it, newest first.
+        completed_at:
+          type: string
+          format: date-time
+          description: When the request reached `COMPLETED`. Absent while it has not.
+        asset_save_status:
+          allOf:
+          - $ref: '#/components/schemas/RouterAssetSaveStatus'
+          description: 'Where the save of this request''s outputs stands. Always present here, since only requests submitted with `persist_outputs: true` are listed, and it stays readable after the stored result has aged out.'
+        asset_outputs:
+          type: array
+          description: 'One entry per generated output, with the same meaning as on the status read: absent, or empty, while `asset_save_status` is `pending`.'
+          items:
+            $ref: '#/components/schemas/RouterAssetOutput'
+        assets:
+          type: array
+          description: The ids of the assets this request saved, with the same meaning as on the status read.
+          items:
+            $ref: '#/components/schemas/RouterAsset'
+      required:
+      - request_id
+      - model_id
+      - provider
+      - model
+      - status
+      - enqueued_at
+      - asset_save_status
     RouterQueueStatus:
       type: string
       description: The state of a queued Router request. It has exactly three values, and unlike `RouterErrorType` this one is a closed `enum`, because the two schemas are closed in opposite directions on purpose. `RouterErrorType` classifies failures and its set is expected to grow, so a generated client that hard-rejected an unrecognised bucket would fail hardest exactly when something had already gone wrong. This one is a lifecycle, and a lifecycle with a fourth state added later is a breaking change to every polling loop written against it whether it is declared as an enum or not - so it is declared as one, and the constraint is stated where a client can see it.
@@ -927,7 +1983,7 @@ components:
       example: IN_QUEUE
     RouterQueueStatusFields:
       type: object
-      description: 'The half of `RouterQueueStatusResponse` that is not the URL block: one queued request''s identity, its current state, and - when that state is terminal and the run did not succeed - the coarse bucket saying why.'
+      description: 'The half of `RouterQueueStatusResponse` that is not the URL block: one queued request''s identity, its current state, and - when that state is terminal and the run did not succeed - the coarse bucket saying why, plus, for an `invalid_input` or `content_policy_violation` failure, the sanitized reason when there is one.'
       properties:
         request_id:
           $ref: '#/components/schemas/RouterQueueRequestId'
@@ -939,6 +1995,23 @@ components:
           allOf:
           - $ref: '#/components/schemas/RouterErrorType'
           description: Present only on a `COMPLETED` request that did not succeed, carrying the same coarse bucket the result read puts on `X-Comfy-Error-Type` when it returns that failure. It is what distinguishes a terminal request that succeeded from one that failed or was cancelled - there is no separate terminal status for either - and it is absent on success rather than null, so branch on its presence.
+        upstream_detail:
+          type: string
+          description: 'Present only on a `COMPLETED` request whose `error_type` is `invalid_input` or `content_policy_violation` and that stored a reason: the same bounded, sanitized reason the result read answers in `RouterErrorResponse.upstream_detail`, and the same one the synchronous route answers for the same failure. It is answered on every read while the request is retained, except that a request from a zero-data-retention workspace drops it after its first collect. Absent, not null, on every other request, including success, every other bucket and a refusal that stored no reason, so branch on its presence. Provider-authored (or Router''s own one-sentence reason for a refusal it raised before dispatch), length-capped at 200 characters and stripped of URLs, hostnames, emails, tokens and id-shaped values; never the raw provider body, and a human-readable hint rather than a machine-parsed value - branch on `error_type` instead.'
+        asset_save_status:
+          allOf:
+          - $ref: '#/components/schemas/RouterAssetSaveStatus'
+          description: 'Present only on a request admitted with `persist_outputs: true`; absent, not null, on every other request, which asked for no save and has nothing to report here. It and `asset_outputs`/`assets` stay readable for a request whose stored result has since aged out - including one the collect route now answers `410 result_expired` - so a save''s outcome remains visible here after the generated output itself is gone from Comfy. A caller that no longer holds the `request_id` rediscovers it from the history list, `GET /v2/models/requests`, which lists every request submitted with `persist_outputs: true` with these same three fields. A save that is `failed` or `partial` never changes this request''s own `status` or `error_type`, the charge, or the stored result.'
+        asset_outputs:
+          type: array
+          description: Present only alongside `asset_save_status`, and only once the save has looked at the output document - absent, or empty, while `asset_save_status` is `pending`. One entry per generated output, naming whether that output was saved and, when it was not, a Router-authored reason. Carries the same outputs as `assets` plus that reason.
+          items:
+            $ref: '#/components/schemas/RouterAssetOutput'
+        assets:
+          type: array
+          description: Present only alongside `asset_save_status`. One entry for every output `asset_outputs` reports `saved`, in the same order, naming only the asset id - a convenience for a caller that needs no more than the ids of what was saved. A caller that also needs to know about an output that was not saved reads `asset_outputs` instead.
+          items:
+            $ref: '#/components/schemas/RouterAsset'
       required:
       - request_id
       - status
@@ -1148,8 +2221,22 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/RouterValidationErrorResponse'
+    RouterNativeRequestError:
+      description: An error on the native pass-through. A refusal the pass-through itself raises is `RouterErrorResponse`, with the bucket repeated on `X-Comfy-Error-Type`. A refusal from a shared gateway check that runs before it (missing or invalid credentials, provider availability, workspace provider governance) uses the gateway's generic error body instead and sends no `X-Comfy-Error-Type`. Once the call has reached Kling, Kling's answer is returned as Kling sent it, so a Kling error keeps Kling's own error body, also with no `X-Comfy-Error-Type`; a poll for a task the caller did not submit answers `404` with the generic error body.
+      headers:
+        X-Comfy-Error-Type:
+          description: The Router error bucket, sent only when the pass-through itself raised the refusal; absent on a gateway refusal and on an answer returned from Kling.
+          required: false
+          schema:
+            $ref: '#/components/schemas/RouterErrorType'
+        X-Comfy-Request-Id:
+          $ref: '#/components/headers/RouterRequestIdHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RouterNativeErrorResponse'
     RouterProviderError:
-      description: The provider's own response could not be turned into a result (`provider_error`). The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`. `X-Comfy-Upstream-Status` carries the provider's own status when Router's typed failure carrier held one; absent, either the failure came with no such status (a poll-transport failure, for example) or this 502 did not come from the provider at all. `Retry-After` is present when the poll leg ended without a verdict on the generation - the generation is still running and will bill on completion, and the `Idempotency-Key` is parked with its handle - and names when a retry with the same key will collect it; it is absent on a terminal provider verdict, which is the one thing that distinguishes the two on the wire.
+      description: For `no_output` (the image model returned no image), use a new `Idempotency-Key` unless `detail` says retrying with the same key runs it again, and for `provider_error` with `Retry-After` reuse the original key to collect the running generation. The body is `RouterErrorResponse` and `X-Comfy-Error-Type` names the bucket. `provider_error` means the provider's response could not be turned into a result. `X-Comfy-Upstream-Status` carries the provider's own status when Router's typed failure carrier held one; absent, either the failure came with no such status (a poll-transport failure, for example) or this 502 did not come from the provider at all. `Retry-After` is present when the poll leg ended without a verdict on the generation - the generation is still running and will bill on completion, and the `Idempotency-Key` is parked with its handle - and names when a retry with the same key will collect it; it is absent on a terminal provider verdict, which is the one thing that distinguishes the two on the wire.
       headers:
         X-Comfy-Error-Type:
           $ref: '#/components/headers/RouterErrorTypeHeader'
@@ -1163,6 +2250,15 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/RouterErrorResponse'
+    RouterQueueCancelInFlight:
+      description: '`IN_FLIGHT`. The request was marked for dispatch and cannot be cancelled. Use the status and result endpoints with the same request ID.'
+      headers:
+        X-Comfy-Request-Id:
+          $ref: '#/components/headers/RouterRequestIdHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RouterQueueCancelInFlightResponse'
     RouterQueueSubmitForbidden:
       description: 'A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report. The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`. On this route `not_enabled` also answers a model whose partner answers a generation directly as bytes: such a model cannot yet be queued, so the submit refuses it and nothing is queued or charged. For that refusal it is the model and not the account that is refused: run such a model on the synchronous route, `POST /v2/models/{provider}/{model}`, instead. The same redirect is given, in `detail`, to a bring-your-own-key request whose credential resolved but that the queue cannot carry. A credential that carries no Comfy workspace is refused `not_enabled` here too, with a `detail` naming the credential, while the synchronous route accepts it. A `persist_outputs=true` submit is refused `not_enabled` while saving outputs is not turned on for this environment, and `persist_outputs_forbidden` from a workspace with zero data retention enabled; the synchronous route does not accept `persist_outputs` at all, so resubmit here without it instead. Any other `not_enabled` or `forbidden` here is refused by the synchronous route the same way, so read `detail` rather than the bucket before re-sending elsewhere.'
       headers:
@@ -1237,6 +2333,19 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/RouterErrorResponse'
+    RouterResultReadUnavailable:
+      description: 'Router could not answer this result read now. The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`. With `Retry-After`, Router was busy returning other large results: the result is kept, nothing more was charged, and a read after the interval returns it. Without `Retry-After`, a service this read depends on could not answer, or the run itself ended `service_unavailable`. The status read tells those two apart.'
+      headers:
+        X-Comfy-Error-Type:
+          $ref: '#/components/headers/RouterErrorTypeHeader'
+        X-Comfy-Request-Id:
+          $ref: '#/components/headers/RouterRequestIdHeader'
+        Retry-After:
+          $ref: '#/components/headers/RouterResultReadRetryAfterHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RouterErrorResponse'
     RouterRunRequestError:
       description: 'A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report. The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`. On this route the status is also how the partner''s own refusal of a call that really ran is returned - the `content_policy_violation` some models meter - and that answer is recorded against an `Idempotency-Key` and served to a same-key retry, so unlike the catalog reads'' shared error this response can arrive carrying `Idempotent-Replayed: true`.'
       headers:
@@ -1250,6 +2359,8 @@ components:
           $ref: '#/components/headers/RouterUpstreamDetailHeader'
         X-Comfy-Refusal-Subject:
           $ref: '#/components/headers/RouterRefusalSubjectHeader'
+        X-Comfy-Refusal-Category:
+          $ref: '#/components/headers/RouterRefusalCategoryHeader'
         X-Comfy-Credits-Used:
           $ref: '#/components/headers/RouterCreditsUsedHeader'
         Idempotent-Replayed:
@@ -1344,6 +2455,23 @@ components:
       description: 'The queued request to address - the `request_id` the submission returned in its body. It is not the submission''s `X-Comfy-Request-Id`: that header carries the id of one HTTP call and addresses nothing, as the `RouterQueueRequestId` schema spells out.'
       schema:
         $ref: '#/components/schemas/RouterQueueRequestId'
+    RouterRequestListCursor:
+      name: cursor
+      in: query
+      required: false
+      description: 'Opaque pagination cursor. Pass a previous page''s `next_cursor` to fetch the next page; omit it for the first page. A cursor that is empty, malformed or over-long is answered with a `400` carrying `error_type: invalid_input`, never a silent restart from the first page.'
+      schema:
+        $ref: '#/components/schemas/RouterPageCursor'
+    RouterRequestListLimit:
+      name: limit
+      in: query
+      required: false
+      description: 'Number of requests to return in one page, from 1 to 100; 20 when omitted. A value outside that range is answered with a `400` carrying `error_type: invalid_input`.'
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
     StrictMode:
       name: strict_mode
       in: query
@@ -1401,6 +2529,23 @@ components:
         format: int64
         minimum: 0
         example: 0
+    RouterAssetOutputsHeader:
+      description: 'One JSON-encoded string holding an array of `RouterAssetOutput` - decode it with a JSON parser rather than splitting it, as `X-Comfy-Router-Dropped-Params` is decoded. Mirrors `asset_outputs` on the queued status read, for the same reason `X-Comfy-Asset-Save-Status` exists: the collect route''s `200` body is the partner''s own output and carries no Router fields. Present only on a request admitted with `persist_outputs: true`, once the save has looked at the output document; absent while the save is still `pending` and on every response that is not this `200`.'
+      required: false
+      schema:
+        type: string
+        example: '[{"output_index":0,"status":"saved","asset_id":"a1b2c3d4"}]'
+    RouterAssetSaveStatusHeader:
+      description: 'Mirrors `asset_save_status` on the queued status read, for the one response that cannot carry it in its own body: the collect route''s `200`, whose body is the partner model''s own native output - never re-enveloped with Router''s own fields, even for a `persist_outputs` request. Present only on a request admitted with `persist_outputs: true`; absent otherwise, including on every response that is not this `200` (read `asset_save_status` there instead).'
+      required: false
+      schema:
+        $ref: '#/components/schemas/RouterAssetSaveStatus'
+    RouterAssetsHeader:
+      description: 'One JSON-encoded string holding an array of `RouterAsset`, mirroring `assets` on the queued status read for the same reason `X-Comfy-Asset-Outputs` exists. Present only on a request admitted with `persist_outputs: true`, once at least one output was saved; absent otherwise and on every response that is not this `200`.'
+      required: false
+      schema:
+        type: string
+        example: '[{"asset_id":"a1b2c3d4"}]'
     RouterCapacityRetryAfterHeader:
       description: Seconds to wait before re-sending the same request, unchanged. It is present only when Router refused the request body for capacity - the in-flight request-body budget was full, or no slot was free to scan an oversized body - and a capacity refusal submitted nothing and charged nothing, so re-sending the identical call once the interval has passed is the whole remedy. There is no `Idempotency-Key` to collect under and no queued request to poll for; this is the one `Retry-After` on Router that means simply "send it again later". It is absent on the dependency-fault `503`s that share this status - a credential rail, an idempotency store or a policy decision point that could not answer - because none of them knows when it will, and a wrong number is worse than none against a dependency that is already failing.
       required: false
@@ -1421,13 +2566,13 @@ components:
         type: string
         example: '"6b8c1f2e0a9d4c3b5e7f8a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f"'
     RouterCreditsUsedHeader:
-      description: 'What this run cost, in Comfy credits, priced from the same rate card the charge itself is billed against - so a caller needs no price table of its own, and on a run that reached the provider through more than one billed call it is their sum rather than the last one. It reports a price, not a settled ledger entry. On a model Comfy bills while your request is still open, the value is published only once the usage event was accepted by billing; on a model that submits and then polls, it is the price the asynchronous worker will bill, recorded before that charge settles - so a run whose billing later fails can still have carried this header. Treat it as what you will be charged, not as proof you were, and reconcile against the usage and billing API rather than against this header alone. Absent whenever no cost was reported: a request billed against your own provider key, a partner whose response does not carry every dimension its price is computed from, a usage event that matched no billable metric, or a charge that did not reach billing - so a missing header means "not reported" and must not be read as "free", and a report that sums absent headers as zero will not reconcile. A run that was rated and genuinely cost nothing reads `0`, which is a reported cost rather than a missing one, so branch on whether the header is present rather than on whether its value is non-zero. Coverage is partial today and widening, so do not assume the header is present for every model. On a response that also carries `Idempotent-Replayed: true` this restates what the original run cost, and that run is charged once however many times you retry the key - so do not add the header up across retries of one `Idempotency-Key`. Absent on an error response, with one exception: a synchronous `content_policy_violation` from a model whose `charges_on_policy_rejection` is `yes`, for which Comfy recorded usage because the provider refused the model''s generated output, carries the amount Comfy recorded (a same-key replay of that refusal does not). As everywhere else, an absent header on a refusal means "not reported", not "free"; the settled figure is in your usage records.'
+      description: 'What this run cost, in Comfy credits, priced from the same rate card the charge itself is billed against - so a caller needs no price table of its own, and on a run that reached the provider through more than one billed call it is their sum rather than the last one. It reports a price, not a settled ledger entry. On a model Comfy bills while your request is still open, the value is published only once the usage event was accepted by billing; on a model that submits and then polls, it is the price the asynchronous worker will bill, recorded before that charge settles - so a run whose billing later fails can still have carried this header. Treat it as what you will be charged, not as proof you were, and reconcile against the usage and billing API rather than against this header alone. Absent whenever no cost was reported: a request billed against your own provider key, a partner whose response does not carry every dimension its price is computed from, a usage event that matched no billable metric, or a charge that did not reach billing - so a missing header means "not reported" and must not be read as "free", and a report that sums absent headers as zero will not reconcile. A run that was rated and genuinely cost nothing reads `0`, which is a reported cost rather than a missing one, so branch on whether the header is present rather than on whether its value is non-zero. The value is a plain decimal string with a `.` decimal point, never scientific notation: a charge of at least 0.005 credits is rounded to at most 2 decimals (`12.5`, `0.01`), and a smaller charge carries up to 6 decimals (`0.004`, `0.000012`), with one below that precision reading `0.000001`, so only a run that genuinely cost nothing reads `0`. Parse it as a decimal number rather than assuming 2 decimals. Coverage is partial today and widening, so do not assume the header is present for every model. On a response that also carries `Idempotent-Replayed: true` this restates the figure the original run reported, as recorded (never re-priced, so a later price change does not move it), and that run is charged once however many times you retry the key - so do not add the header up across retries of one `Idempotency-Key`. A replay of a completed run whose original carried no header carries none. The one exception is a retry that picks up a synchronous call cut off before it finished: the original response carried no figure, and the retry (also marked `Idempotent-Replayed: true`, also not charged again) carries the generation''s charge once it is known, priced when the generation finished. Absent on an error response, with one exception: a synchronous `content_policy_violation` from a model whose `charges_on_policy_rejection` is `yes`, for which Comfy recorded usage because the provider refused the model''s generated output, carries the amount Comfy recorded (a same-key replay of that refusal restates it, with `Idempotent-Replayed: true`). As everywhere else, an absent header on a refusal means "not reported", not "free"; the settled figure is in your usage records.'
       required: false
       schema:
         type: string
         example: '12.5'
     RouterDroppedParamsHeader:
-      description: 'One JSON-encoded string holding an array of strings - decode it with a JSON parser rather than splitting it on commas, because it is a single string on the wire, not a comma-separated OpenAPI array, and each entry is a sentence carrying commas of its own - present whenever a translation produced this call''s request body and could not express one or more native fields exactly on the provider that served it, naming each dropped field and why, whether the caller asked for that translation with `model_provider` (`strict_mode=false`, the default) or an automatic `fallback_provider` retry ran it. Absent when no translation ran, when translation ran but dropped nothing, and on an error response. On a queued submit it is on the `201` and any same-key replay of it, naming what the `model_provider` leg will drop; the queued status and result responses do not carry it. On a fallback retry it names what that retry''s own translation (into the provider that actually served the call) dropped, never the primary attempt''s. The disclosure is bounded three ways, so that it stays a fixed size rather than one that grows with the request body — some native arrays (`input.media` on the Wan video family) are deliberately uncapped, and entries quote caller-supplied values: at most 64 entries, each at most 300 bytes plus an elision mark, summing to at most 4096 bytes of the encoded header value. Whichever bound binds first wins. Shortening is never silent: an entry cut to the per-entry bound ends in `…`, and when entries are left out entirely a final summarising entry states how many. Treat that count as a lower bound on the fields affected rather than a tally of them: it counts disclosure entries, and a translator may collapse many dropped elements into one entry (the Wan video family''s media groups do exactly that). Entries are also sanitised before publication — a media URL is stripped of its query string, which is what carries its credential — so an entry names the field it dropped rather than reproducing the value verbatim. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry (alongside `Idempotent-Replayed: true`), so a retry carries the same disclosure the original call did rather than reading as a drop-free run. In the one case where the stored headers were too large to keep in full, the record is marked non-replayable and the retry is refused with `409` rather than served without this header - a refusal a caller can act on, where a replay that silently carried no disclosure is the outcome this header exists to prevent.'
+      description: 'One JSON-encoded string holding an array of strings - decode it with a JSON parser rather than splitting it on commas, because it is a single string on the wire, not a comma-separated OpenAPI array, and each entry is a sentence carrying commas of its own - present whenever a translation produced this call''s request body and could not express one or more native fields exactly on the provider that served it, naming each dropped field and why, when the caller asked for that translation with `model_provider` (`strict_mode=false`, the default). An automatic `fallback_provider` retry is made only onto a provider whose translation drops nothing, so it never adds an entry. Absent when no translation ran, when translation ran but dropped nothing, and on an error response. On a queued submit it is on the `201` and any same-key replay of it, naming what the `model_provider` leg will drop; the queued status and result responses do not carry it. The disclosure is bounded three ways, so that it stays a fixed size rather than one that grows with the request body — some native arrays (`input.media` on the Wan video family) are deliberately uncapped, and entries quote caller-supplied values: at most 64 entries, each at most 300 bytes plus an elision mark, summing to at most 4096 bytes of the encoded header value. Whichever bound binds first wins. Shortening is never silent: an entry cut to the per-entry bound ends in `…`, and when entries are left out entirely a final summarising entry states how many. Treat that count as a lower bound on the fields affected rather than a tally of them: it counts disclosure entries, and a translator may collapse many dropped elements into one entry (the Wan video family''s media groups do exactly that). Entries are also sanitised before publication — a media URL is stripped of its query string, which is what carries its credential — so an entry names the field it dropped rather than reproducing the value verbatim. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry (alongside `Idempotent-Replayed: true`), so a retry carries the same disclosure the original call did rather than reading as a drop-free run. In the one case where the stored headers were too large to keep in full, the record is marked non-replayable and the retry is refused with `409` rather than served without this header - a refusal a caller can act on, where a replay that silently carried no disclosure is the outcome this header exists to prevent.'
       required: false
       schema:
         type: string
@@ -1458,12 +2603,12 @@ components:
         minimum: 1
         example: 90
     RouterFallbackProviderHeader:
-      description: 'Present, naming the provider, only when `fallback_provider` actually retried this call against a second provider and that retry succeeded - the provider that ultimately served the call, never one that was attempted and also failed. Absent when the primary attempt itself succeeded, and absent on an error response. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry (alongside `Idempotent-Replayed: true`), so a retry names the same provider the original call did rather than reading as an unsubstituted run. In the one case where the stored headers were too large to keep in full, the record is marked non-replayable and the retry is refused with `409` rather than served without this header, so a same-key retry never reads as an unsubstituted run either way. When the caller named no `model_provider`, Comfy Router selected the serving provider, and this header - while still present so a caller can detect the substitution - may read `comfy`, meaning Comfy Router chose the leg, rather than a specific provider name. See `fallback_provider` for the retry policy this discloses.'
+      description: 'Present, naming the provider, only when `fallback_provider` actually retried this call against a second provider and that retry succeeded - the provider that ultimately served the call, never one that was attempted and also failed - or when a provider''s own proxy-level cascade (the `vertexai` Gemini chain) served it from a fallback rung, named by that rung (for example `secondary-gcp`). Absent when the primary attempt itself succeeded, and absent on an error response. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry (alongside `Idempotent-Replayed: true`), so a retry names the same provider the original call did rather than reading as an unsubstituted run. In the one case where the stored headers were too large to keep in full, the record is marked non-replayable and the retry is refused with `409` rather than served without this header, so a same-key retry never reads as an unsubstituted run either way. When the caller named no `model_provider`, Comfy Router selected the serving provider, and this header - while still present so a caller can detect the substitution - may read `comfy`, meaning Comfy Router chose the leg, rather than a specific provider name. See `fallback_provider` for the retry policy this discloses.'
       required: false
       schema:
         type: string
     RouterIdempotentReplayedHeader:
-      description: Present and `true` when this response was served from an `Idempotency-Key`'s record rather than by running the model again. It carries the original call's status, body and content type, and it is not billed a second time - the charge settled when the original completed. The header is absent on a fresh run rather than sent as `false`, so branch on its presence.
+      description: 'Present and `true` when this response was served from an `Idempotency-Key`''s record rather than by running the model again. It carries the original call''s status, body and content type, and it is not billed a second time - the charge settled when the original completed. A replay that carries `X-Comfy-Credits-Used` restates the original run''s figure as it was recorded - never a new charge and never re-priced - so count that figure once per `Idempotency-Key`. A retry that picks up a synchronous call cut off before it finished (a timeout or a dropped connection after the generation started) is also marked `true`: it waits for that same generation rather than starting a new one, is not charged again, and carries `X-Comfy-Credits-Used` once the charge is known, as priced when the generation finished. The aggregator cost headers (such as `x-litellm-response-cost`) are never sent on a replay. The header is absent on a fresh run rather than sent as `false`, so branch on its presence.'
       required: false
       schema:
         type: boolean
@@ -1477,7 +2622,7 @@ components:
         - nosniff
         example: nosniff
     RouterProviderHeader:
-      description: The provider of the Router leg that served this call, present on every successful run response - the provider Comfy Router chose to serve a call that named no `model_provider` (the model's own, or another Comfy routed it to), the alternate provider `model_provider` named, or the provider a `fallback_provider` retry landed on (which `X-Comfy-Router-Fallback-Provider` also names, only in that case) - which is the leg Router dispatched to and not necessarily the vendor that produced the output, since a proxy-level cascade inside a native leg (the `vertexai` Gemini image chain, for one) can hand the call to a different vendor that no header names. When the caller named no `model_provider` at all, Comfy Router selected the serving provider, and the value may be `comfy` - meaning Comfy Router chose the leg - rather than a specific provider name, so a caller that named no provider should not read this value as identifying one vendor. Also present on the `202` of a run handed to the queue, where it names the leg the call was queued on, under the same rule. Absent on an error response. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry; a retry of a call recorded before this header existed carries none, and a record written before the value was `comfy` replays its original value.
+      description: The provider of the Router leg that served this call, present on every successful run response - the provider Comfy Router chose to serve a call that named no `model_provider` (the model's own, or another Comfy routed it to), the alternate provider `model_provider` named, or the provider a `fallback_provider` retry landed on (which `X-Comfy-Router-Fallback-Provider` also names, only in that case) - which is the leg Router dispatched to and not necessarily the vendor that produced the output, since a proxy-level cascade inside a native leg (the `vertexai` Gemini image chain, for one) can hand the call to a different vendor, which `X-Comfy-Router-Fallback-Provider` then names. When the caller named no `model_provider` at all, Comfy Router selected the serving provider, and the value may be `comfy` - meaning Comfy Router chose the leg - rather than a specific provider name, so a caller that named no provider should not read this value as identifying one vendor. Also present on the `202` of a run handed to the queue, where it names the leg the call was queued on, under the same rule. Absent on an error response. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry; a retry of a call recorded before this header existed carries none, and a record written before the value was `comfy` replays its original value.
       required: false
       schema:
         type: string
@@ -1496,6 +2641,12 @@ components:
         type: integer
         minimum: 1
         example: 2
+    RouterRefusalCategoryHeader:
+      description: 'Why a content-policy refusal was raised, as a Router-level closed vocabulary: `real_person`, `copyright`, `sexual`, `violence`, `minor_safety`. Present only when `error_type` is `content_policy_violation` and the provider named the reason with a machine-readable code; absent otherwise - so branch on its presence. Never provider text. `sexual`, `violence` and `minor_safety` are reserved for providers whose codes name them. Sent on the synchronous route only, and only where the deployment enables it. Mirrors `RouterErrorResponse.refusal_category`.'
+      required: false
+      schema:
+        type: string
+        example: real_person
     RouterRefusalSubjectHeader:
       description: 'Which input or output a content-policy refusal was about, as a Router-level closed vocabulary: `input`, `output`, `input_text`, `input_image`, `input_video`, `input_audio`, `output_text`, `output_image`, `output_video`, `output_audio`. Present only when `error_type` is `content_policy_violation` and the provider named the refused subject with a machine-readable code; absent otherwise - so branch on its presence. Never provider text. Mirrors `RouterErrorResponse.refusal_subject`.'
       required: false
@@ -1509,6 +2660,13 @@ components:
         type: string
         format: uuid
         example: 6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21
+    RouterResultReadRetryAfterHeader:
+      description: Seconds to wait before you read this result again. It is sent only on a `503` that refused the read because Router was busy returning other large results. The result is kept and nothing more was charged, so read it again after the interval. A `503` that carries it is never the run's own terminal outcome. It is absent on every other `503`.
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        example: 10
     RouterRetryAfterHeader:
       description: 'Seconds to wait before retrying the same request with the same `Idempotency-Key`. It is set on the three answers such a retry can actually collect from: a `409` carrying `error_type: concurrency_limit_exceeded`, where the original call for that key is still running; a `deadline_exceeded` `504`, where Comfy stopped holding the connection but still holds a handle to a generation the provider is running; and a `provider_error` `502` whose poll leg ended without a verdict on the generation, where the key is parked with that same handle. A retry after the `502` or the `504` normally collects, or is told to use a new key, rather than dispatching a second generation; the one exception is a `502` whose park itself failed (the reservation was gone, or the park write errored), which leaves no handle to collect and lets a same-key retry dispatch and bill a fresh generation. In every case the value is the interval Router itself would wait before asking again, which is the one honest number this route has for "ask again later". On an unkeyed call there is no handle to collect and the value is only a pacing hint. Absent when there is nothing to collect: a bound that expired before the provider accepted anything, or a `409` that refuses the key outright instead of asking the caller to wait.'
       required: false

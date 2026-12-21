@@ -140,6 +140,13 @@ pages alike. Use it for upstream changes the mirrored `router-schemas/`
 documents do not carry, such as a provider retiring a model. Remove the entry
 and regen once the note no longer applies.
 
+`MODEL_LINK_NOTES` is the informational counterpart: it maps a Router model id
+to a one-sentence `<Note>` that links another docs page, such as Kling 4.0's
+native pass-through. Each entry names the repo-relative page it links to, and
+the note renders only while that page exists, so an entry can merge before its
+page and appears on the first regen after the page lands. Remove the entry and
+regen to drop the note.
+
 ## The two delivery tabs
 
 Every runnable Quick start, except a queued-only model's (below), is a tab pair: **Wait for the result** is the

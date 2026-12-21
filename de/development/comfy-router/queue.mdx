@@ -2,227 +2,78 @@
 title: "Comfy Router-Anfragen in die Warteschlange stellen"
 sidebarTitle: "Anfragen in Warteschlange"
 description: "Comfy Router-Lauf absenden, Status abfragen und später über Warteschlangen-Routen oder Python- und TypeScript-SDKs abrufen oder abbrechen."
-translationSourceHash: 1cb97acd
+translationSourceHash: f738f9f1
 translationFrom: development/comfy-router/queue.mdx
 translationBlockHashes:
-  "_intro": bb9adff0
-  "Choose a delivery mode": 04a18c01
-  "Queue routes": e666df87
-  "Submit and collect a request": 8e776a91
-  "Queue response shapes": 5d24692b
-  "Save outputs to your workspace": fd6ac22c
-  "Idempotency and billing": 13db3c04
-  "Queue error responses": 20a13cff
-  "Next": af716b3d
+  "_intro": 1134ffbc
+  "Choose a delivery mode": 7a364dcd
+  "Before you start": cff03149
+  "Submit a request": 6d1380a3
+  "Check the status": fd9dc856
+  "Collect the result": 70ee54d4
+  "Cancel a request": 42a06f46
+  "Collect results without a long-running process": 5c0313f4
+  "Idempotency and billing": 7568dac3
+  "Handle a request that didn't succeed": 1871c40f
+  "Fix a refused queue request": a75fdf03
+  "Next": 96c82ff0
 ---
 
-`POST /v2/models/{provider}/{model}` hält die Verbindung, bis das Modell fertig ist. Die Zustellung über die Warteschlange verwendet dieselbe Modell-ID und denselben nativen Request-Body, gibt aber bereits zurück, sobald Router den Lauf angenommen hat. Sie erhalten sofort eine `request_id` und holen das Ergebnis ab, sobald es bereit ist, aus demselben oder einem anderen Prozess.
 
-**Die synchrone Route ist auf 10 Minuten begrenzt.** Die Standard-Deadline von Router lässt sich pro Deployment konfigurieren. Ein synchroner Aufruf, der sie erreicht, wird mit `504` / `deadline_exceeded` abgebrochen, unabhängig davon, ob der Anbieter noch arbeitet. Stellen Sie einen Lauf in die Warteschlange, wenn er die Deadline überschreiten könnte oder Ihr Aufrufer eine Verbindung nicht so lange offen halten kann. Unter [Aufrufe werden bei einer Server-Deadline abgebrochen](/de/development/comfy-router/limitations#aufrufe-werden-bei-erreichen-einer-serverfrist-abgebrochen) erfahren Sie, was die Deadline über die Abrechnung aussagt und was nicht.
 
-Verwenden Sie die Warteschlange, wenn eine Generierung länger dauern kann als die Verbindung, die Sie offen halten können, wenn eine Webanfrage sofort zurückkehren muss, wenn Sie in einem Prozess absenden und in einem anderen abholen oder wenn Sie viele Generierungen gleichzeitig ausführen möchten. Reihenfolge, Annahme, Wiederholungen, Timeouts, Abrechnung und Ablauf werden alle auf dem Server entschieden. Die SDKs ergänzen lediglich Polling und Ergonomie, sonst nichts.
+Mit Comfy Router können Sie ein Modell in einer Warteschlange ausführen, anstatt die Verbindung offen zu halten: Sie senden die Anfrage ab und erhalten sofort eine `request_id` zurück. Das Ergebnis holen Sie später ab, aus demselben oder einem anderen Prozess. Die synchrone Route `POST /v2/models/{provider}/{model}` hält die Verbindung, bis das Modell fertig ist. Standardmäßig schließt Router die Verbindung nach 10 Minuten. Diese Seite behandelt die Zustellung über die Warteschlange: Sie senden eine Anfrage ab, prüfen ihren Status, holen das Ergebnis ab oder brechen die Anfrage ab und behandeln den Fall einer nicht erfolgreichen Anfrage.
 
 ## Zustellmodus auswählen
+
+Beide Modi verwenden dieselbe Modell-ID und denselben Request-Body. Die Route für die Warteschlange antwortet, sobald Router den Lauf angenommen hat.
 
 | | Synchron | In Warteschlange |
 | --- | --- | --- |
 | Route | `POST /v2/models/{provider}/{model}` | `POST /v2/models/{provider}/{model}/requests` |
 | Antwort | `200` mit der nativen Ausgabe des Modells | `201` mit einer `request_id` und drei URLs |
-| Ergebnis | In der Antwort | Später abgerufen, Byte für Byte dieselbe Ausgabe |
-| Zeitgrenze | Die [10-Minuten-Frist](/de/development/comfy-router/limitations#aufrufe-werden-bei-erreichen-einer-serverfrist-abgebrochen) des Routers, danach `504` / `deadline_exceeded` | Keine Zeitgrenze für den Lauf. Das abgeschlossene Ergebnis wird [24 Stunden aufbewahrt](#idempotenz-und-abrechnung) |
+| Ergebnis | In der Antwort | Später abgerufen, dieselbe Ausgabe, die auch die synchrone Route zurückgibt |
+| Zeitgrenze | Standardmäßig 10 Minuten, danach `504` mit `deadline_exceeded` | Bis zu 6 Stunden Warten in der Warteschlange, danach `queue_timeout` |
 
-Die SDKs (`comfy-sdk` und `@comfyorg/sdk`, 0.3.0 oder höher) stellen die Warteschlange über drei Methoden neben `run` bereit:
+Stellen Sie einen Lauf in die Warteschlange, wenn er länger als 10 Minuten dauern kann, wenn Ihr Aufrufer eine Verbindung nicht so lange halten kann oder wenn Sie in einem Prozess absenden und in einem anderen abholen.
 
-- **`submit(model, body)`** sendet die Anfrage und gibt sofort ein Handle zurück. Das Handle bietet `status()`, `get()`, `cancel()` und einen Event-Iterator (`iter_events()` in Python, `events()` in TypeScript).
-- **`subscribe(model, body, ...)`** vereint Absenden, Abfragen und Einsammeln in einem einzigen Aufruf, mit einem Fortschritts-Callback.
-- **`handle(model, request_id)`** baut in einem anderen Prozess aus den beiden IDs ein Handle neu auf, ohne einen Aufruf auszuführen.
+Das `client.models.submit()` des Python-SDK sendet das Absenden in die Warteschlange und gibt ein Handle zurück. Wie sich die Warteschlangen-Hilfsfunktionen der SDKs verhalten, lesen Sie unter [`events()` ist nicht `subscribe()`](/de/development/api-development/sdks#events-ist-nicht-subscribe).
 
-Beide IDs werden überall benötigt, weil beide die Anfrage adressieren: Die Route lautet `/v2/models/{provider}/{model}/requests/{request_id}`.
+## Bevor Sie beginnen
 
-<Note>
-  `events()` ist hier **nicht** das `job.events()` des Comfy-Cloud-Clients. Dieses fragt die Statusroute ab und liefert Warteschlangenbeobachtungen (Status und Warteschlangenposition) für eine Router-Anfrage. Das Cloud-Pendant ist ein Live-SSE-Stream einer ComfyUI-Workflow-Aufgabe, der Fortschritt, Vorschauen und Ausgaben überträgt. `subscribe()` ist wieder etwas Drittes: überhaupt kein Iterator, sondern Absenden, Abfragen und Einsammeln in einem einzigen Aufruf. Siehe [`events()` ist nicht `subscribe()`](/de/development/api-development/sdks#events-ist-nicht-subscribe).
-</Note>
+Bevor Sie eine Anfrage absenden, vergewissern Sie sich, dass Ihnen Folgendes vorliegt:
 
-## Routen der Warteschlange
+- **Ein Comfy API-Schlüssel, der zu einem Comfy Workspace gehört**: Die Warteschlange ist auf den Workspace hinter dem Schlüssel beschränkt.
+- **Der Schlüssel in der Umgebungsvariable `COMFY_API_KEY`**: Die Beispiele auf dieser Seite lesen ihn von dort. Eine Variable, die Sie per `export` setzen, gilt nur für die aktuelle Terminalsitzung. Fügen Sie sie daher Ihrem Shell-Profil hinzu, damit sie erhalten bleibt.
+- **Ein Bash-kompatibles Terminal mit `curl` und `uuidgen`**.
 
-| Route | Antwort |
-| --- | --- |
-| `POST /v2/models/{provider}/{model}/requests` | `201` mit `request_id`, `status`, `queue_position`, `status_url`, `response_url`, `cancel_url` |
-| `GET /v2/models/{provider}/{model}/requests/{request_id}/status` | `200` mit dem aktuellen `status` und `queue_position` sowie einem `Retry-After`-Hinweis |
-| `GET /v2/models/{provider}/{model}/requests/{request_id}` | `200` mit der nativen Ausgabe des Modells, sobald der Vorgang abgeschlossen ist, `202` mit dem Status-Body, solange er noch nicht abgeschlossen ist |
-| `PUT /v2/models/{provider}/{model}/requests/{request_id}/cancel` | `202` `CANCELLATION_REQUESTED` oder `409` `ALREADY_COMPLETED` |
+Prüfen Sie vor dem Absenden, ob Ihr Schlüssel die Warteschlange kostenlos nutzen kann. Rufen Sie den Status einer Anfrage-ID ab, die nicht existiert:
 
-`status` ist einer von `IN_QUEUE`, `IN_PROGRESS` oder `COMPLETED`. Es gibt keinen separaten Status für Fehlgeschlagen oder Abgebrochen: Eine Anfrage, die nicht erfolgreich war, ist `COMPLETED` und trägt einen `error_type`. Verzweigen Sie daher anhand des Vorhandenseins dieses Felds und nicht anhand eines vierten Statuswerts. Die SDKs übernehmen das für Sie: `get()` wirft einen Fehler oder weist mit dem typisierten Router-Fehler ab, statt den Fehlschlag als Ergebnis zurückzugeben.
-
-Es gibt keine Fortschrittsereignisse, Webhooks oder Prioritätsstufen: Über die Status-Route verfolgen Sie eine Anfrage. Die [API-Referenz](/de/development/comfy-router/reference#endpoints) enthält den vollständigen Vertrag für jede Route.
-
-## Anfrage einreichen und Ergebnis abholen
-
-Dies stellt dieselbe Anfrage in die Warteschlange, die auch der [Schnellstart](/de/development/comfy-router/quickstart) sendet, und holt das Bild ab. Exportieren Sie zuerst Ihren Schlüssel als `COMFY_API_KEY`.
-
-<CodeGroup>
-```python Python
-from comfy_sdk import Comfy
-
-# Liest COMFY_API_KEY aus der Umgebung.
-# Jeder submit()-Aufruf erzeugt einen eigenen Idempotency-Key und verwendet ihn für automatische Wiederholungen erneut.
-with Comfy() as client:
-    handle = client.models.submit(
-        "bfl/flux-2-pro",
-        {"prompt": "a red teapot on a windowsill, morning light"},
-    )
-    print("request_id:", handle.request_id)  # mit der Modell-ID alles, was ein anderer Prozess braucht
-
-    # Abfragen, bis die Anfrage abgeschlossen ist, dabei die vom Server genannte Retry-After-Zeit abwarten.
-    for update in handle.iter_events():
-        print(update.status, update.queue_position)
-
-    # Die eigene Nutzlast des Anbieters, derselbe Wert, den models.run() liefert.
-    # Eine fehlgeschlagene oder abgebrochene Anfrage wirft hier den typisierten Router-Fehler.
-    result = handle.get()
-
-print("image:", result["result"]["sample"])
+```bash
+curl -i "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/00000000-0000-0000-0000-000000000000/status" \
+  -H "X-API-Key: $COMFY_API_KEY"
 ```
 
-```typescript TypeScript
-import { comfy } from "@comfyorg/sdk";
+Wenn Ihr Schlüssel funktioniert, antwortet Router mit `404` und `X-Comfy-Error-Type: request_not_found`, da keine Anfrage diese ID hat. Ein `401` bedeutet, dass der Schlüssel ungültig ist. Ein `403` mit `not_enabled` bedeutet, dass der Schlüssel die Warteschlange nicht verwenden kann.
 
-// Liest COMFY_API_KEY aus der Umgebung.
-// Jeder submit()-Aufruf erzeugt einen eigenen Idempotency-Key und verwendet ihn für automatische Wiederholungen erneut.
-type FluxResult = { result: { sample: string } };
-const handle = await comfy.models.submit<FluxResult>("bfl/flux-2-pro", {
-  prompt: "a red teapot on a windowsill, morning light",
-});
-console.log("requestId:", handle.requestId); // mit der Modell-ID alles, was ein anderer Prozess braucht
+## Anfrage absenden
 
-// Abfragen, bis die Anfrage abgeschlossen ist, dabei die vom Server genannte Retry-After-Zeit abwarten.
-for await (const update of handle.events()) {
-  console.log(update.status, update.queuePosition);
-}
+Durch das Absenden wird der Lauf in die Warteschlange Ihres Workspace eingereiht und Sie erhalten die `request_id`, die Sie für jeden späteren Schritt benötigen.
 
-// Dasselbe Ergebnis, das models.run() liefert. Eine fehlgeschlagene oder abgebrochene Anfrage wird hier zurückgewiesen.
-const result = await handle.get();
-if (result.kind !== "json") throw new Error("expected a JSON result");
+<Warning>
+  Das Absenden einer Anfrage führt das Modell aus und verbraucht Credits.
+</Warning>
 
-console.log("image:", result.data.result.sample);
-```
+Senden Sie den nativen Request-Body des Modells an die Route für die Warteschlange, mit einem neuen `Idempotency-Key`:
 
-```bash cURL
-BASE="https://api.comfy.org/v2/models/bfl/flux-2-pro"
-
-# 1. Einreichen. Router antwortet mit 201 und request_id, status_url, response_url und cancel_url.
-curl "$BASE/requests" \
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests" \
   -H "X-API-Key: $COMFY_API_KEY" \
   -H "Idempotency-Key: $(uuidgen)" \
   -H "Content-Type: application/json" \
   -d '{"prompt": "a red teapot on a windowsill, morning light"}'
-
-# 2. Abfragen, bis der Status COMPLETED ist, dabei die Retry-After-Sekunden jeder Antwort abwarten.
-REQUEST_ID="<request_id from the 201 body>"
-curl -i "$BASE/requests/$REQUEST_ID/status" -H "X-API-Key: $COMFY_API_KEY"
-
-# 3. Abholen. 200 mit der nativen Ausgabe des Modells, 202 mit dem Status-Body, solange die Anfrage noch läuft.
-curl "$BASE/requests/$REQUEST_ID" -H "X-API-Key: $COMFY_API_KEY"
-
-# 4. Eine noch nicht abgeschlossene Anfrage abbrechen. Eine Anfrage, keine Garantie.
-curl -X PUT "$BASE/requests/$REQUEST_ID/cancel" -H "X-API-Key: $COMFY_API_KEY"
-```
-</CodeGroup>
-
-Jede [Modellseite](/de/development/comfy-router/models) enthält diese Form für ihr eigenes Modell unter **In die Warteschlange stellen und später abholen**, neben dem synchronen Snippet.
-
-### Fortschritt verfolgen und in einem Aufruf abholen
-
-Wenn Sie warten und dabei den Fortschritt anzeigen möchten, fasst `subscribe` Einreichen, Abfragen und Abholen in einem Aufruf zusammen:
-
-<CodeGroup>
-```python Python
-def on_update(update):
-    print(update.status, update.queue_position)
-
-result = client.models.subscribe(
-    "bfl/flux-2-pro",
-    {"prompt": "a red teapot on a windowsill, morning light"},
-    on_queue_update=on_update,
-    timeout=300,
-)
 ```
 
-```typescript TypeScript
-const result = await comfy.models.subscribe<FluxResult>(
-  "bfl/flux-2-pro",
-  { prompt: "a red teapot on a windowsill, morning light" },
-  {
-    onQueueUpdate: (update) => console.log(update.status, update.queuePosition),
-    timeoutMs: 300_000,
-  },
-);
-```
-</CodeGroup>
-
-Der Timeout ist eine Begrenzung auf Client-Seite ohne Bedeutung auf dem Server. Läuft er ab, sendet `subscribe` einen Best-Effort-Abbruch, bevor der Fehler ausgelöst wird. Ein Abbruch wirkt nur bei einer Anfrage, die noch nicht gestartet ist: Eine beim Partner bereits laufende Generierung wird abgeschlossen und abgerechnet, ob sie jemand abholt oder nicht. Verwenden Sie `submit`, wenn die Anfrage den Aufrufer überdauern soll.
-
-### Aus einem anderen Prozess abholen
-
-Speichern Sie die `request_id` zusammen mit der Modell-ID. Beide werden benötigt, um ein Handle neu aufzubauen, und es erfolgt kein Aufruf, bis Sie es verwenden.
-
-<CodeGroup>
-```python Python
-handle = client.models.handle("bfl/flux-2-pro", request_id)
-result = handle.get()
-```
-
-```typescript TypeScript
-const handle = comfy.models.handle<FluxResult>("bfl/flux-2-pro", requestId);
-const result = await handle.get();
-```
-</CodeGroup>
-
-### Status prüfen oder abbrechen
-
-`status()` ist eine einzelne Abfrage und liefert den aktuellen Zustand. `cancel()` bittet den Server, eine noch nicht abgeschlossene Anfrage zu stoppen. Das ist eine Anfrage, keine Garantie: Ein beim Partner bereits laufender Lauf kann trotzdem abgeschlossen werden, und erst die nächste `status()`-Abfrage zeigt, was tatsächlich gilt.
-
-<CodeGroup>
-```python Python
-update = handle.status()
-print(update.status, update.queue_position, update.error_type)
-
-handle.cancel()
-```
-
-```typescript TypeScript
-const update = await handle.status();
-console.log(update.status, update.queuePosition, update.errorType);
-
-await handle.cancel();
-```
-</CodeGroup>
-
-### Asynchrones Python
-
-`AsyncComfy` spiegelt jeden Namen, jedes Argument und jede Argumentreihenfolge. Es gibt kein `submit_async`, aus demselben Grund, aus dem es kein `run_async` gibt.
-
-```python
-from comfy_sdk import AsyncComfy
-
-async with AsyncComfy() as client:
-    handle = await client.models.submit(
-        "bfl/flux-2-pro",
-        {"prompt": "a red teapot on a windowsill, morning light"},
-    )
-    async for update in handle.iter_events():
-        print(update.status, update.queue_position)
-    result = await handle.get()
-```
-
-### Fehler, die die SDKs auslösen
-
-Eine Anfrage, die ohne Erfolg beendet wurde, wird als `COMPLETED` mit einem `error_type` gemeldet. `get()` und `subscribe()` machen daraus den typisierten Router-Fehler des jeweiligen Bereichs: die Klassen in `comfy_sdk.router_exceptions` in Python und `routerErrors.*` in TypeScript. Der Event-Iterator löst in diesem Fall keinen Fehler aus, denn er ist eine Sicht auf den Fortschritt der Warteschlange: Ein Abschluss mit `error_type` wird als letzte Beobachtung ausgegeben, und `get()` ist die Stelle, die das Ergebnis abholt. Ein `403` `not_enabled` beim Einreichen kommt als `NotEnabled` an und ist terminal, daher wiederholen die SDKs ihn nicht.
-
-
-## Antwortformen der Warteschlange
-
-**Absenden, `201`.** `status` ist zu diesem Zeitpunkt immer `IN_QUEUE`. Die drei URLs sind absolut und werden mit demselben Schlüssel wie beim Absenden authentifiziert.
+Standardmäßig prüft Router den Body gegen das Eingabeschema des Modells, bevor er den Lauf in die Warteschlange einreiht. Ein Body, den das Modell ablehnen würde, wird daher sofort mit `422` abgelehnt. Sobald Router den Lauf annimmt, antwortet er mit `201`:
 
 ```json
 {
@@ -235,22 +86,32 @@ Eine Anfrage, die ohne Erfolg beendet wurde, wird als `COMPLETED` mit einem `err
 }
 ```
 
-`request_id` ist zugleich der Wert des Headers `X-Comfy-Request-Id` der Absendeanfrage. Behalten Sie die Modell-ID daneben: Die Anfrage wird über beide adressiert.
+Speichern Sie die `request_id` aus dem Body zusammen mit der Modell-ID, hier `bfl/flux-2-pro`. Jede Warteschlangen-Route adressiert die Anfrage über beide. Verwenden Sie stattdessen nicht den Header `X-Comfy-Request-Id`: Er identifiziert diesen HTTP-Aufruf, nicht die Anfrage in der Warteschlange. Die drei URLs sind die Routen, die die nächsten Abschnitte verwenden, und sie nutzen denselben Schlüssel wie beim Absenden.
 
-**Status, `200`.** Die gleiche Form, mit dem aktuellen Zustand. `queue_position` zählt die Anfragen vor Ihrer und erreicht `0`, wenn der Lauf ganz vorne ist. `Retry-After` in dieser Antwort ist die Schätzung des Routers, wann ein erneutes Abfragen den Aufwand lohnt. Es ist ein Hinweis, keine feste Grenze, und einer Anfrage am Ende der Warteschlange wird eine längere Wartezeit mitgeteilt als einer bereits laufenden. Schnelleres Polling erfährt nichts früher und verbraucht Ihr eigenes Rate-Limit-Kontingent.
+So setzen Sie die Shell-Variable, die die nächsten Beispiele verwenden:
 
-```json
-{
-  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
-  "status": "IN_PROGRESS",
-  "queue_position": 0,
-  "status_url": "...",
-  "response_url": "...",
-  "cancel_url": "..."
-}
+```bash
+REQUEST_ID="<request_id from the 201 body>"
 ```
 
-Eine Anfrage, die ohne Erfolg abgeschlossen wurde, ist `COMPLETED` mit einem `error_type` und trägt dieselbe grobe Kategorie, die die Ergebnisabfrage in `X-Comfy-Error-Type` setzt. Bei Erfolg fehlt das Feld, statt `null` zu sein.
+## Status prüfen
+
+Der Statusabruf zeigt Ihnen, ob die Anfrage wartet, läuft oder abgeschlossen ist, ohne das Ergebnis zu übertragen. Fragen Sie ihn ab, bis `status` `COMPLETED` ist:
+
+```bash
+curl -i "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/status" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Router antwortet mit `200` in derselben Form wie beim Absenden. `status` hat einen von drei Werten:
+
+| `status` | Bedeutung |
+| --- | --- |
+| `IN_QUEUE` | Wartet auf einen Slot. `queue_position` zählt die Anfragen vor Ihrer, und `0` bedeutet, dass Ihre als Nächste dran ist. |
+| `IN_PROGRESS` | Läuft. `queue_position` fehlt. |
+| `COMPLETED` | Abgeschlossen. Wenn die Anfrage nicht erfolgreich war, enthält der Body ein `error_type`. |
+
+Es gibt keinen separaten Status für Fehlgeschlagen oder Abgebrochen. Eine Anfrage, die nicht erfolgreich war, ist `COMPLETED` mit einem `error_type`. Bei Erfolg fehlt `error_type`, statt `null` zu sein; prüfen Sie daher, ob das Feld vorhanden ist:
 
 ```json
 {
@@ -263,65 +124,139 @@ Eine Anfrage, die ohne Erfolg abgeschlossen wurde, ist `COMPLETED` mit einem `er
 }
 ```
 
-**Ergebnis.** `200` enthält die native Ausgabe des Modells, Byte für Byte das, was die synchrone Route für dasselbe Modell und dieselbe Eingabe zurückgibt, unter dem eigenen `Content-Type` des Anbieters. Solange die Anfrage nicht abgeschlossen ist, antwortet die Abfrage mit `202` und dem obigen Status-Body, sodass ein Client, der nur die Ergebnis-URL pollt, nur einen Typ parst. Eine fehlgeschlagene Anfrage kommt als Fehlerantwort mit gesetztem `X-Comfy-Error-Type` zurück, mit denselben Kategorien wie die synchrone Route.
+[Eine nicht erfolgreiche Anfrage behandeln](#nicht-erfolgreiche-anfrage-behandeln) listet jeden `error_type` und was zu tun ist.
 
-**Abbrechen.** `202` mit `CANCELLATION_REQUESTED` bedeutet, dass die Anfrage akzeptiert wurde, nicht dass der Lauf gestoppt ist. Ein Lauf, der beim Partner bereits auf dem Weg ist, kann trotzdem abgeschlossen werden, und eine beim Partner abgeschlossene Generierung wird in Rechnung gestellt, unabhängig davon, ob jemand sie abruft. Lesen Sie danach den Status: Eine wirksam gewordene Stornierung erscheint als `COMPLETED` mit `error_type: cancelled`. Eine Anfrage, die vor der Ausführung abgelaufen ist, zeigt auf dieselbe Weise `queue_timeout`. Eine bereits abgeschlossene Anfrage antwortet mit `409` und `ALREADY_COMPLETED`.
+Solange die Anfrage nicht abgeschlossen ist, enthält die Antwort einen `Retry-After`-Header. Nutzen Sie ihn, um Ihren Abfrageabstand zu steuern:
 
-## Ausgaben im Workspace speichern
+- **Was er enthält**: die Anzahl der Sekunden, die Sie warten sollten, bevor Sie erneut abfragen.
+- **Sein Bereich**: standardmäßig zwischen 2 und 10 Sekunden.
+- **Warum Sie warten sollten**: Statusabrufe zählen zu Ihrer [Anfragefrequenz pro Aufrufer](/de/development/comfy-router/limitations#anfragen-sind-pro-aufrufer-ratenbegrenzt); warten Sie daher den `Retry-After`-Wert ab, statt in einem kurzen festen Intervall abzufragen.
 
-Ergebnis-Links aus der Warteschlange laufen nach 24 Stunden ab. Wenn Sie die generierten Dateien in Ihrem Comfy-Cloud-Workspace behalten möchten, senden Sie `persist_outputs=true` beim Absenden in die Warteschlange:
+Router hat keinen Abschluss-Webhook, daher ist der Statusabruf der Weg, um eine Anfrage zu verfolgen.
+
+## Ergebnis abrufen
+
+Sobald der Status `COMPLETED` ist, rufen Sie das Ergebnis über `response_url` ab:
 
 ```bash
-curl "$BASE/requests?persist_outputs=true" \
-  -H "X-API-Key: $COMFY_API_KEY" \
-  -H "Idempotency-Key: $(uuidgen)" \
-  -H "Content-Type: application/json" \
-  -d '{"prompt": "a red teapot on a windowsill, morning light"}'
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID" \
+  -H "X-API-Key: $COMFY_API_KEY"
 ```
 
-Verwenden Sie dasselbe `$BASE` wie unter [Anfrage einreichen und Ergebnis abholen](#anfrage-einreichen-und-ergebnis-abholen): `https://api.comfy.org/v2/models/{provider}/{model}`. Der Request-Body bleibt unverändert.
+Eine erfolgreiche Anfrage antwortet mit `200` und der nativen Ausgabe des Modells, demselben Dokument, das die synchrone Route für dasselbe Modell und dieselbe Eingabe zurückgibt. Bei `bfl/flux-2-pro` befindet sich die Bild-URL unter `result.sample`. Solange die Anfrage nicht abgeschlossen ist, antwortet diese Route mit `202`, dem Status-Body und einem `Retry-After`-Header, sodass Sie diese Route eigenständig abfragen können.
 
-Nach einem erfolgreichen Lauf kopiert Router jede generierte Mediendatei in die Assets dieses Workspace. Die Dateien heißen `output-1.jpg`, `output-2.png` und so weiter. Die Nummer ist die Position der Ausgabe, und die Dateiendung entspricht der jeweiligen Datei. Jedes Asset trägt das Tag `source:router-api` und Metadaten von `router` (`model`, `request_id` und `output_index`), damit Sie es wieder der Anfrage zuordnen können. Die Dateien werden wie andere Ausgabe-Assets des Workspace aufbewahrt; sie laufen nicht mit den 24-Stunden-Ergebnis-Links ab.
+Eine Anfrage, die nicht erfolgreich war, antwortet stattdessen mit einer Fehlerantwort: dem HTTP-Status, dem `error_type` im Body und demselben Wert im Header `X-Comfy-Error-Type`.
 
-Die Generierung wird genauso abgerechnet wie ein Lauf in der Warteschlange ohne dieses Flag. Das Speichern erfolgt, nachdem die Anfrage bereits abgeschlossen und abgerechnet ist, ein fehlgeschlagenes Speichern ändert daher weder die Abbuchung noch den Status der Anfrage oder das Ergebnis, das Sie abholen. Die Status- und Ergebnisantworten enthalten weder Asset-IDs noch einen Speicherstatus. Suchen Sie die Dateien unter den Assets des Workspace. Holen Sie das Ergebnis zügig ab, wenn Sie die kurzlebigen Links noch benötigen.
+Wenn es sich um einen Fehler handelt, den die synchrone Route mit einem `5xx` beantwortet (jeder Bucket, dessen eigener Status 5xx ist, zum Beispiel `provider_error`, `no_output`, `provider_timeout`, `deadline_exceeded`, `queue_timeout`, `service_unavailable` oder `internal_error`), antwortet das Abrufen stattdessen mit `409`, demselben Status, mit dem eine abgebrochene Anfrage antwortet. Der Body ist dieselbe Fehlerantwort mit dem gespeicherten `error_type` und seinem `detail`. Verzweigen Sie anhand von `error_type` und nicht anhand des Status. Fehler, die mit einem `4xx` beantwortet werden, bleiben unverändert.
 
-Das Speichern gilt für Läufe in der Warteschlange, deren abgeschlossene Ausgabe eine generierte Medien-URL enthält. Einige Modelle lassen sich so nicht speichern, etwa solche, die nur Inline-Bytes zurückgeben. Lässt sich ein Lauf nicht speichern, wird die Generierung trotzdem abgeschlossen und kann wie gewohnt abgeholt werden. Pro Anfrage werden höchstens 16 Dateien gespeichert, und jede Datei kann bis zu 512 MiB groß sein.
+Ein `409` mit `deadline_exceeded` ist nicht immer endgültig. Wenn das Ergebnis des Modells verspätet eintrifft, innerhalb des Aufbewahrungsfensters für Ergebnisse, kann Comfy die Anfrage dennoch abrechnen und dieses Ergebnis anhängen; das Abrufen antwortet dann mit `200` und diesem Ergebnis. Fragen Sie eine solche Anfrage weiter ab, statt sie erneut zu übermitteln, sonst zahlen Sie auch für die erneute Übermittlung.
 
-Weggelassen oder `false` (der Standard): Es wird nichts gespeichert. Akzeptiert werden nur `true` und `false`; jeder andere Wert wird mit `400` und `error_type: invalid_input` abgelehnt. Die synchrone Route unterstützt die Option nicht: `persist_outputs=true` bei `POST /v2/models/{provider}/{model}` wird mit `400` und `error_type: invalid_input` abgelehnt. Verwenden Sie das Absenden in die Warteschlange.
+Laden Sie jede Datei, auf die das Ergebnis verweist, beim Abrufen herunter, statt die URL zu speichern. Die URLs in einem Ergebnis laufen ab:
 
-Ein Workspace, in dem die Null-Datenaufbewahrung (Zero Data Retention) aktiviert ist, kann niemals Ausgaben speichern und wird mit `403` und `error_type: persist_outputs_forbidden` abgelehnt. Es wird nichts in die Warteschlange gestellt und nichts berechnet. Senden Sie erneut ohne `persist_outputs`, um die Anfrage ohne Speichern auszuführen, oder fragen Sie einen Workspace-Administrator nach der Aufbewahrungseinstellung des Workspace. Lässt sich die Aufbewahrungseinstellung des Workspace noch nicht bestätigen, wird das Absenden mit `503` und `error_type: service_unavailable` abgelehnt; versuchen Sie es mit Backoff erneut.
+- **Eine URL auf dem Comfy-Speicher**: Sie läuft ab. [Ergebnis-Assets](/de/development/comfy-router/reference#result-assets) listet auf, wie lange die URLs der einzelnen Modelle gültig bleiben.
+- **Die eigene URL eines Anbieters**: Wenn Router eine Datei nicht in den Comfy-Speicher kopieren kann, behält das Ergebnis die eigene URL des Anbieters. Für dieses Ergebnis antwortet das Abrufen mit `410` und `result_expired` 5 Minuten, nachdem die Anfrage abgeschlossen ist.
 
-Ein erneutes Absenden mit demselben `Idempotency-Key` muss denselben Wert für `persist_outputs` senden wie das Original, sonst wird es mit `409` abgelehnt.
+Wenn Sie die Dateien eines Laufs in Ihrem Comfy Cloud Workspace behalten möchten, lesen Sie [Router-Ausgaben in Ihrem Workspace speichern](/de/development/comfy-router/save-outputs).
 
-Die `submit()`-Helfer der Python- und TypeScript-SDKs nehmen diese Option nicht an. Senden Sie sie als Query-Parameter beim Absenden in die Warteschlange, wie im curl-Beispiel oben.
+## Anfrage abbrechen
 
-Die [API-Referenz](/de/development/comfy-router/reference#endpoints) dokumentiert den Parameter beim Absenden in die Warteschlange.
+Brechen Sie eine Anfrage ab, wenn Sie ihr Ergebnis nicht mehr benötigen.
+
+<Warning>
+  Das Abbrechen einer `IN_PROGRESS`-Anfrage garantiert nicht, dass Ihnen nichts in Rechnung gestellt wird. Der Anbieter kann die Generierung fertigstellen, und eine abgeschlossene Generierung wird in Rechnung gestellt.
+</Warning>
+
+Senden Sie `PUT` an die `cancel_url`:
+
+```bash
+curl -X PUT "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/cancel" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Router antwortet auf eine von zwei Arten:
+
+- **`202` mit `CANCELLATION_REQUESTED`**: Die Anfrage war noch nicht abgeschlossen, und Router hat sie als abgebrochen markiert.
+- **`409` mit `ALREADY_COMPLETED`**: Die Anfrage war bereits abgeschlossen, es gab also nichts abzubrechen.
+
+```json
+{
+  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+  "status": "CANCELLATION_REQUESTED"
+}
+```
+
+Sie können eine Anfrage abbrechen, die sich in `IN_QUEUE` oder `IN_PROGRESS` befindet. Was durch das Abbrechen gestoppt wird, hängt vom jeweiligen Status ab:
+
+- **`IN_QUEUE`**: Die Anfrage erreicht den Anbieter nie, und Ihnen wird nichts in Rechnung gestellt.
+- **`IN_PROGRESS`**: Router wartet nicht mehr auf das Ergebnis, aber der Anbieter kann die Generierung trotzdem fertigstellen, und eine Generierung, die abgeschlossen wird, wird in Rechnung gestellt.
+
+Nach einem Abbruch zeigt die Statusabfrage `COMPLETED` mit `error_type: cancelled`. Das Abrufen einer abgebrochenen Anfrage antwortet mit `409` und `cancelled`, es sei denn, der Anbieter hat die Generierung abgeschlossen und in Rechnung gestellt: Dann liefert das Abrufen das Ergebnis, für das Sie bezahlt haben.
+
+## Ergebnisse ohne lang laufenden Prozess erfassen
+
+Der Prozess, der einen Lauf absendet, muss nicht derjenige sein, der ihn erfasst. Daher kann eine App, deren Funktionen schnell enden, etwa eine serverlose App, dennoch lang laufende Läufe erfassen. Jeder Prozess mit einem Schlüssel aus demselben Workspace kann den Status lesen und das Ergebnis erfassen, denn die Warteschlange adressiert eine Anfrage über den Workspace, die Modell-ID und die `request_id`. So erfassen Sie Ergebnisse aus einer serverlosen App:
+
+1. Senden Sie den Lauf in der Funktion ab, die die Anfrage Ihres Benutzers verarbeitet.
+2. Speichern Sie die `request_id` zusammen mit der Modell-ID in Ihrer Datenbank.
+3. Starten Sie einen geplanten Worker, etwa einen Cron-Job, der den Status jeder gespeicherten Anfrage liest.
+4. Wenn ein Status `COMPLETED` lautet, erfassen Sie das Ergebnis.
+5. Laden Sie die Dateien des Ergebnisses herunter.
+6. Markieren Sie die Anfrage in Ihrer Datenbank als erledigt.
+7. Wenn ein Status `IN_QUEUE` oder `IN_PROGRESS` lautet, belassen Sie die Anfrage für den nächsten Lauf des Workers.
+
+Router hält das Ergebnis einer abgeschlossenen Anfrage 24 Stunden nach deren Abschluss lesbar. Planen Sie den Worker so häufig, dass jedes Ergebnis innerhalb dieser 24 Stunden erfasst wird, und früher bei einem Ergebnis, das eine URL eines Anbieters enthält.
 
 ## Idempotenz und Abrechnung
 
-- **Gleiche Abbuchung wie bei der synchronen Route.** Abgerechnet wird, wenn der Anbieter Comfy abrechnet. Die Zeit, die in der Warteschlange verbracht wird, wird nicht berechnet.
-- **Ein `Idempotency-Key` pro Absenden.** Das SDK erzeugt für jeden `submit`-Aufruf einen neuen Schlüssel, sodass zwei bewusste Absenden derselben Eingabe zwei Anfragen sind. Ein erneuter Versuch desselben Aufrufs unter demselben Schlüssel stellt keinen zweiten Lauf in die Warteschlange: Er gibt das ursprüngliche Handle mit `Idempotent-Replayed: true` zurück. Übergeben Sie Ihren eigenen Schlüssel, wenn eine verlorene Antwort Sie den `request_id` kosten könnte. Siehe [Headers](/de/development/comfy-router/headers).
-- **Ergebnisse laufen ab.** Eine abgeschlossene Anfrage wird nach ihrem Abschluss 24 Stunden lang aufbewahrt. Danach antworten der Status- und der Ergebnis-Abruf mit `410`, und das Ergebnis ist nicht mehr vorhanden. Holen Sie die Ergebnisse zeitnah ab und laden Sie alle Asset-URLs herunter, die die Ausgabe enthält. Um die Dateien stattdessen in Ihrem Workspace zu behalten, siehe [Ausgaben im Workspace speichern](#ausgaben-im-workspace-speichern).
-- **Auch Polls sind Anfragen.** Status- und Ergebnis-Abrufe zählen zur [Anfrage-Rate pro Aufrufer](/de/development/comfy-router/limitations#anfragen-sind-pro-aufrufer-ratenbegrenzt). Beachten Sie `Retry-After`, statt in einem festen kurzen Intervall zu pollen.
+Der `Idempotency-Key` macht ein erneutes Absenden sicher, und die Warteschlange bewahrt ein abgeschlossenes Ergebnis für eine begrenzte Zeit auf.
 
-## Fehlerantworten der Warteschlange
+- **Verwenden Sie den Schlüssel erneut, wenn Sie dasselbe Absenden erneut versuchen.** Wenn die Antwort auf ein Absenden verloren geht, senden Sie dieselbe Anfrage mit demselben Schlüssel erneut. Router stellt keinen zweiten Lauf in die Warteschlange: Er antwortet mit dem Handle der ursprünglichen Anfrage und `Idempotent-Replayed: true`. Schlüssel werden von allen im Workspace gemeinsam genutzt, und Router behält einen Schlüssel 24 Stunden lang nach dem Absenden der Anfrage. Verwenden Sie für jeden neuen Lauf einen neuen Schlüssel. Die vollständigen Regeln zum Schlüssel finden Sie unter [Headers](/de/development/comfy-router/headers).
+- **Sie zahlen, was die synchrone Route berechnet.** Ein Lauf in der Warteschlange wird genauso abgerechnet wie derselbe Body auf der synchronen Route. Eine Anfrage, die in der Warteschlange in ein Timeout läuft, gelangt nie zum Anbieter, und Sie werden dafür nicht belastet. Preise und Credit-Beträge finden Sie unter [Preise von Comfy Router](https://router.comfy.org/pricing/).
+- **Rechtzeitig abholen.** Ein Ergebnis, das Router nicht mehr vorhält, antwortet mit `410` und `result_expired`. Um das Modell erneut auszuführen, senden Sie eine neue Anfrage. Unter [Ergebnisse ohne langlaufenden Prozess abholen](#ergebnisse-ohne-lang-laufenden-prozess-erfassen) erfahren Sie, wie lange Router ein Ergebnis aufbewahrt.
 
-| Status | `X-Comfy-Error-Type` | Bedeutung |
+## Nicht erfolgreiche Anfrage behandeln
+
+Lesen Sie den `error_type` aus dem Status-Body oder aus dem Header `X-Comfy-Error-Type`, wenn Sie die Antwort abrufen. Das `detail` im Body ergänzt einen Satz zu dieser Anfrage, etwa wie lange eine Anfrage mit Zeitüberschreitung gewartet hat.
+
+| `error_type` | Was passiert ist | Was Sie tun sollten |
 | --- | --- | --- |
-| `402` | `insufficient_credits` | Der Workspace kann den Lauf nicht finanzieren. Es wird nichts in die Warteschlange gestellt und nichts berechnet, und derselbe `Idempotency-Key` kann erneut gesendet werden, sobald er gedeckt ist. |
-| `403` | `not_enabled` | Dieser Aufrufer kann die Warteschlange nicht nutzen: ein Schlüssel ohne dahinterliegenden Workspace (Legacy-Schlüssel, die älter sind als Workspaces), eine Bring-your-own-Key-Anfrage oder ein Modell, das die Warteschlange nicht ausführen kann. Derselbe Fehler-Bucket wird auch zurückgegeben, wenn `persist_outputs=true` gesetzt ist und das Speichern von Ausgaben in dieser Umgebung nicht aktiviert ist; senden Sie erneut ohne das Flag, um die Anfrage ohne Speichern auszuführen. Endgültig für diese Anfrage, nicht erneut versuchen. |
-| `403` | `persist_outputs_forbidden` | Für den Workspace ist die Null-Datenaufbewahrung aktiviert, daher kann die Ausgabe nicht gespeichert werden. Es wird nichts in die Warteschlange gestellt und nichts berechnet. Senden Sie erneut ohne `persist_outputs`, oder fragen Sie einen Workspace-Administrator nach der Aufbewahrungseinstellung des Workspace. |
-| `404` | `model_not_found` | Die ID `{provider}/{model}` verweist auf kein Router-Modell. |
-| `404` | `request_not_found` | Für diesen Aufrufer und dieses Modell existiert keine Anfrage mit dieser ID. |
-| `409` | `concurrency_limit_exceeded` | Derselbe `Idempotency-Key` wird noch aufgenommen. Warten Sie `Retry-After` ab und senden Sie denselben Schlüssel erneut, um das ursprüngliche Handle zu erhalten. |
-| `409` | `invalid_input` | Der `Idempotency-Key` ist für eine andere Anfrage belegt. Senden Sie diese unter einem neuen Schlüssel. |
-| `409` | `ALREADY_COMPLETED` im Body | Nur auf der Route zum Abbrechen: Die Anfrage war bereits abgeschlossen, es gab also nichts abzubrechen. |
-| `410` | | Die Anfrage existierte und liegt außerhalb ihres Aufbewahrungsfensters, 24 Stunden nach ihrem Abschluss. Dauerhaft für diese ID. |
-| `422` | `invalid_input` | Das Modell hat die Eingabe abgelehnt. Der Body enthält die Details pro Feld, genau wie auf der synchronen Route. |
+| `cancelled` | Die Anfrage wurde abgebrochen. | Reichen Sie eine neue Anfrage ein, wenn Sie das Ergebnis noch benötigen. Unter [Anfrage abbrechen](#anfrage-abbrechen) erfahren Sie, wann für eine abgebrochene Anfrage Kosten anfallen. |
+| `queue_timeout` | Die Anfrage hat 6 Stunden gewartet, ohne zu starten. Sie hat den Anbieter nie erreicht, und Ihnen werden keine Credits berechnet. | Reichen Sie eine neue Anfrage ein. |
+| `insufficient_credits` | Als die Anfrage an der Reihe war, konnte der Workspace sie nicht abdecken. Ihnen werden keine Credits berechnet. | Fügen Sie dem Workspace Credits hinzu und reichen Sie dann eine neue Anfrage ein. |
+| `budget_exceeded` | Als die Anfrage an der Reihe war, war ein Workspace-Budget erreicht. | Reichen Sie eine neue Anfrage ein, sobald das Budget des Workspace dies zulässt. |
+| `content_policy_violation` | Der Anbieter hat die Anfrage aus Gründen der Inhaltsrichtlinie abgelehnt. Wenn Sie dieselbe Eingabe erneut senden, schlägt sie auf dieselbe Weise fehl. | Ändern Sie den Prompt oder die Eingabedateien und reichen Sie dann eine neue Anfrage ein. |
+| `invalid_input` | Der Anbieter hat die Eingabe abgelehnt. | Lesen Sie `detail` und, sofern im Body vorhanden, `upstream_detail`, korrigieren Sie die Eingabe und reichen Sie dann eine neue Anfrage ein. |
+| `provider_error` | Der Anbieter hat einen Fehler gemeldet oder eine Antwort zurückgegeben, die Router nicht als Ergebnis lesen konnte. | Reichen Sie eine neue Anfrage ein. |
+| `provider_timeout` | Der Anbieter hat nicht innerhalb seiner Frist geantwortet. | Reichen Sie eine neue Anfrage ein. |
+| `forbidden` | Router hat die Anfrage abgelehnt, als sie an der Reihe war, zum Beispiel weil das Modell nicht mehr über Router verfügbar war. | Lesen Sie `detail`. Wenn das Modell nicht verfügbar ist, nennt `detail` die `/proxy/`-Route des Modells, über die es weiterhin bereitgestellt wird. |
+| `not_enabled` | Router kann dieses Modell oder diese Funktion nicht über die Warteschlange ausführen. | Lesen Sie `detail`, das angibt, ob Sie später erneut absenden oder das Modell auf eine andere Weise ausführen sollten. |
+| `internal_error` | Router selbst ist fehlgeschlagen. | Reichen Sie eine neue Anfrage ein. Wenn sie erneut fehlschlägt, kontaktieren Sie den Support und geben Sie die `X-Comfy-Request-Id` aus der Antwort an. |
 
-Jede Fehlerantwort enthält `X-Comfy-Request-Id`. Geben Sie diese an, wenn Sie den Support kontaktieren.
+Weitere Werte aus dem vollständigen Satz können ebenfalls auftreten, etwa `service_unavailable` oder `rate_limited`. Unter [Fehlerkategorien](/de/development/comfy-router/reference#error-buckets) finden Sie Informationen zu jedem einzelnen.
+
+## Abgelehnte Warteschlangenanfrage beheben
+
+Die Warteschlangenrouten lehnen einige Anfragen ab, bevor irgendetwas in die Warteschlange gestellt wird. Jede Fehlerantwort enthält `X-Comfy-Error-Type` und `X-Comfy-Request-Id`. Geben Sie `X-Comfy-Request-Id` an, wenn Sie den Support kontaktieren.
+
+| Status | `X-Comfy-Error-Type` | Bedeutung und Vorgehen |
+| --- | --- | --- |
+| `401` | `unauthorized` | Die Anfrage enthielt keinen verwendbaren Schlüssel. Prüfen Sie `COMFY_API_KEY`. |
+| `402` | `insufficient_credits` | Der Workspace verfügt nicht über genügend Credits, um das Modell auszuführen. Fügen Sie Credits hinzu und senden Sie die Anfrage erneut ab. |
+| `403` | `not_enabled` | Dieser Schlüssel oder dieses Modell kann die Warteschlange nicht verwenden: ein Schlüssel ohne Workspace, eine Bring-your-own-key-Anfrage oder ein Modell, das die Warteschlange nicht ausführen kann. Lesen Sie `detail`, das die Ursache nennt. Wiederholen Sie dieselbe Anfrage nicht. Führen Sie ein Modell, das die Warteschlange nicht ausführen kann, stattdessen über die synchrone Route aus. |
+| `404` | `model_not_found` | Die ID `{provider}/{model}` benennt kein Router-Modell. Prüfen Sie die Modell-ID. |
+| `404` | `request_not_found` | Für diesen Workspace und dieses Modell gibt es keine Anfrage mit dieser ID. Prüfen Sie, ob die Modell-ID in der URL die ist, die Sie abgesendet haben. |
+| `409` | `concurrency_limit_exceeded` | Die ursprüngliche Übermittlung für diesen `Idempotency-Key` wird noch verarbeitet. Warten Sie den Wert von `Retry-After` ab und senden Sie denselben Schlüssel erneut, um das ursprüngliche Handle zu erhalten. |
+| `409` | `invalid_input` | Der `Idempotency-Key` wurde bereits für eine andere Anfrage verwendet. Senden Sie diese Anfrage mit einem neuen Schlüssel. |
+| `409` | `ALREADY_COMPLETED` im Body | Nur für die Abbrechen-Route: Die Anfrage war bereits abgeschlossen. |
+| `410` | `result_expired` | Die Anfrage ist abgeschlossen, aber Router hält ihr Ergebnis nicht mehr vor. Wiederholen Sie das Lesen nicht. Senden Sie eine neue Anfrage ab, um das Modell erneut auszuführen. |
+| `422` | `invalid_input` | Das Eingabeschema des Modells hat den Body abgelehnt. Der Body listet jedes Feld auf, das fehlgeschlagen ist. |
+| `429` | `queue_backlog_full` | Sie haben bereits so viele unabgeschlossene Anfragen in der Warteschlange, wie Sie dürfen: standardmäßig Ihr Parallelitätslimit plus 100. Senden Sie erneut ab, sobald einige davon abgeschlossen sind. |
+| `429` | `rate_limited` | Sie haben zu viele Anfragen in einem Zeitfenster gesendet. Warten Sie den Wert von `Retry-After` ab. |
 
 ## Nächstes
 
+Nachdem Sie einen Lauf in die Warteschlange stellen und abrufen können, behandeln diese Seiten erneute Versuche, den vollständigen Vertrag und das Speichern von Ausgängen.
+
 - [Fehler und erneute Versuche](/de/development/comfy-router/errors): Fehlerantworten lesen und ohne zweite Abbuchung erneut versuchen.
-- [API-Referenz](/de/development/comfy-router/reference#endpoints): der vollständige Vertrag für jede Route der Warteschlange.
+- [API-Referenz](/de/development/comfy-router/reference#endpunkte): der vollständige Vertrag für jede Route der Warteschlange.
+- [Router-Ausgänge in Ihrem Workspace speichern](/de/development/comfy-router/save-outputs): Behalten Sie die Dateien eines in der Warteschlange stehenden Laufs in Ihrem Comfy Cloud Workspace.

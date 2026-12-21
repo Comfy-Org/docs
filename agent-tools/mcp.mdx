@@ -547,7 +547,7 @@ Unlike the cloud and partner servers, it talks to the ComfyUI running on **your 
 
 - **Python 3.10+**
 - **[comfy-cli](https://github.com/Comfy-Org/comfy-cli)** on your `PATH` (`pip install "comfy-cli>=1.14.0"`) — the engine every tool wraps
-- **A ComfyUI workspace** — create one with `comfy install` if you don't have one (an existing checkout works via `comfy set-default <path>`)
+- **A ComfyUI workspace** — create one with `comfy install` if you don't have one (an existing checkout works via `comfy set-default <path>`). With comfy-mcp 0.13.0 or newer, the agent can call `install_comfyui` instead, then `launch_comfyui`. It asks before installing (in a client that cannot show a confirmation prompt, your agent has to ask you in chat and pass `confirm_install=True`), picks the GPU build for the machine (`gpu="auto"`), and refuses if a workspace already exists.
 - **A running ComfyUI for execution tools.** Start it with `comfy launch`, or call `launch_comfyui`. The server does not launch ComfyUI implicitly.
 
 ---
@@ -561,6 +561,10 @@ pip install comfy-mcp
 ```
 
 This puts a `comfy-mcp` console script on your `PATH` — that command is the MCP server (it speaks MCP over stdio). Point your AI client at it below. (Hacking on the server itself? `pip install -e .` from a checkout of the [repository](https://github.com/Comfy-Org/comfy-mcp) instead.)
+
+<Note>
+  **Optional Streamable HTTP transport.** By default `comfy-mcp` serves MCP over stdio and each client launches its own copy. To serve one shared instance over HTTP instead, set `COMFY_MCP_TRANSPORT=http`, with optional `COMFY_MCP_HOST` and `COMFY_MCP_PORT` (default `127.0.0.1:8765`). It serves one session at a time, and binds a non-loopback address only when `COMFY_MCP_ALLOW_REMOTE_BIND=1` is also set, because the server has no authentication of its own.
+</Note>
 
 <Note>
   **`COMFY_BIN` (optional).** MCP clients launch the server with their own environment, which often does **not** include your shell's `PATH`. If `comfy` lives in a virtualenv or a non-standard location, set `COMFY_BIN` to its absolute path (for example `/path/to/venv/bin/comfy`). Every client example below shows where it goes; drop it if `comfy` is already on the environment your client launches the server with.
@@ -666,13 +670,21 @@ Each tool maps onto a `comfy-cli` command, run with `--where local`. Highlights:
 |---|---|
 | `server_info()` | Is a local ComfyUI running, where, and which workspace. **Call first.** |
 | `run_workflow(workflow_path, wait=True)` | Run a workflow JSON; `wait=False` submits async and returns a `prompt_id`. |
-| `job_status` / `wait_for_job` / `watch_job` | Poll, wait on, or stream a submitted job. |
+| `job(action=...)` | One tool for a submitted job: `status`, `wait`, `watch` (stream progress; needs comfy-cli 1.16.0 or newer), `error` (a normalized failure that names the failing node), or `cancel`. `queue` lists known jobs. |
 | `fetch_outputs(prompt_id, out_dir)` | Copy a finished job's outputs into `out_dir`. |
-| `launch_comfyui` / `stop_comfyui` | Start or stop the local ComfyUI. |
-| `search_templates` / `fetch_template` | Find a built-in template and write its runnable workflow JSON. |
-| `search_nodes` / `get_node` / `list_nodes` | Inspect the node classes in your **live local** install (custom nodes included). |
+| `nodes(action=...)` | Search (`search`), read one schema (`get`), filter (`list`), walk connections (`upstream`, `downstream`, `path`), or list connection types (`types`) and categories (`categories`). Reads the **live local** catalog, custom nodes included. |
+| `workflow_deps(workflow_path)` | Map a workflow's node classes to the node packs that provide them. |
+| `workflow_models(workflow_path)` | List the model files a workflow needs that this install lacks, each with its models folder and a download link when the workflow notes provide one. Needs comfy-cli 1.31.0 or newer; `ready: true` on a repeat call confirms ComfyUI finds the files. |
 | `search_models` | List the model files on disk. |
 | `validate_workflow` | Pre-flight a workflow against the live `object_info` before a slow run. |
+| `install_comfyui(gpu="auto", confirm_install=False)` | Install ComfyUI on a machine that has none: wraps `comfy install`, asks first, and refuses when a workspace already exists (use `update_comfyui` instead). Call `launch_comfyui` once it finishes. Local only: refuses when `COMFYUI_URL` or `COMFYUI_HOST` is set. |
+| `install_node` / `update_comfyui` | Install custom node packs (asks first), or update ComfyUI core or comfy-cli. `install_node` is local only and refuses when `COMFYUI_URL` or `COMFYUI_HOST` is set. For updates, only `target="all"` asks for confirmation. |
+| `get_logs(tail)` | Read the tail of the local ComfyUI log: the fastest way to see why a run died. |
+| `launch_comfyui` / `stop_comfyui` / `restart_comfyui` | Start, stop, or restart the local ComfyUI. Launching with a non-loopback `--listen` or `--enable-cors-header` asks first; restarting over an untracked process asks first too. |
+| `search_templates(query, runnable_only=False)` | Find a built-in template by text, tag, media type, or model. `runnable_only` keeps only the templates whose weights are already on this install (needs comfy-cli 1.27.0 or newer; the first such call can take several minutes). |
+| `get_template(name, check_local=True)` | Show one template's details and parameter schema. `check_local` adds a `local_check` block comparing the graph against the live local `object_info`: read `runnable` from it, and treat `checked: false` (ComfyUI not running) as no verdict. |
+| `check_template(name)` | Say whether this install has a template's weights before you fetch it: `runnable`, `missing-models` (names the missing files and their download links), `api-required`, or `unknown` (model availability could not be determined). `runnable` covers weights only, so validate the workflow before running it. |
+| `fetch_template(name, out_path, check_local=True)` | Write a template's workflow JSON to `out_path`; the file is written even when it cannot run here. `check_local` compares the graph against the live local `object_info`; when `checked: false`, run `validate_workflow` before using it. |
 
 Node introspection and model search read your **live install** — custom nodes included — which is the local differentiator from the cloud connection. See the [repository](https://github.com/Comfy-Org/comfy-mcp) for the full tool list and reference.
 
@@ -693,7 +705,7 @@ Node introspection and model search read your **live install** — custom nodes 
 Want the agent experience **inside** ComfyUI, not an external MCP client?
 
 <Card title="Comfy Agent" icon="comments" href="/agent-tools/in-app-agent">
-  Built-in ComfyUI assistant for building, editing, and running workflows. **Generally available on Cloud.** Local (Comfy Desktop) coming soon.
+  Built-in ComfyUI assistant for building, editing, and running workflows. **Available in Comfy Cloud and in Comfy Desktop** on Windows and Apple Silicon Macs.
 </Card>
 
 ## Feedback
@@ -713,12 +725,12 @@ Try Comfy MCP and tell us what works and what doesn't:
 
     The **cloud connection** needs remote HTTP support. **Claude Code**, **Claude Desktop**, **Cursor**, **Codex** and **OpenClaw** have first-class setup above; **Windsurf**, **Amp** and others use the same URL with OAuth or an API key.
 
-    The **local connection** needs a client that can launch a local stdio server as a subprocess. That rules out browser-based clients. [claude.ai](https://claude.ai) and ChatGPT accept remote connectors only.
+    The **local connection** needs a client that can launch a local stdio server as a subprocess, or connect to it over Streamable HTTP when the server runs with `COMFY_MCP_TRANSPORT=http`. That rules out browser-based clients. [claude.ai](https://claude.ai) and ChatGPT accept remote connectors only.
   </Accordion>
   <Accordion title="What's the server URL?">
     The cloud connection runs at `https://cloud.comfy.org/mcp`.
 
-    The local connection has no URL. Your client launches the `comfy-mcp` command directly and talks to it over stdio.
+    The local connection has no URL by default. Your client launches the `comfy-mcp` command directly and talks to it over stdio. If you start the server with `COMFY_MCP_TRANSPORT=http`, it listens on `http://127.0.0.1:8765` instead.
   </Accordion>
   <Accordion title="Can I use it with my local ComfyUI?">
     Yes. That is the [Local Comfy MCP Connection](#local-comfy-mcp-connection). It drives the ComfyUI installed on your own machine, so your agent sees the models, LoRAs and custom nodes you actually have, and runs on your GPU.
