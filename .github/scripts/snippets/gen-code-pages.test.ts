@@ -956,7 +956,13 @@ describe("Tatami requests", () => {
     expect(page).toContain('upload["upload_url"], headers=upload["required_headers"]');
     expect(page).toContain('print(upload["download_url"])');
     expect(page).toContain("export COMFY_IMAGE_URL");
-    for (const value of ['os.environ["COMFY_IMAGE_URL"]', "process.env.COMFY_IMAGE_URL!", "$COMFY_IMAGE_URL"]) {
+    const python = [...page.matchAll(/^```python Python\n([\s\S]*?)^```$/gm)];
+    expect(python).toHaveLength(2);
+    for (const [, snippet] of python) {
+      expect(snippet).toMatch(/^(?:import asyncio\n)?import os\n/);
+      expect(snippet).toContain('os.environ["COMFY_IMAGE_URL"]');
+    }
+    for (const value of ["process.env.COMFY_IMAGE_URL!", "$COMFY_IMAGE_URL"]) {
       expect(page.split(value)).toHaveLength(3);
     }
   });
