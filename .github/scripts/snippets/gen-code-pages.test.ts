@@ -295,7 +295,8 @@ describe("renderDocsJson: the redirect lands in the real docs.json", () => {
   });
 
   test("retiring a model removes its localized links but preserves live neighbors", () => {
-    const localized = [...new Set([...JSON.stringify(before.navigation).matchAll(/"ja\/(development\/comfy-router\/models\/[^"]+\/code)"/g)].map((m) => m[1]))];
+    const originalLinks = JSON.stringify(before.navigation);
+    const localized = [...new Set([...originalLinks.matchAll(/"ja\/(development\/comfy-router\/models\/[^"]+\/code)"/g)].map((m) => m[1]))];
     expect(localized.length).toBeGreaterThan(1);
     const [removed, kept] = localized;
     const after = JSON.parse(renderDocsJson(nav, {
@@ -303,8 +304,15 @@ describe("renderDocsJson: the redirect lands in the real docs.json", () => {
       pruned: [{ page: removed, destination: "/" + kept }],
     }));
     const links = JSON.stringify(after.navigation);
-    expect(links).not.toContain("ja/" + removed);
-    expect(links).toContain("ja/" + kept);
+    for (const { language } of before.navigation.languages) {
+      if (language === "en") continue;
+      const retiredLink = JSON.stringify(`${language}/${removed}`);
+      const liveLink = JSON.stringify(`${language}/${kept}`);
+      expect(originalLinks).toContain(retiredLink);
+      expect(originalLinks).toContain(liveLink);
+      expect(links).not.toContain(retiredLink);
+      expect(links).toContain(liveLink);
+    }
   });
 
   test("nothing pruned means the redirects are byte-for-byte what was there", () => {
