@@ -294,6 +294,19 @@ describe("renderDocsJson: the redirect lands in the real docs.json", () => {
     expect(after.redirects.at(-1)).toEqual({ source: `/${retired}`, destination: "/development/comfy-router/models" });
   });
 
+  test("retiring a model removes its localized links but preserves live neighbors", () => {
+    const localized = [...new Set([...JSON.stringify(before.navigation).matchAll(/"ja\/(development\/comfy-router\/models\/[^"]+\/code)"/g)].map((m) => m[1]))];
+    expect(localized.length).toBeGreaterThan(1);
+    const [removed, kept] = localized;
+    const after = JSON.parse(renderDocsJson(nav, {
+      live: [kept],
+      pruned: [{ page: removed, destination: "/" + kept }],
+    }));
+    const links = JSON.stringify(after.navigation);
+    expect(links).not.toContain("ja/" + removed);
+    expect(links).toContain("ja/" + kept);
+  });
+
   test("nothing pruned means the redirects are byte-for-byte what was there", () => {
     const after = JSON.parse(renderDocsJson(nav, { live: [], pruned: [] }));
     expect(after.redirects).toEqual(before.redirects);
@@ -927,6 +940,34 @@ describe("renderModelsIndex: modality columns and Find by output", () => {
 
   test("the description names the modality columns", () => {
     expect(index).toContain('description: "Every model available through Comfy Router, grouped by provider, with the input and output modality of each."');
+  });
+});
+
+describe("Tatami requests", () => {
+  const schema = { authored: true, components: {}, altProviders: [] };
+
+  test("both delivery modes use the signed download URL in all three clients", () => {
+    const image_url = "https://example.invalid/material/brick.png";
+    const page = renderDerivedPage("comfy-cloud/comfy-tatami-image-to-material", {
+      ...schema, inputExample: { image_url },
+    });
+    expect(page).not.toContain(image_url);
+    expect(page).toContain("https://api.comfy.org/customers/storage");
+    expect(page).toContain('upload["upload_url"], headers=upload["required_headers"]');
+    expect(page).toContain('print(upload["download_url"])');
+    expect(page).toContain("export COMFY_IMAGE_URL");
+    for (const value of ['os.environ["COMFY_IMAGE_URL"]', "process.env.COMFY_IMAGE_URL!", "$COMFY_IMAGE_URL"]) {
+      expect(page.split(value)).toHaveLength(3);
+    }
+  });
+
+  test("the text workflow runs from the prompt alone", () => {
+    const page = renderDerivedPage("comfy-cloud/comfy-tatami-text-to-material", {
+      ...schema, inputExample: { prompt: "Weathered brick" },
+    });
+    expect(page).toContain('"prompt": "Weathered brick"');
+    expect(page).toContain("client.models.submit(");
+    expect(page).not.toContain("COMFY_IMAGE_URL");
   });
 });
 
