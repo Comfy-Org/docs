@@ -545,6 +545,42 @@ paths:
           $ref: '#/components/responses/RouterRequestError'
         default:
           $ref: '#/components/responses/RouterRequestError'
+  /v2/models/{provider}/{model}/requests/{request_id}/recovery:
+    get:
+      summary: Find where a finished request's result can be fetched now.
+      description: 'Tells you whether the result of a request you already submitted can still be fetched, and where. It only reads: it never runs the model again, never charges you and never restarts anything. `recovery` is the answer, `result` points at the stored result while it can be collected, and `assets` lists the outputs that were saved to your workspace, which stay available after the stored result is gone.'
+      operationId: getRouterModelRequestRecovery
+      tags:
+      - Comfy Router
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RouterProvider'
+      - $ref: '#/components/parameters/RouterModel'
+      - $ref: '#/components/parameters/RouterQueueRequestId'
+      responses:
+        '200':
+          description: 'OK - what can be recovered for the request now. A request that failed or was cancelled is also a `200`: the read worked, and `error_type` says how the request ended.'
+          headers:
+            X-Comfy-Request-Id:
+              $ref: '#/components/headers/RouterRequestIdHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RouterQueueRecoveryResponse'
+        '401':
+          $ref: '#/components/responses/RouterRequestError'
+        '403':
+          $ref: '#/components/responses/RouterRequestError'
+        '404':
+          $ref: '#/components/responses/RouterRequestError'
+        '429':
+          $ref: '#/components/responses/RouterRateLimited'
+        '503':
+          $ref: '#/components/responses/RouterRequestError'
+        default:
+          $ref: '#/components/responses/RouterRequestError'
   /v2/models/{provider}/{model}/requests/{request_id}/status:
     get:
       summary: Read the queue state of one submitted request.
@@ -1906,6 +1942,85 @@ components:
       minimum: 0
       description: How many requests are ahead of this one in the queue, at the instant the response was composed. Zero means this request is at the front.
       example: 3
+    RouterQueueRecoveryAsset:
+      type: object
+      description: One output of the request that was saved to your workspace.
+      properties:
+        asset_id:
+          type: string
+          description: The id of the asset in the Cloud asset library.
+          example: a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7
+        output_index:
+          type: integer
+          description: Which generated output this is, as in `asset_outputs` on the status read.
+          example: 0
+        content_url:
+          type: string
+          description: Where to download the asset. Send the same API key you use here; the URL checks your access and redirects to a short-lived download link.
+          example: https://cloud.comfy.org/api/assets/a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7/content
+      required:
+      - asset_id
+      - output_index
+      - content_url
+    RouterQueueRecoveryResponse:
+      type: object
+      description: What can be recovered for one submitted request now, and where.
+      properties:
+        request_id:
+          $ref: '#/components/schemas/RouterQueueRequestId'
+        status:
+          $ref: '#/components/schemas/RouterQueueStatus'
+        status_url:
+          type: string
+          description: The request's status URL, the same one its submission returned.
+          example: https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/b3f1c2d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d/status
+        recovery:
+          $ref: '#/components/schemas/RouterQueueRecoveryState'
+        error_type:
+          allOf:
+          - $ref: '#/components/schemas/RouterErrorType'
+          description: 'Present only on a `COMPLETED` request that did not succeed, with the same meaning as on the status read. It can be present beside `recovery: available`: a request cancelled after the provider had already run and charged for it keeps its result.'
+        result:
+          $ref: '#/components/schemas/RouterQueueRecoveryResult'
+        assets:
+          type: array
+          description: The outputs of this request that were saved to your workspace, in output order. Absent when none was. They stay available after the stored result is gone.
+          items:
+            $ref: '#/components/schemas/RouterQueueRecoveryAsset'
+      required:
+      - request_id
+      - status
+      - status_url
+      - recovery
+    RouterQueueRecoveryResult:
+      type: object
+      description: 'Where the stored result can be collected. Present only while the collect can serve it. The stored file itself is not checked here: if it is missing, the collect answers `410` with `error_type: result_expired`.'
+      properties:
+        url:
+          type: string
+          description: The request's collect URL, the same as its `response_url`.
+          example: https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/b3f1c2d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+        expires_at:
+          type: string
+          format: date-time
+          description: The result is kept at least until this time; it can stay collectable for longer. Absent when no such time can be promised, including once it has passed, so an absent value does not mean the result is kept indefinitely.
+      required:
+      - url
+    RouterQueueRecoveryState:
+      type: string
+      description: What can be recovered for the request now. `in_progress` - it has not finished; keep polling its status. `available` - fetch it from `result`, `assets` or both. `awaiting_late_result` - the request ran out of time less than 24 hours ago and the provider may still deliver, so check again later; submitting the request again can be charged a second time. `failed` - it ended without a result to fetch, and `error_type` says why. `expired` - it succeeded, but its result is no longer held and no output was saved.
+      enum:
+      - in_progress
+      - available
+      - awaiting_late_result
+      - failed
+      - expired
+      x-enum-varnames:
+      - RouterQueueRecoveryStateInProgress
+      - RouterQueueRecoveryStateAvailable
+      - RouterQueueRecoveryStateAwaitingLateResult
+      - RouterQueueRecoveryStateFailed
+      - RouterQueueRecoveryStateExpired
     RouterQueueRequestId:
       type: string
       format: uuid
@@ -1963,6 +2078,10 @@ components:
           type: string
           format: date-time
           description: When the request reached `COMPLETED`. Absent while it has not.
+        recovery_url:
+          type: string
+          description: Where to ask what can still be fetched for this request, without running or charging for anything. Absent while result recovery is not enabled, and on a synchronous run.
+          example: https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/b3f1c2d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d/recovery
         asset_save_status:
           allOf:
           - $ref: '#/components/schemas/RouterAssetSaveStatus'

@@ -850,6 +850,76 @@ Asks Comfy to stop a submitted request. A `202 CANCELLATION_REQUESTED` acknowled
   Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
 </ResponseField>
 
+### `GET /v2/models/{provider}/{model}/requests/{request_id}/recovery`
+
+**Find where a finished request's result can be fetched now.**
+
+Tells you whether the result of a request you already submitted can still be fetched, and where. It only reads: it never runs the model again, never charges you and never restarts anything. `recovery` is the answer, `result` points at the stored result while it can be collected, and `assets` lists the outputs that were saved to your workspace, which stay available after the stored result is gone.
+
+**Parameters**
+
+<ParamField path="provider" type="RouterProviderSegment" required>
+  Lowercase provider segment of the canonical `{provider}/{model}` model ID - the partner whose model is being run.
+
+  Type: [`RouterProviderSegment`](#routerprovidersegment) -- Alphanumeric slug, e.g. `anthropic`, Up to 64 characters
+</ParamField>
+
+<ParamField path="model" type="RouterModelSegment" required>
+  Lowercase model segment of the canonical `{provider}/{model}` model ID - the model to run within that provider.
+
+  Type: [`RouterModelSegment`](#routermodelsegment) -- Alphanumeric slug, e.g. `claude-opus-4-6`, Up to 128 characters
+</ParamField>
+
+<ParamField path="request_id" type="RouterQueueRequestId" required>
+  The queued request to address - the `request_id` the submission returned in its body.
+
+  Type: [`RouterQueueRequestId`](#routerqueuerequestid) -- `pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, uuid, Up to 36 characters
+</ParamField>
+
+**Responses**
+
+<ResponseField name="200" type="RouterQueueRecoveryResponse">
+  OK - what can be recovered for the request now.
+
+  Body: [`RouterQueueRecoveryResponse`](#routerqueuerecoveryresponse) -- Headers: `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="401" type="RouterErrorResponse">
+  Missing or invalid credentials.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="403" type="RouterErrorResponse">
+  The request is not allowed for this caller or model.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="404" type="RouterErrorResponse">
+  The model ID was not found.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="429" type="RouterErrorResponse">
+  `rate_limited`: the per-caller request allowance is spent. Wait for `Retry-After` before sending the next request.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After`
+</ResponseField>
+
+<ResponseField name="503" type="RouterErrorResponse">
+  Router is temporarily unavailable. Retry with backoff.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="default" type="RouterErrorResponse">
+  A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
 ### `GET /v2/models/{provider}/{model}/requests/{request_id}/status`
 
 **Read the queue state of one submitted request.**
@@ -2538,6 +2608,92 @@ How many requests are ahead of this one in the queue, at the instant the respons
 
 Type: `integer` -- At least 0
 
+### RouterQueueRecoveryAsset
+
+One output of the request that was saved to your workspace.
+
+**Fields**
+
+<ResponseField name="asset_id" type="string" required>
+  The id of the asset in the Cloud asset library.
+</ResponseField>
+
+<ResponseField name="output_index" type="integer" required>
+  Which generated output this is, as in `asset_outputs` on the status read.
+</ResponseField>
+
+<ResponseField name="content_url" type="string" required>
+  Where to download the asset. Send the same API key you use here; the URL checks your access and redirects to a short-lived download link.
+</ResponseField>
+
+### RouterQueueRecoveryResponse
+
+What can be recovered for one submitted request now, and where.
+
+**Fields**
+
+<ResponseField name="request_id" type="RouterQueueRequestId" required>
+  Identifier of one queued Router request - the handle a caller polls, cancels and collects a result by.
+
+  Type: [`RouterQueueRequestId`](#routerqueuerequestid) -- `pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, uuid, Up to 36 characters
+</ResponseField>
+
+<ResponseField name="status" type="RouterQueueStatus" required>
+  The state of a queued Router request. It has exactly three values, and unlike `RouterErrorType` this one is a closed `enum`, because the two schemas are closed in opposite directions on purpose. `RouterErrorType` classifies failures and its set is expected to grow, so a generated client that hard-rejected an unrecognised bucket would fail hardest exactly when something had already gone wrong. This one is a lifecycle, and a lifecycle with a fourth state added later is a breaking change to every polling loop written against it whether it is declared as an enum or not - so it is declared as one, and the constraint is stated where a client can see it.
+
+  Type: [`RouterQueueStatus`](#routerqueuestatus)
+</ResponseField>
+
+<ResponseField name="status_url" type="string" required>
+  The request's status URL, the same one its submission returned.
+</ResponseField>
+
+<ResponseField name="recovery" type="RouterQueueRecoveryState" required>
+  What can be recovered for the request now. `in_progress` - it has not finished; keep polling its status. `available` - fetch it from `result`, `assets` or both. `awaiting_late_result` - the request ran out of time less than 24 hours ago and the provider may still deliver, so check again later; submitting the request again can be charged a second time. `failed` - it ended without a result to fetch, and `error_type` says why. `expired` - it succeeded, but its result is no longer held and no output was saved.
+
+  Type: [`RouterQueueRecoveryState`](#routerqueuerecoverystate)
+</ResponseField>
+
+<ResponseField name="error_type" type="RouterErrorType">
+  Present only on a `COMPLETED` request that did not succeed, with the same meaning as on the status read. It can be present beside `recovery: available`: a request cancelled after the provider had already run and charged for it keeps its result.
+
+  Type: [`RouterErrorType`](#routererrortype)
+</ResponseField>
+
+<ResponseField name="result" type="RouterQueueRecoveryResult">
+  Where the stored result can be collected. Present only while the collect can serve it. The stored file itself is not checked here: if it is missing, the collect answers `410` with `error_type: result_expired`.
+
+  Type: [`RouterQueueRecoveryResult`](#routerqueuerecoveryresult)
+</ResponseField>
+
+<ResponseField name="assets" type="array of RouterQueueRecoveryAsset">
+  The outputs of this request that were saved to your workspace, in output order. Absent when none was. They stay available after the stored result is gone.
+
+  Type: array of [`RouterQueueRecoveryAsset`](#routerqueuerecoveryasset)
+</ResponseField>
+
+### RouterQueueRecoveryResult
+
+Where the stored result can be collected. Present only while the collect can serve it. The stored file itself is not checked here: if it is missing, the collect answers `410` with `error_type: result_expired`.
+
+**Fields**
+
+<ResponseField name="url" type="string" required>
+  The request's collect URL, the same as its `response_url`.
+</ResponseField>
+
+<ResponseField name="expires_at" type="string">
+  The result is kept at least until this time; it can stay collectable for longer. Absent when no such time can be promised, including once it has passed, so an absent value does not mean the result is kept indefinitely.
+
+  date-time
+</ResponseField>
+
+### RouterQueueRecoveryState
+
+What can be recovered for the request now. `in_progress` - it has not finished; keep polling its status. `available` - fetch it from `result`, `assets` or both. `awaiting_late_result` - the request ran out of time less than 24 hours ago and the provider may still deliver, so check again later; submitting the request again can be charged a second time. `failed` - it ended without a result to fetch, and `error_type` says why. `expired` - it succeeded, but its result is no longer held and no output was saved.
+
+Type: `string`
+
 ### RouterQueueRequestId
 
 Identifier of one queued Router request - the handle a caller polls, cancels and collects a result by.
@@ -2628,6 +2784,10 @@ The half of `RouterQueueRequestSummary` that is not the URL block. It carries no
   When the request reached `COMPLETED`. Absent while it has not.
 
   date-time
+</ResponseField>
+
+<ResponseField name="recovery_url" type="string">
+  Where to ask what can still be fetched for this request, without running or charging for anything. Absent while result recovery is not enabled, and on a synchronous run.
 </ResponseField>
 
 <ResponseField name="asset_save_status" type="RouterAssetSaveStatus" required>
