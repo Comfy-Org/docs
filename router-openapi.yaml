@@ -69,8 +69,8 @@ paths:
           $ref: '#/components/responses/RouterRequestError'
   /v2/models/requests:
     get:
-      summary: List your requests that asked to save their outputs.
-      description: 'One page of the caller''s own requests that were sent with `persist_outputs: true`, newest first, in the workspace the caller is acting in: queued requests and, where saving on synchronous calls is turned on, synchronous runs. A synchronous run''s `request_id` is the `X-Comfy-Router-Request-Id` its `200` carried; it is always `COMPLETED`, and there is no result to collect or cancel for it. Each entry carries the request''s identity, its queue state, the three URLs that address it, and where the save of its outputs stands, including the ids of the assets it saved. A request whose save is still `pending` or `saving`, or whose save `failed`, is listed too. Requests submitted without `persist_outputs: true` are never listed, and no entry carries a request''s input or its generated output. The history outlives the stored result: a request''s generated output is held for 24 hours after it completes, after which the result read answers `410 result_expired`, but the request stays listed with its `asset_save_status`, `asset_outputs` and `assets`, so this list is how a caller finds a saved request''s `request_id` and asset ids again. While saving outputs is not enabled on either route, this one answers `403` with `error_type: not_enabled`.'
+      summary: List your requests.
+      description: 'One page of the caller''s own requests, newest first, in the workspace the caller is acting in. `scope` chooses which. `saved`, the default, lists the requests sent with `persist_outputs: true`: queued requests and, where saving on synchronous calls is turned on, synchronous runs. `all` lists every queued request, whether or not it was sent with `persist_outputs: true`, plus those same synchronous runs. A synchronous run sent without `persist_outputs: true` is never listed. A synchronous run''s `request_id` is the `X-Comfy-Router-Request-Id` its `200` carried; it is always `COMPLETED`, and there is no result to collect or cancel for it. Each entry carries the request''s identity, its queue state, the three URLs that address it, and where the save of its outputs stands, including the ids of the assets it saved. A request whose save is still `pending` or `saving`, or whose save `failed`, is listed too. With `scope=all`, a request submitted without `persist_outputs: true` carries `persist_outputs: false` and an `asset_save_status` of `not_applicable`. No entry carries a request''s input or its generated output. The history outlives the stored result: a request''s generated output is held for 24 hours after it completes, after which the result read answers `410 result_expired`, but the request stays listed with its `asset_save_status`, `asset_outputs` and `assets`, so this list is how a caller finds a saved request''s `request_id` and asset ids again. While saving outputs is not enabled on either route, the default scope answers `403` with `error_type: not_enabled`. `scope=all` does not depend on saving, and answers the same `403` while listing every request is not enabled.'
       operationId: listRouterModelRequests
       tags:
       - Comfy Router
@@ -80,9 +80,10 @@ paths:
       parameters:
       - $ref: '#/components/parameters/RouterRequestListCursor'
       - $ref: '#/components/parameters/RouterRequestListLimit'
+      - $ref: '#/components/parameters/RouterRequestListScope'
       responses:
         '200':
-          description: OK - one page of the caller's save-enabled requests, newest first. `requests` is empty, not absent, when there are none.
+          description: OK - one page of the caller's requests in the chosen `scope`, newest first. `requests` is empty, not absent, when there are none.
           headers:
             X-Comfy-Request-Id:
               $ref: '#/components/headers/RouterRequestIdHeader'
@@ -1469,7 +1470,7 @@ components:
       example: saved
     RouterAssetSaveStatus:
       type: string
-      description: 'Where the save of a `persist_outputs` request''s generated output stands, on `RouterQueueStatusFields.asset_save_status`. `pending` - admitted, the save has not started. `saving` - started, not finished. `saved` - every output was saved. `failed` - no output was saved. `partial` - some outputs were saved and some were not; see `asset_outputs` for which and why. `not_applicable` - there was nothing to save: the run failed or was cancelled, or the workspace is under zero data retention. A save that is `failed` or `partial` never changes the request''s own `status` or `error_type`, the charge, or the stored result - a request that generated successfully stays `COMPLETED` with no `error_type` regardless of how its save ended.'
+      description: 'Where the save of a `persist_outputs` request''s generated output stands, on `RouterQueueStatusFields.asset_save_status`. `pending` - admitted, the save has not started. `saving` - started, not finished. `saved` - every output was saved. `failed` - no output was saved. `partial` - some outputs were saved and some were not; see `asset_outputs` for which and why. `not_applicable` - there was nothing to save: the run failed or was cancelled, the workspace is under zero data retention, or, on an entry of `GET /v2/models/requests`, the request was sent without `persist_outputs: true`. A save that is `failed` or `partial` never changes the request''s own `status` or `error_type`, the charge, or the stored result - a request that generated successfully stays `COMPLETED` with no `error_type` regardless of how its save ended.'
       enum:
       - pending
       - saving
@@ -1915,7 +1916,7 @@ components:
       example: 6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21
     RouterQueueRequestList:
       type: object
-      description: One page of the caller's save-enabled queued requests, newest first. `next_cursor` is present exactly when another page exists, and is the only stop condition for a walk.
+      description: One page of the caller's requests in the chosen `scope`, newest first. `next_cursor` is present exactly when another page exists, and is the only stop condition for a walk.
       properties:
         requests:
           type: array
@@ -1954,6 +1955,10 @@ components:
           type: string
           format: date-time
           description: When the request was admitted to the queue, or when a synchronous run started. The list is ordered by it, newest first.
+        started_at:
+          type: string
+          format: date-time
+          description: When the request left the queue and started. Absent while it has not, and on a request that ended before it started.
         completed_at:
           type: string
           format: date-time
@@ -1961,7 +1966,17 @@ components:
         asset_save_status:
           allOf:
           - $ref: '#/components/schemas/RouterAssetSaveStatus'
-          description: 'Where the save of this request''s outputs stands. Always present here, since only requests sent with `persist_outputs: true` are listed, and it stays readable after the stored result has aged out.'
+          description: 'Where the save of this request''s outputs stands. Always present here: `not_applicable` on a request sent without `persist_outputs: true`. It stays readable after the stored result has aged out.'
+        persist_outputs:
+          type: boolean
+          description: 'Whether the request was sent with `persist_outputs: true`. Always `true` when `scope` is `saved`.'
+        submit_request_id:
+          type: string
+          description: The `X-Comfy-Request-Id` of the call that created this request. It is not the `request_id` the request's URLs use. Absent when it was not recorded.
+        credits_used:
+          type: string
+          description: 'What this request cost, in Comfy credits: the same figure, in the same format, as the `X-Comfy-Credits-Used` header on its status read. It is a price, not a settled ledger entry. Present only on a request that succeeded and whose cost is known. When it is absent the cost is not known; absence never means the request was not charged.'
+          example: '4.2'
         asset_save_error_type:
           allOf:
           - $ref: '#/components/schemas/RouterErrorType'
@@ -1988,6 +2003,7 @@ components:
       - status
       - enqueued_at
       - asset_save_status
+      - persist_outputs
     RouterQueueStatus:
       type: string
       description: The state of a queued Router request. It has exactly three values, and unlike `RouterErrorType` this one is a closed `enum`, because the two schemas are closed in opposite directions on purpose. `RouterErrorType` classifies failures and its set is expected to grow, so a generated client that hard-rejected an unrecognised bucket would fail hardest exactly when something had already gone wrong. This one is a lifecycle, and a lifecycle with a fourth state added later is a breaking change to every polling loop written against it whether it is declared as an enum or not - so it is declared as one, and the constraint is stated where a client can see it.
@@ -2495,6 +2511,17 @@ components:
         minimum: 1
         maximum: 100
         default: 20
+    RouterRequestListScope:
+      name: scope
+      in: query
+      required: false
+      description: 'Which requests to list. `saved` - the ones sent with `persist_outputs: true`; this is the default. `all` - every queued request, whether or not it was sent with `persist_outputs: true`. Any other value is answered with a `400` carrying `error_type: invalid_input`. Keep the same `scope` while following `next_cursor`.'
+      schema:
+        type: string
+        enum:
+        - saved
+        - all
+        default: saved
     StrictMode:
       name: strict_mode
       in: query
