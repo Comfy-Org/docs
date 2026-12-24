@@ -303,8 +303,9 @@ Repair rules that keep the automatic rewrite from pointing at the wrong place:
   is only a repair hint, and it is used only when the English source has no
   anchor of its own with that fragment. `#chat` names both `### Chat {#ClaudeNode}`
   and the English `### Chat` heading; the real heading wins. Two explicit-id
-  headings that share one text slug make the alias ambiguous, so it is dropped
-  and the link goes to manual review.
+  headings that share one text slug make the alias ambiguous: it is dropped and
+  the link goes to manual review, before the hyphen/underscore fallback could
+  pick one of the two ids.
 - **Snippet anchors are aligned by source file, not by import order.** A locale
   may `import` the same snippets in a different order, which shifts a flat
   anchor list onto unrelated sections; anchors from a snippet are paired with

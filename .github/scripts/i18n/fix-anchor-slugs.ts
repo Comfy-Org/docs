@@ -118,14 +118,15 @@ export function collectAnchors(
 /** collectAnchors with each anchor tagged by the English file it came from. */
 export function collectAnchorEntries(
   path: string,
-  explicitAliases?: Map<string, string>
+  explicitAliases?: Map<string, string>,
+  ambiguousAliases?: Set<string>
 ): AnchorEntry[] {
   const entries: AnchorEntry[] = [];
   const seenFiles = new Set<string>();
   // Text slugs that two explicit-id headings map to different ids: an alias
-  // repair through one of them would be a guess, so the slug stays unaliased
-  // and the link is left for manual review.
-  const ambiguousAliases = new Set<string>();
+  // repair through one of them would be a guess, so the slug is reported as
+  // ambiguous and the link is left for manual review.
+  const ambiguous = ambiguousAliases ?? new Set<string>();
   const walk = (p: string, origin: string) => {
     const full = p.startsWith("/") ? p : join(REPO_ROOT, p);
     if (seenFiles.has(full)) return;
@@ -175,7 +176,7 @@ export function collectAnchorEntries(
               const slug = slugify(pre);
               const prev = explicitAliases.get(slug);
               if (prev === undefined) explicitAliases.set(slug, em[1]);
-              else if (prev !== em[1]) ambiguousAliases.add(slug);
+              else if (prev !== em[1]) ambiguous.add(slug);
             }
           }
         } else {
@@ -196,7 +197,7 @@ export function collectAnchorEntries(
   };
   walk(path, englishPathFor(path) ?? path);
   if (explicitAliases) {
-    for (const slug of ambiguousAliases) explicitAliases.delete(slug);
+    for (const slug of ambiguous) explicitAliases.delete(slug);
   }
   return entries;
 }
@@ -383,7 +384,8 @@ export function localizedAnchorFor(
  *  null when it cannot be determined automatically. */
 export function suggestAnchorFix(target: string, anchor: string): string | null {
   const explicitAliases = new Map<string, string>();
-  const targetEntries = collectAnchorEntries(target, explicitAliases);
+  const ambiguousAliases = new Set<string>();
+  const targetEntries = collectAnchorEntries(target, explicitAliases, ambiguousAliases);
   const targetAnchors = targetEntries.map((e) => e.anchor);
   const targetSet = new Set(targetAnchors);
   if (targetSet.has(anchor)) return null; // already fine
@@ -411,6 +413,11 @@ export function suggestAnchorFix(target: string, anchor: string): string | null 
   // an unrelated section.
   const mapped = localizedAnchorFor(enEntries, targetEntries, anchor);
   if (mapped !== undefined) return mapped; // null = drifted; do not guess
+
+  // Two explicit-id headings share this text slug: the positional map above
+  // had no English anchor to pair it with, and the normalization fallback would
+  // silently pick one of the conflicting ids. Leave it for manual review.
+  if (ambiguousAliases.has(anchor)) return null;
 
   // Fallback: hyphen/underscore drift (e.g. link `#validate-inputs` but the
   // heading `VALIDATE_INPUTS` slugs to `validate_inputs`). Only accept when

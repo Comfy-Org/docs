@@ -5,6 +5,7 @@ import { join } from "path";
 import {
   slugify,
   collectAnchors,
+  collectAnchorEntries,
   suggestAnchorFix,
   scanFileForAnchorIssues,
   applyAnchorFix,
@@ -105,22 +106,36 @@ describe("suggestAnchorFix", () => {
   test("drops a text-slug alias shared by two different explicit ids", () => {
     const dir = mkdtempSync(join(tmpdir(), "anchor-alias-"));
     const file = join(dir, "ambiguous.mdx");
+    writeFileSync(file, ["## Chat {#ClaudeNode}", "", "## Chat {#other-chat}", ""].join("\n"));
+    const three = join(dir, "three.mdx");
     writeFileSync(
-      file,
-      ["## Chat {#ClaudeNode}", "", "## Chat {#other-chat}", ""].join("\n")
+      three,
+      ["## Chat {#a}", "", "## Chat {#b}", "", "## Chat {#a}", ""].join("\n")
     );
     const same = join(dir, "same.mdx");
     writeFileSync(same, ["## Chat {#ClaudeNode}", "", "## Chat {#ClaudeNode}", ""].join("\n"));
     try {
       const ambiguous = new Map<string, string>();
-      collectAnchors(file, ambiguous);
-      // two ids behind one text slug: no automatic repair target
+      const conflicts = new Set<string>();
+      collectAnchorEntries(file, ambiguous, conflicts);
+      // two ids behind one text slug: no automatic repair target, and the
+      // conflict is reported so the normalization fallback cannot guess either
       expect(ambiguous.get("chat")).toBeUndefined();
+      expect(conflicts.has("chat")).toBe(true);
+
+      const threeAliases = new Map<string, string>();
+      const threeConflicts = new Set<string>();
+      collectAnchorEntries(three, threeAliases, threeConflicts);
+      // a third heading repeating the first id must not clear the conflict
+      expect(threeAliases.get("chat")).toBeUndefined();
+      expect(threeConflicts.has("chat")).toBe(true);
 
       const repeated = new Map<string, string>();
-      collectAnchors(same, repeated);
+      const noConflict = new Set<string>();
+      collectAnchorEntries(same, repeated, noConflict);
       // the same id twice is not a conflict
       expect(repeated.get("chat")).toBe("ClaudeNode");
+      expect(noConflict.size).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
