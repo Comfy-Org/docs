@@ -1,0 +1,300 @@
+---
+title: "Comfy Router で Bach 1.0 Pro を使用する"
+description: "Comfy Router 経由で videorebirth/bach-1.0-pro を呼び出す方法: エンドポイント、リクエスト形状、Router が返すレスポンスについて説明します。"
+sidebarTitle: "Bach 1.0 Pro"
+translationSourceHash: 74be657a
+translationFrom: development/comfy-router/models/videorebirth/bach-1-0-pro/code.mdx
+translationBlockHashes:
+  "_intro": 98e94bdd
+  "Quick start": b615ddad
+  "Schema": 94813608
+  "Examples": b5aa3128
+---
+
+{/* 生成済みファイル。`pnpm code-pages:gen` によって router-schemas/videorebirth/bach-1.0-pro.json から生成されました。 */}
+
+import RouterCodeFooter from "/snippets/ja/comfy-router/model-code-footer.mdx";
+
+`videorebirth/bach-1.0-pro` の API リファレンス。Comfy Router が Videorebirth から提供しています。
+
+**入力:** テキスト, 画像, ビデオ, オーディオ · **出力:** ビデオ + オーディオ
+
+<Warning>
+このモデルはキューのみで実行されます。 `POST https://api.comfy.org/v2/models/videorebirth/bach-1.0-pro/requests` にリクエストを送信し、下のスニペットのように結果をポーリングしてください。同期ルート（`POST /v2/models/videorebirth/bach-1.0-pro`）は `403` / `not_enabled` を返します。[キュー配信](/ja/development/comfy-router/queue)では、ステータス、キャンセル、結果の収集について説明しています。
+</Warning>
+
+## クイックスタート
+
+[Comfy ワークスペース](https://platform.comfy.org/profile/api-keys?onboarding=router)でキーを作成し、`COMFY_API_KEY` としてエクスポートします。Python と TypeScript のスニペットは Comfy SDK（`pip install comfy-sdk` と `npm install @comfyorg/sdk`）を使用します。cURL スニペットは同じ呼び出しを生の HTTP で行います。
+
+**モデル ID:** `videorebirth/bach-1.0-pro`
+
+**エンドポイント:** `POST https://api.comfy.org/v2/models/videorebirth/bach-1.0-pro/requests`
+
+Router は実行が受け入れられるとすぐに `201` と `request_id` を返し、結果は準備ができたら、このプロセスまたは別のプロセスから取得されます。
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# 環境から COMFY_API_KEY を読み取ります。
+# 各 submit() 呼び出しは独自の Idempotency-Key を生成し、自動リトライのために再利用します。
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "videorebirth/bach-1.0-pro",
+            {
+                "input": {
+                    "aspect_ratio": "16:9",
+                    "duration": 5,
+                    "prompt": "A cinematic daytime street scene, slow dolly forward, light rain",
+                    "resolution": "1080p",
+                    "task": "t2v",
+                },
+            },
+        )
+        print("request_id:", handle.request_id)  # モデル ID とともに、別のプロセスが必要とするものすべて
+
+        # リクエストが完了するまでポーリングし、サーバーが指定する Retry-After の分だけ待機します。
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # プロバイダー自身のペイロードで、models.run() が返すのと同じ値です。
+        # 失敗またはキャンセルされたリクエストは、ここで型付きの Router エラーを発生させます。
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 環境から COMFY_API_KEY を読み取ります。
+// 各 submit() 呼び出しは独自の Idempotency-Key を生成し、自動リトライのために再利用します。
+const handle = await comfy.models.submit("videorebirth/bach-1.0-pro", {
+  input: {
+    aspect_ratio: "16:9",
+    duration: 5,
+    prompt: "A cinematic daytime street scene, slow dolly forward, light rain",
+    resolution: "1080p",
+    task: "t2v",
+  },
+});
+console.log("requestId:", handle.requestId); // モデル ID とともに、別のプロセスが必要とするものすべて
+
+// リクエストが完了するまでポーリングし、サーバーが指定する Retry-After の分だけ待機します。
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// models.run() が返すのと同じ結果です。失敗またはキャンセルされたリクエストはここで拒否されます。
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. 送信。Router は request_id、status_url、response_url、cancel_url とともに 201 を返します。
+curl https://api.comfy.org/v2/models/videorebirth/bach-1.0-pro/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"input\": {\"aspect_ratio\":\"16:9\",\"duration\":5,\"prompt\":\"A cinematic daytime street scene, slow dolly forward, light rain\",\"resolution\":\"1080p\",\"task\":\"t2v\"}}"
+
+# 2. ステータスが COMPLETED になるまでポーリングし、各レスポンスが指定する Retry-After 秒だけ待機します。
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/videorebirth/bach-1.0-pro/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 収集。モデルのネイティブ出力とともに 200、まだ実行中はステータスボディとともに 202。
+curl https://api.comfy.org/v2/models/videorebirth/bach-1.0-pro/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+
+## スキーマ
+
+### 入力
+
+<ParamField body="input" type="object" required>
+  生成するビデオ
+</ParamField>
+
+<ParamField body="input.aspect_ratio" type="string">
+  アスペクト比。4:3、3:4、16:9、9:16、21:9、1:1、auto のいずれか。デフォルトは 16:9 です。i2v では常に auto が使用されます
+</ParamField>
+
+<ParamField body="input.duration" type="number">
+  出力の長さ（秒）。t2v と i2v では 5～16、r2v では 4～30。デフォルトは 5 です。課金対象の秒数は 1 秒単位に切り上げられます。edit モードでは使用されません
+
+  フォーマット: `double`
+</ParamField>
+
+<ParamField body="input.end_image_url" type="string">
+  i2v 用の最後のフレームの画像 URL
+</ParamField>
+
+<ParamField body="input.generate_audio" type="boolean">
+  ビデオにオーディオトラックを含めるかどうか。デフォルトは true です
+</ParamField>
+
+<ParamField body="input.image_url" type="string">
+  i2v 用の最初のフレームの画像 URL。これと end_image_url のいずれか、または両方を送信します
+</ParamField>
+
+<ParamField body="input.prompt" type="string" required>
+  ビデオのテキスト説明。最大 6,500 文字。参照は @Image1、@Video1、@Audio1 のように指定します
+</ParamField>
+
+<ParamField body="input.reference_inputs" type="object[]">
+  r2v 用の参照メディア。画像またはビデオが少なくとも 1 つ必要です。ビデオは最大 3 本、オーディオクリップは最大 3 つまでです
+</ParamField>
+
+<ParamField body="input.reference_inputs[].start_time" type="number">
+  このアセット内の開始オフセット（秒）
+
+  フォーマット: `double`
+</ParamField>
+
+<ParamField body="input.reference_inputs[].type" type="string" required>
+  メディアの種類。image、video、audio のいずれか。参照ビデオは 1 秒ごとに課金されます。画像とオーディオは無料です
+</ParamField>
+
+<ParamField body="input.reference_inputs[].url" type="string" required>
+  アセットの公開 HTTP または HTTPS URL
+</ParamField>
+
+<ParamField body="input.resolution" type="string">
+  出力解像度。480p、1080p、4k のいずれか。デフォルトは 1080p です。1 秒あたりの料金はこの値で決まります
+</ParamField>
+
+<ParamField body="input.seed" type="integer">
+  ランダムシード。1～100000
+</ParamField>
+
+<ParamField body="input.task" type="string">
+  生成モード。t2v、i2v、r2v のいずれか。デフォルトは t2v です。t2v では image_url、end_image_url、reference_inputs は無視されます
+</ParamField>
+
+<ParamField body="input.task_mode" type="string">
+  参照のサブモード。auto または edit。デフォルトは auto です。edit には task r2v と、reference_inputs 内のちょうど 1 本のビデオが必要で、出力の長さはそのビデオに従います
+</ParamField>
+
+<ParamField body="model_name" type="string">
+  モデル名。Bach-1.0-Pro、Bach-1.0-Pro-Ads、Bach-1.0-Pro-Film のいずれか。大文字と小文字は区別されません。Comfy Router のルートではパスから設定されるため、省略できます
+</ParamField>
+
+Router が `GET /v2/models/videorebirth/bach-1.0-pro/openapi.json` で提供するスキーマから生成されています。これは、リクエストがプロバイダーに到達する前に Router が呼び出しを検証する際に使用するのと同じドキュメントです。
+
+### 出力
+
+<ResponseField name="code" type="integer">
+  結果コード。成功時は 200
+</ResponseField>
+
+<ResponseField name="data" type="object">
+  タスク
+</ResponseField>
+
+<ResponseField name="data.completed_at" type="number">
+  完了時刻。Unix タイムスタンプ（秒）。終了したタスクに含まれます
+
+  フォーマット: `double`
+</ResponseField>
+
+<ResponseField name="data.created_at" type="number">
+  作成時刻。Unix タイムスタンプ（秒）
+
+  フォーマット: `double`
+</ResponseField>
+
+<ResponseField name="data.estimated_seconds" type="number">
+  推定生成時間（秒）。タスクの処理中に含まれます
+
+  フォーマット: `double`
+</ResponseField>
+
+<ResponseField name="data.message" type="string">
+  失敗の理由。status が TASK_FAILED の場合に含まれます
+</ResponseField>
+
+<ResponseField name="data.started_at" type="number">
+  開始時刻。Unix タイムスタンプ（秒）
+
+  フォーマット: `double`
+</ResponseField>
+
+<ResponseField name="data.status" type="string">
+  TASK_PENDING、TASK_PROCESSING、TASK_SUCCEEDED、TASK_FAILED のいずれか
+</ResponseField>
+
+<ResponseField name="data.task_id" type="string">
+  タスク ID
+</ResponseField>
+
+<ResponseField name="data.usage" type="object">
+  終了したタスクの使用量
+</ResponseField>
+
+<ResponseField name="data.usage.video_output" type="number">
+  課金対象の出力秒数（切り上げ）。edit モードでは参照ビデオの長さになります。失敗したタスクでは 0 です
+
+  フォーマット: `double`
+</ResponseField>
+
+<ResponseField name="data.video_url" type="string">
+  完成したビデオの URL。status が TASK_SUCCEEDED の場合に含まれます
+</ResponseField>
+
+<ResponseField name="message" type="string">
+  結果の説明
+</ResponseField>
+
+<ResponseField name="timestamp" type="number">
+  レスポンスの時刻。Unix タイムスタンプ（秒）
+
+  フォーマット: `double`
+</ResponseField>
+
+## 例
+
+### 入力
+
+```json
+{
+  "input": {
+    "aspect_ratio": "16:9",
+    "duration": 5,
+    "prompt": "A cinematic daytime street scene, slow dolly forward, light rain",
+    "resolution": "1080p",
+    "task": "t2v"
+  }
+}
+```
+
+### 出力
+
+```json
+{
+  "code": 200,
+  "data": {
+    "completed_at": 1778313700,
+    "created_at": 1778313600,
+    "started_at": 1778313610,
+    "status": "TASK_SUCCEEDED",
+    "task_id": "550e8400-e29b-41d4-a716-446655440000",
+    "usage": {
+      "video_output": 5
+    },
+    "video_url": "https://example.com/result.mp4"
+  },
+  "message": "Success",
+  "timestamp": 1778313700
+}
+```
+
+
+<RouterCodeFooter />
