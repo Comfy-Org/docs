@@ -2,7 +2,7 @@
 title: "Справочник по API Comfy Router"
 sidebarTitle: "Справочник по API"
 description: "Все эндпоинты, параметры, тела ответов и ошибки Comfy Router, сгенерированные из контракта Comfy API."
-translationSourceHash: f351f701
+translationSourceHash: 3e2fa1a8
 translationFrom: development/comfy-router/reference.mdx
 translationBlockHashes:
   "_intro": 3f6e5d23
@@ -12,7 +12,7 @@ translationBlockHashes:
   "Pre-flight cost estimates": 4f89213b
   "Result assets": 51b99109
   "Per-model input and output schemas": 61c6bde8
-  "Schemas": 56e247b4
+  "Schemas": f6ac9856
 ---
 
 
@@ -2339,6 +2339,12 @@ Output only MDX. Ensure no trailing separator. Let's compose.The partner model's
   Присутствует, только когда `source` равно `unknown`: `not_quotable` (Router не может рассчитать цену этого вызова до его выполнения: цена зависит от того, что сообщит провайдер, или тело запроса не ограничивает оплачиваемое количество), `unpriced_model` (карточка тарифов не оценивает этот запрос), `byok` (только для отправки в очередь: запуск использует ваш собственный ключ провайдера, поэтому Comfy ничего за него не списывает) или `pricing_unavailable` (только для отправки в очередь: карточку тарифов не удалось прочитать при приёме запроса; это временное состояние, и за запуск всё равно списывается плата как обычно). Любое другое значение следует читать как `not_quotable`.
 </ResponseField>
 
+<ResponseField name="warnings" type="array of RouterWarning">
+  Неблокирующие примечания о том, как объединяются входы этого запроса. Отсутствует, если их нет или проверка отключена. Задаётся только в собственном ответе маршрута оценки; при отправке в очередь они возвращаются рядом с `estimate`.
+
+  Тип: массив [`RouterWarning`](#routerwarning)
+</ResponseField>
+
 ### RouterErrorResponse
 
 Тело ошибки для сбоев аутентификации, доступа, поиска модели, квоты и транспорта провайдера.
@@ -2396,6 +2402,130 @@ Output only MDX. Ensure no trailing separator. Let's compose.The partner model's
 ### RouterErrorType
 
 Машиночитаемая категория ошибок Router, также передаваемая в заголовке `X-Comfy-Error-Type`.
+
+Тип: `string`
+
+### RouterGenerationAnswers
+
+Вопросы, которые вызывающая сторона задаёт об одной генерации, с ответами на момент этого чтения.
+
+**Поля**
+
+<ResponseField name="still_running" type="boolean" required>
+  Отвечает на вопрос «она всё ещё выполняется?». Значение — истина, пока `status` не станет `COMPLETED`. После отмены — ложь, даже если провайдер уже запустил генерацию и всё равно списывает средства.
+</ResponseField>
+
+<ResponseField name="retrievable" type="boolean" required>
+  Отвечает на вопрос «можно ли теперь получить результат?». Истина, когда результат сохранён и `response_url` вернул бы его. Ложь, пока запрос выполняется, после сбоя, не оставившего результата, после истечения срока хранения или удаления результата (`response_url` тогда отвечает `410`), а также при синхронном запуске, результат которого был его собственным ответом. Это значение считывается из записи запроса, поэтому в редком случае потери сохранённого файла `response_url` всё ещё может ответить `410`, когда здесь указана истина.
+</ResponseField>
+
+<ResponseField name="retry_submit" type="RouterGenerationRetrySubmit" required>
+  Отвечает на вопрос «что произойдёт, если отправить снова?». `same_key_replays`: повторная отправка того же запроса с исходным `Idempotency-Key` возвращает эту генерацию; другой ключ или его отсутствие запускает новую. `always_new_generation`: у Comfy нет ключа для этого запроса, потому что ключ не был отправлен или был освобождён после окна хранения, поэтому любая отправка запускает новую генерацию. `not_recorded`: синхронный запуск, запись которого не сообщает, был ли он отправлен с ключом.
+
+  Тип: [`RouterGenerationRetrySubmit`](#routergenerationretrysubmit)
+</ResponseField>
+
+<ResponseField name="retry_creates_billable_generation" type="RouterGenerationRetryBilling" required>
+  Отвечает на вопрос «обойдётся ли повторная отправка ещё в одну генерацию?» для каждого способа. Истина означает, что запускается новая генерация и за неё выставляется счёт, как за любую другую.
+
+  Тип: [`RouterGenerationRetryBilling`](#routergenerationretrybilling)
+</ResponseField>
+
+<ResponseField name="charge" type="RouterGenerationChargeState" required>
+  Отвечает на вопрос «списали ли с меня средства?». Присутствует всегда. `pending` у любого запроса, который всё ещё выполняется и ещё не получил `charged` или `unknown`; `unknown` у завершённого запроса без записи о выставлении счетов.
+
+  Тип: [`RouterGenerationChargeState`](#routergenerationchargestate)
+</ResponseField>
+
+### RouterGenerationChargeState
+
+Было ли выполнено списание средств за генерацию. `charged`: выставление счетов приняло списание средств; оно окончательное. `not_charged`: Comfy ничего не списал, включая запуск на собственном ключе провайдера вызывающей стороны. `pending`: ещё не урегулировано; повторите чтение позже. `unknown`: списание средств не удалось подтвердить; оно всё ещё может стать `charged`, поэтому не считайте его бесплатным.
+
+Тип: `string`
+
+### RouterGenerationCompletionOutcome
+
+Отвечает на вопрос «как это закончилось?». `timed_out` означает, что запрос прождал в очереди дольше установленного лимита; любая другая ошибка, включая слишком долгий ответ провайдера, обозначается как `failed`. Конкретная причина указана в `error_type`.
+
+Тип: `string`
+
+### RouterGenerationLifecycle
+
+Одна независимая запись на каждый шаг генерации. Каждое поле записывается, когда происходит соответствующий шаг, и никогда не вычисляется из другого, поэтому отсутствующее поле означает «не записано», а не «не произошло»: у запросов, сделанных до появления этих записей, часть полей отсутствует, хотя запросы завершились.
+
+**Поля**
+
+<ResponseField name="accepted_at" type="string">
+  Отвечает на вопрос «принял ли Comfy мой запрос и когда?»: когда запрос был принят.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="dispatched_at" type="string">
+  Отвечает на вопрос «был ли он отправлен провайдеру модели?»: когда Comfy в последний раз принял обязательство вызвать провайдера. Отсутствует, пока запрос ожидает в очереди, а также у запроса, который завершился до вызова какого-либо провайдера.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completed_at" type="string">
+  Отвечает на вопрос «когда он завершился?»: когда запрос завершился, успешно или нет.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completion_outcome" type="RouterGenerationCompletionOutcome">
+  Отвечает на вопрос «как он завершился?» `timed_out` означает, что запрос прождал в очереди дольше своего лимита; любой другой сбой, включая слишком долгую работу провайдера, обозначается `failed`. Конкретная причина указана в `error_type`.
+
+  Тип: [`RouterGenerationCompletionOutcome`](#routergenerationcompletionoutcome)
+</ResponseField>
+
+<ResponseField name="stored_at" type="string">
+  Отвечает на вопрос «сохранил ли Comfy результат?»: когда результат был впервые сохранён. Это не означает, что результат всё ещё хранится; об этом говорит `answers.retrievable`.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="delivered_at" type="string">
+  Отвечает на вопрос «был ли результат отправлен мне?»: когда Comfy впервые успешно записал результат вызывающей стороне. Он не может подтвердить, что вызывающая сторона его получила.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="collected_at" type="string">
+  Отвечает на вопрос «забрал ли кто-нибудь результат?»: когда результат был впервые получен по `response_url` этого запроса. Всегда отсутствует при синхронном запуске.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="charged_at" type="string">
+  Отвечает на вопрос «когда с меня списали средства?»: когда выставление счетов приняло списание. Присутствует только тогда, когда `charge_state` имеет значение `charged`.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="charge_state" type="RouterGenerationChargeState">
+  Что выставление счетов уже успело записать. Отсутствует, когда ещё ничего не записано; `answers.charge` превращает его в ответ, который присутствует всегда.
+
+  Тип: [`RouterGenerationChargeState`](#routergenerationchargestate)
+</ResponseField>
+
+### RouterGenerationRetryBilling
+
+Отвечает на вопрос «приведёт ли повторная отправка к оплате ещё одной генерации?» для каждого способа это сделать. Значение «истина» означает, что запускается новая генерация и она оплачивается как любая другая.
+
+**Поля**
+
+<ResponseField name="same_idempotency_key" type="boolean">
+  Для того же запроса, повторно отправленного с его исходным `Idempotency-Key`. Отсутствует, когда `retry_submit` имеет значение `not_recorded`.
+</ResponseField>
+
+<ResponseField name="new_idempotency_key" type="boolean" required>
+  Для отправки с другим `Idempotency-Key` или без него. Всегда «истина».
+</ResponseField>
+
+### RouterGenerationRetrySubmit
+
+Отвечает на вопрос «что произойдёт, если отправить запрос ещё раз?». `same_key_replays`: повторная отправка того же запроса с его исходным `Idempotency-Key` возвращает эту генерацию; другой ключ или его отсутствие запускает новую. `always_new_generation`: Comfy не хранит ключ для этого запроса, поскольку он не был отправлен или был удалён после окна хранения, поэтому любая отправка запускает новую генерацию. `not_recorded`: синхронный запуск, запись о котором не содержит сведений о том, отправлялся ли он с ключом.
 
 Тип: `string`
 
@@ -2974,6 +3104,18 @@ ID модели и данные о выставлении счетов.
   Тип: array of [`RouterAsset`](#routerasset)
 </ResponseField>
 
+<ResponseField name="lifecycle" type="RouterGenerationLifecycle">
+  Когда был записан каждый шаг этой генерации. Присутствует только при чтении статуса и только там, где это включено для рабочего пространства вызывающей стороны; в остальных случаях отсутствует, а не имеет значение null.
+
+  Тип: [`RouterGenerationLifecycle`](#routergenerationlifecycle)
+</ResponseField>
+
+<ResponseField name="answers" type="RouterGenerationAnswers">
+  Прямые ответы на вопросы вызывающей стороны о генерации: всё ли ещё она выполняется, можно ли получить результат, безопасно ли отправить повторно и была ли за неё списана плата. Присутствует ровно тогда, когда присутствует `lifecycle`.
+
+  Тип: [`RouterGenerationAnswers`](#routergenerationanswers)
+</ResponseField>
+
 ### RouterQueueStatusResponse
 
 Текущее состояние одного запроса в очереди, дополненное теми же тремя URL, которые вернула отправка.
@@ -3010,6 +3152,12 @@ ID модели и данные о выставлении счетов.
   Предварительная оценка стоимости для этого запроса; присутствует при новом приёме, когда оценка стоимости включена для вызывающей стороны. Она содержит расчёт для того сегмента провайдера, к которому был закреплён этот запрос (в очереди нет цикла резервных вариантов, поэтому `fallback_provider` никогда не меняет выполняемый сегмент). Если цифру указать невозможно, поле всё равно присутствует, со значением `source: unknown`; отправка никогда не завершается ошибкой из-за оценки. Отсутствует при идемпотентном повторе (`Idempotent-Replayed: true`), поскольку исходный расчёт не сохраняется. Это оценка, а не итоговое списание и не фиксация цены: запуск списывается по тарифам, действующим на момент расчёта, а окончательным является списание, зафиксированное в записях об использовании и выставлении счетов вашего рабочего пространства.
 
   Тип: [`RouterCostEstimate`](#routercostestimate)
+</ResponseField>
+
+<ResponseField name="warnings" type="array of RouterWarning">
+  Неблокирующие примечания о том, как объединяются входы этого запроса. Пропускаются, если их нет или если проверка отключена. Запрос в любом случае ставится в очередь.
+
+  Тип: массив [`RouterWarning`](#routerwarning)
 </ResponseField>
 
 ### RouterQueueSubmitResponse
@@ -3135,4 +3283,22 @@ ID модели и данные о выставлении счетов.
   Все ошибки валидации, обнаруженные в запросе: по одной записи на каждое проблемное поле.
 
   Тип: массив из [`RouterValidationErrorDetail`](#routervalidationerrordetail)
+</ResponseField>
+
+### RouterWarning
+
+Неблокирующее примечание о принятом запросе. Оно никогда не изменяет статус ответа и никогда не повторяет значение, отправленное в запросе.
+
+**Поля**
+
+<ResponseField name="code" type="string" required>
+  Стабильный код причины, например `setting_conflict`, `inputs_conflict` или `too_few_items`. Новые коды могут добавляться, поэтому неизвестный код следует считать общим предупреждением.
+</ResponseField>
+
+<ResponseField name="field" type="string" required>
+  Поле запроса, к которому относится примечание, в виде пути, например `body.duration`.
+</ResponseField>
+
+<ResponseField name="message" type="string" required>
+  Понятное человеку пояснение. Не разбирайте его.
 </ResponseField>

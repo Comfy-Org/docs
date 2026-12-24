@@ -2,7 +2,7 @@
 title: "Comfy Router API-Referenz"
 sidebarTitle: "API-Referenz"
 description: "Alle Endpunkte, Parameter, Antworttexte und Fehlerkategorien des Comfy Router, generiert aus dem Comfy API-Vertrag."
-translationSourceHash: f351f701
+translationSourceHash: 3e2fa1a8
 translationFrom: development/comfy-router/reference.mdx
 translationBlockHashes:
   "_intro": 3f6e5d23
@@ -12,7 +12,7 @@ translationBlockHashes:
   "Pre-flight cost estimates": 4f89213b
   "Result assets": 51b99109
   "Per-model input and output schemas": 61c6bde8
-  "Schemas": 56e247b4
+  "Schemas": f6ac9856
 ---
 
 
@@ -2274,6 +2274,12 @@ Eine Vorab-Schätzung der Kosten dieses Aufrufs in US-Dollar, die vor dem Absend
   Nur vorhanden, wenn `source` `unknown` ist: `not_quotable` (der Router kann diesen Aufruf vor der Ausführung nicht bepreisen: Sein Preis hängt davon ab, was der Anbieter zurückmeldet, oder der Body begrenzt keine abgerechnete Menge), `unpriced_model` (die Tarifkarte bepreist diese Anfrage nicht), `byok` (nur beim Absenden in die Warteschlange: der Lauf verwendet Ihren eigenen Anbieterschlüssel, daher rechnet Comfy nichts dafür ab) oder `pricing_unavailable` (nur beim Absenden in die Warteschlange: die Tarifkarte konnte beim Annehmen der Anfrage nicht gelesen werden; dies ist vorübergehend, und der Lauf wird trotzdem wie üblich abgerechnet). Behandeln Sie jeden anderen Wert als `not_quotable`.
 </ResponseField>
 
+<ResponseField name="warnings" type="array of RouterWarning">
+  Nicht blockierende Hinweise dazu, wie die Eingänge dieser Anfrage kombiniert werden. Wird weggelassen, wenn keine vorhanden sind oder wenn die Prüfung deaktiviert ist. Wird nur in der Antwort der Schätzroute selbst gesetzt; ein Absenden über die Warteschlange gibt sie neben seinem `estimate` zurück.
+
+  Typ: Array von [`RouterWarning`](#routerwarning)
+</ResponseField>
+
 ### RouterErrorResponse
 
 Fehler-Body für Authentifizierung, Zugriff, Modellabfrage, Kontingent und Transportfehler des Anbieters.
@@ -2331,6 +2337,130 @@ Fehler-Body für Authentifizierung, Zugriff, Modellabfrage, Kontingent und Trans
 ### RouterErrorType
 
 Maschinenlesbare Fehlerkategorie des Routers, die auch im Header `X-Comfy-Error-Type` gesendet wird.
+
+Typ: `string`
+
+### RouterGenerationAnswers
+
+Die Fragen, die ein Aufrufer zu einer Generierung stellt, beantwortet zum Zeitpunkt dieses Abrufs.
+
+**Felder**
+
+<ResponseField name="still_running" type="boolean" required>
+  Beantwortet „Läuft es noch?“. Wahr, bis `status` `COMPLETED` ist. Falsch nach einem Abbruch, selbst wenn der Anbieter bereits gestartet ist und weiterhin berechnet.
+</ResponseField>
+
+<ResponseField name="retrievable" type="boolean" required>
+  Beantwortet „Kann ich das Ergebnis jetzt abrufen?“. Wahr, wenn das Ergebnis gespeichert ist und `response_url` es zurückgeben würde. Falsch, solange die Anfrage läuft, nach einem Fehler, der kein Ergebnis hinterlassen hat, sobald das Ergebnis abgelaufen oder gelöscht wurde (`response_url` antwortet dann mit `410`), und bei einem synchronen Lauf, dessen Ergebnis seine eigene Antwort war. Der Wert wird aus dem Datensatz der Anfrage gelesen; daher kann `response_url` im seltenen Fall, dass eine gespeicherte Datei verloren gegangen ist, immer noch `410` antworten, wenn dieser Wert wahr ist.
+</ResponseField>
+
+<ResponseField name="retry_submit" type="RouterGenerationRetrySubmit" required>
+  Beantwortet „Was passiert, wenn ich erneut absende?“. `same_key_replays`: Wenn Sie dieselbe Anfrage erneut mit ihrem ursprünglichen `Idempotency-Key` senden, wird diese Generierung zurückgegeben; ein anderer Schlüssel oder kein Schlüssel startet eine neue. `always_new_generation`: Comfy speichert keinen Schlüssel für diese Anfrage, weil keiner gesendet wurde oder er nach dem Aufbewahrungsfenster freigegeben wurde, sodass jede Übermittlung eine neue startet. `not_recorded`: ein synchroner Lauf, dessen Datensatz nicht angibt, ob er mit einem Schlüssel gesendet wurde.
+
+  Typ: [`RouterGenerationRetrySubmit`](#routergenerationretrysubmit)
+</ResponseField>
+
+<ResponseField name="retry_creates_billable_generation" type="RouterGenerationRetryBilling" required>
+  Beantwortet „Würde ein erneutes Absenden eine weitere Generierung kosten?“, und zwar für jede Möglichkeit. Wahr bedeutet, dass eine neue Generierung startet und wie jede andere abgerechnet wird.
+
+  Typ: [`RouterGenerationRetryBilling`](#routergenerationretrybilling)
+</ResponseField>
+
+<ResponseField name="charge" type="RouterGenerationChargeState" required>
+  Beantwortet „Wurde ich belastet?“. Immer vorhanden. `pending` bei jeder Anfrage, die noch läuft und nicht bereits `charged` oder `unknown` ist; `unknown` bei einer abgeschlossenen ohne Abrechnungsdatensatz.
+
+  Typ: [`RouterGenerationChargeState`](#routergenerationchargestate)
+</ResponseField>
+
+### RouterGenerationChargeState
+
+Ob die Generierung abgebucht wurde. `charged` - die Abrechnung hat die Abbuchung akzeptiert; sie ist endgültig. `not_charged` - Comfy hat nichts abgebucht, was auch einen Lauf mit dem eigenen Anbieterschlüssel des Aufrufers einschließt. `pending` - noch nicht abgerechnet; lesen Sie später erneut. `unknown` - die Abbuchung konnte nicht bestätigt werden; sie kann noch `charged` werden, daher dürfen Sie sie nicht als kostenlos interpretieren.
+
+Typ: `string`
+
+### RouterGenerationCompletionOutcome
+
+Beantwortet die Frage: „Wie ist es ausgegangen?“. `timed_out` bedeutet, dass die Anfrage über ihr Limit hinaus in der Warteschlange gewartet hat; jeder andere Fehler, einschließlich eines Anbieters, der zu lange gebraucht hat, gilt als `failed`. Der konkrete Grund ist `error_type`.
+
+Typ: `string`
+
+### RouterGenerationLifecycle
+
+Ein unabhängiger Datensatz pro Schritt einer Generierung. Jedes Feld wird geschrieben, wenn dieser Schritt stattfindet, und nie aus einem anderen abgeleitet. Ein fehlendes Feld bedeutet daher „nicht aufgezeichnet“ und nicht „nicht passiert“: Anfragen, die gestellt wurden, bevor es diese Datensätze gab, lassen einige davon vermissen, obwohl sie abgeschlossen wurden.
+
+**Felder**
+
+<ResponseField name="accepted_at" type="string">
+  Beantwortet die Frage „Hat Comfy meine Anfrage angenommen, und wann?“: wann die Anfrage angenommen wurde.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="dispatched_at" type="string">
+  Beantwortet die Frage „Wurde sie an den Modellanbieter gesendet?“: wann Comfy sich zuletzt verbindlich dazu entschieden hat, den Anbieter aufzurufen. Fehlt, solange die Anfrage in der Warteschlange wartet, und bei einer Anfrage, die endete, bevor ein Anbieter aufgerufen wurde.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completed_at" type="string">
+  Beantwortet die Frage „Wann wurde sie fertiggestellt?“: wann die Anfrage endete, ob erfolgreich oder nicht.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completion_outcome" type="RouterGenerationCompletionOutcome">
+  Beantwortet die Frage „Wie endete sie?“. `timed_out` bedeutet, dass die Anfrage über ihre Frist hinaus in der Warteschlange wartete; jeder andere Fehler, einschließlich eines Anbieters, der zu lange brauchte, ist `failed`. Der konkrete Grund ist `error_type`.
+
+  Typ: [`RouterGenerationCompletionOutcome`](#routergenerationcompletionoutcome)
+</ResponseField>
+
+<ResponseField name="stored_at" type="string">
+  Beantwortet die Frage „Hat Comfy das Ergebnis gespeichert?“: wann das Ergebnis zum ersten Mal gespeichert wurde. Es sagt nicht aus, dass das Ergebnis noch vorhanden ist; das tut `answers.retrievable`.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="delivered_at" type="string">
+  Beantwortet die Frage „Wurde mir das Ergebnis gesendet?“: wann Comfy das Ergebnis erstmals ohne Fehler an einen Aufrufer geschrieben hat. Es kann nicht zeigen, dass der Aufrufer es erhalten hat.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="collected_at" type="string">
+  Beantwortet die Frage „Hat das Ergebnis jemand abgeholt?“: wann das Ergebnis zum ersten Mal von `response_url` dieser Anfrage abgerufen wurde. Fehlt bei einem synchronen Lauf immer.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="charged_at" type="string">
+  Beantwortet die Frage „Wann wurde ich belastet?“: wann die Abrechnung die Abbuchung angenommen hat. Nur vorhanden, wenn `charge_state` den Wert `charged` hat.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="charge_state" type="RouterGenerationChargeState">
+  Was die Abrechnung bisher aufgezeichnet hat. Fehlt, wenn noch nichts aufgezeichnet wurde; `answers.charge` macht daraus eine Antwort, die immer vorhanden ist.
+
+  Typ: [`RouterGenerationChargeState`](#routergenerationchargestate)
+</ResponseField>
+
+### RouterGenerationRetryBilling
+
+Beantwortet die Frage „Würde eine erneute Übermittlung eine weitere Generierung kosten?“, und zwar für jede Möglichkeit, dies zu tun. Wahr bedeutet, dass eine neue Generierung startet und wie jede andere abgerechnet wird.
+
+**Felder**
+
+<ResponseField name="same_idempotency_key" type="boolean">
+  Für dieselbe Anfrage, die erneut mit ihrem ursprünglichen `Idempotency-Key` gesendet wird. Fehlt, wenn `retry_submit` `not_recorded` ist.
+</ResponseField>
+
+<ResponseField name="new_idempotency_key" type="boolean" required>
+  Für eine Übermittlung mit einem anderen `Idempotency-Key` oder ohne einen solchen. Immer wahr.
+</ResponseField>
+
+### RouterGenerationRetrySubmit
+
+Beantwortet die Frage „Was passiert, wenn Sie erneut absenden?“. `same_key_replays`: Wenn Sie dieselbe Anfrage erneut mit ihrem ursprünglichen `Idempotency-Key` senden, wird diese Generierung zurückgegeben; ein anderer Schlüssel oder kein Schlüssel startet eine neue. `always_new_generation`: Comfy hat keinen Schlüssel für diese Anfrage, weil keiner gesendet wurde oder er nach Ablauf des Aufbewahrungsfensters freigegeben wurde, sodass jedes Absenden eine neue startet. `not_recorded`: ein synchroner Lauf, dessen Aufzeichnung nicht angibt, ob er mit einem Schlüssel gesendet wurde.
 
 Typ: `string`
 
@@ -2907,6 +3037,18 @@ Die Hälfte von `RouterQueueStatusResponse`, die nicht der URL-Block ist: die Id
   Typ: Array aus [`RouterAsset`](#routerasset)
 </ResponseField>
 
+<ResponseField name="lifecycle" type="RouterGenerationLifecycle">
+  Wann jeder Schritt dieser Generierung aufgezeichnet wurde. Nur beim Status-Abruf vorhanden und nur dort, wo es für den Workspace des Aufrufers aktiviert ist; überall sonst nicht vorhanden, nicht null.
+
+  Typ: [`RouterGenerationLifecycle`](#routergenerationlifecycle)
+</ResponseField>
+
+<ResponseField name="answers" type="RouterGenerationAnswers">
+  Direkte Antworten auf die Fragen eines Aufrufers zu einer Generierung: Läuft sie noch, kann das Ergebnis abgerufen werden, ist es sicher, erneut abzusenden, und wurde sie berechnet. Genau dann vorhanden, wenn auch `lifecycle` vorhanden ist.
+
+  Typ: [`RouterGenerationAnswers`](#routergenerationanswers)
+</ResponseField>
+
 ### RouterQueueStatusResponse
 
 Der aktuelle Zustand einer Anfrage in der Warteschlange, zusammengesetzt mit denselben drei URLs, die bei der Übermittlung zurückgegeben wurden.
@@ -2943,6 +3085,12 @@ Die Hälfte von `RouterQueueSubmitResponse`, die nicht der URL-Block ist: die Id
   Die Vorab-Kostenschätzung für diese Anfrage, vorhanden bei einer neuen Annahme, wenn die Kostenschätzung für den Aufrufer aktiviert ist. Sie nennt den Anbieterzweig, an den diese Anfrage angeheftet war (die Warteschlange hat keine Fallback-Schleife, daher ändert `fallback_provider` niemals den ausgeführten Zweig). Wenn keine Zahl angegeben werden kann, ist sie dennoch vorhanden, mit `source: unknown`; die Übermittlung schlägt niemals wegen der Schätzung fehl. Bei einer idempotenten Wiederholung (`Idempotent-Replayed: true`) wird sie weggelassen, weil das ursprüngliche Angebot nicht gespeichert wird. Sie ist eine Schätzung, nicht die endgültige Abbuchung und keine Preisgarantie: Der Lauf wird zu den Sätzen abgerechnet, die zum Zeitpunkt der Abrechnung gelten, und die abgerechnete Abbuchung in den Nutzungs- und Abrechnungsdaten Ihres Workspaces ist endgültig.
 
   Typ: [`RouterCostEstimate`](#routercostestimate)
+</ResponseField>
+
+<ResponseField name="warnings" type="array of RouterWarning">
+  Nicht blockierende Hinweise dazu, wie die Eingänge dieser Anfrage kombiniert werden. Entfällt, wenn keine vorhanden sind oder wenn die Prüfung deaktiviert ist. Die Anfrage wird in beiden Fällen in die Warteschlange gestellt.
+
+  Typ: Array von [`RouterWarning`](#routerwarning)
 </ResponseField>
 
 ### RouterQueueSubmitResponse
@@ -3068,4 +3216,22 @@ Der Body des Validierungsfehlers `422`. Die Kategorie lesen Sie in `X-Comfy-Erro
   Jeder bei der Anfrage gefundene Validierungsfehler, ein Eintrag pro fehlerhaftem Feld.
 
   Typ: Array von [`RouterValidationErrorDetail`](#routervalidationerrordetail)
+</ResponseField>
+
+### RouterWarning
+
+Ein nicht blockierender Hinweis zu einer akzeptierten Anfrage. Er ändert nie den Antwortstatus und wiederholt nie einen Wert, den die Anfrage gesendet hat.
+
+**Felder**
+
+<ResponseField name="code" type="string" required>
+  Ein stabiler Grundcode, wie `setting_conflict`, `inputs_conflict` oder `too_few_items`. Neue Codes können hinzugefügt werden; behandeln Sie einen unbekannten Code daher als allgemeine Warnung.
+</ResponseField>
+
+<ResponseField name="field" type="string" required>
+  Das Anfragefeld, auf das sich der Hinweis bezieht, als Pfad wie `body.duration`.
+</ResponseField>
+
+<ResponseField name="message" type="string" required>
+  Eine für Menschen lesbare Erklärung. Parsen Sie sie nicht.
 </ResponseField>

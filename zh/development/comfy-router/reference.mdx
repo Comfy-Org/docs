@@ -2,7 +2,7 @@
 title: "Comfy Router API 参考"
 description: "每个 Comfy Router 端点、参数、响应体和错误分类，均由 Comfy API 契约生成。"
 sidebarTitle: "API 参考"
-translationSourceHash: f351f701
+translationSourceHash: 3e2fa1a8
 translationFrom: development/comfy-router/reference.mdx
 translationBlockHashes:
   "_intro": 3f6e5d23
@@ -12,7 +12,7 @@ translationBlockHashes:
   "Pre-flight cost estimates": 4f89213b
   "Result assets": 51b99109
   "Per-model input and output schemas": 61c6bde8
-  "Schemas": 56e247b4
+  "Schemas": f6ac9856
 ---
 
 
@@ -2272,6 +2272,12 @@ Kling 4.0 文生视频生成的请求体。`settings.duration` 和 `settings.res
   仅当 `source` 为 `unknown` 时出现：`not_quotable`（Router 无法在调用运行前为此调用定价：其价格取决于提供商返回的报告，或者请求体未限定计费数量）、`unpriced_model`（价目表未对此请求定价）、`byok`（仅限排队提交：该运行使用你自己的提供商密钥，因此 Comfy 不为其计费），或 `pricing_unavailable`（仅限排队提交：请求被准入时无法读取价目表；这是暂时性的，该运行仍会照常计费）。任何其他值都请按 `not_quotable` 处理。
 </ResponseField>
 
+<ResponseField name="warnings" type="array of RouterWarning">
+  关于此请求的输入如何组合的非阻断性说明。没有任何说明或检查关闭时省略。仅设置在 estimate 路由自身的响应中；排队提交会在其 `estimate` 旁返回这些说明。
+
+  类型：[`RouterWarning`](#routerwarning) 数组
+</ResponseField>
+
 ### RouterErrorResponse
 
 用于身份验证、访问、模型查找、配额和提供商传输失败的错误响应体。
@@ -2329,6 +2335,130 @@ Kling 4.0 文生视频生成的请求体。`settings.duration` 和 `settings.res
 ### RouterErrorType
 
 机器可读的 Router 错误类别，同时也会在 `X-Comfy-Error-Type` 响应头中发送。
+
+类型：`string`
+
+### RouterGenerationAnswers
+
+调用方就一次生成提出的问题，答案以本次读取时的状态为准。
+
+**字段**
+
+<ResponseField name="still_running" type="boolean" required>
+  回答“它还在运行吗？”。在 `status` 为 `COMPLETED` 之前为“是”。取消后为“否”，即使提供商已经开始执行并仍会计费。
+</ResponseField>
+
+<ResponseField name="retrievable" type="boolean" required>
+  回答“我现在能获取结果吗？”。当结果已存储且 `response_url` 会返回该结果时为“是”。在请求运行期间、在未留下结果的失败之后、在结果过期或被清除之后（此时 `response_url` 会返回 `410`），以及在同步运行中（其结果就是它自身的响应），为“否”。该答案取自请求的记录，因此在已存储文件丢失的罕见情况下，即使此项为“是”，`response_url` 仍可能返回 `410`。
+</ResponseField>
+
+<ResponseField name="retry_submit" type="RouterGenerationRetrySubmit" required>
+  回答“如果再次提交会发生什么？”。`same_key_replays` - 使用原始 `Idempotency-Key` 再次发送同一请求会返回本次生成；使用不同的键或不带键则会开始一次新的生成。`always_new_generation` - Comfy 未保存该请求的键，因为未发送键，或者该键在保留窗口之后已被释放，因此任何提交都会开始一次新的生成。`not_recorded` - 一次同步运行，其记录未说明发送时是否带有键。
+
+  类型：[`RouterGenerationRetrySubmit`](#routergenerationretrysubmit)
+</ResponseField>
+
+<ResponseField name="retry_creates_billable_generation" type="RouterGenerationRetryBilling" required>
+  针对每种再次提交的方式，回答“再次提交会不会让我再支付一次生成费用？”。“是”表示会启动一次新的生成，并像其他任何生成一样计费。
+
+  类型：[`RouterGenerationRetryBilling`](#routergenerationretrybilling)
+</ResponseField>
+
+<ResponseField name="charge" type="RouterGenerationChargeState" required>
+  回答“我是否已被计费？”。始终存在。任何仍在运行且尚未处于 `charged` 或 `unknown` 的请求为 `pending`；已完成但没有计费记录的请求为 `unknown`。
+
+  类型：[`RouterGenerationChargeState`](#routergenerationchargestate)
+</ResponseField>
+
+### RouterGenerationChargeState
+
+该次生成是否已扣费。`charged`：计费方已接受扣费，此状态为最终结果。`not_charged`：Comfy 未收取任何费用，其中包括使用调用方自己的提供商密钥进行的运行。`pending`：尚未结算，请稍后再次读取。`unknown`：无法确认扣费情况，之后仍可能变为 `charged`，因此不要将其理解为免费。
+
+类型：`string`
+
+### RouterGenerationCompletionOutcome
+
+回答“它是如何结束的？”。`timed_out` 表示请求在队列中等待超过了其限制时间；其他所有失败，包括提供商耗时过长，都是 `failed`。具体原因见 `error_type`。
+
+类型：`string`
+
+### RouterGenerationLifecycle
+
+生成过程中的每个步骤对应一条独立记录。每个字段会在该步骤发生时写入，绝不会根据其他字段推算，因此字段缺失表示“未记录”，而不是“未发生”：在这些记录出现之前发出的请求即使已经完成，也可能缺少其中某些字段。
+
+**字段**
+
+<ResponseField name="accepted_at" type="string">
+  回答“Comfy 是否接收了我的请求，以及在何时接收？”：请求被接受的时间。
+
+  date-time
+</ResponseField>
+
+<ResponseField name="dispatched_at" type="string">
+  回答“是否已发送给模型提供商？”：Comfy 最近一次确定调用提供商的时间。请求在队列中等待时缺失，在任何提供商被调用之前就已结束的请求也缺失。
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completed_at" type="string">
+  回答“何时结束？”：请求结束的时间，无论成功与否。
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completion_outcome" type="RouterGenerationCompletionOutcome">
+  回答“如何结束？”。`timed_out` 表示请求在队列中等待超过时限；其他所有失败，包括提供商耗时过长，均为 `failed`。具体原因见 `error_type`。
+
+  类型：[`RouterGenerationCompletionOutcome`](#routergenerationcompletionoutcome)
+</ResponseField>
+
+<ResponseField name="stored_at" type="string">
+  回答“Comfy 是否已保存结果？”：结果首次存储的时间。这不表示结果仍被保留；`answers.retrievable` 才表示这一点。
+
+  date-time
+</ResponseField>
+
+<ResponseField name="delivered_at" type="string">
+  回答“结果是否已发送给我？”：Comfy 首次将结果无错误地写完给调用方的时间。它不能表明调用方已收到。
+
+  date-time
+</ResponseField>
+
+<ResponseField name="collected_at" type="string">
+  回答“是否有人取走了结果？”：首次从该请求的 `response_url` 收集结果的时间。同步运行中始终缺失。
+
+  date-time
+</ResponseField>
+
+<ResponseField name="charged_at" type="string">
+  回答“我何时被扣费？”：计费接受扣费的时间。仅当 `charge_state` 为 `charged` 时存在。
+
+  date-time
+</ResponseField>
+
+<ResponseField name="charge_state" type="RouterGenerationChargeState">
+  计费目前已记录的状态。尚未记录任何内容时缺失；`answers.charge` 会将其转换为始终存在的答案。
+
+  类型：[`RouterGenerationChargeState`](#routergenerationchargestate)
+</ResponseField>
+
+### RouterGenerationRetryBilling
+
+回答“再次提交是否会让我再支付一次生成费用？”，并针对每种提交方式说明。“是”表示会开始新的生成，并像其他任何生成一样计费。
+
+**字段**
+
+<ResponseField name="same_idempotency_key" type="boolean">
+  针对使用原始 `Idempotency-Key` 再次发送的同一请求。当 `retry_submit` 为 `not_recorded` 时不存在。
+</ResponseField>
+
+<ResponseField name="new_idempotency_key" type="boolean" required>
+  针对使用不同 `Idempotency-Key` 或未提供 `Idempotency-Key` 的提交。始终为“是”。
+</ResponseField>
+
+### RouterGenerationRetrySubmit
+
+回答“如果再次提交会发生什么？”。`same_key_replays`：使用原始 `Idempotency-Key` 再次发送同一请求会返回此生成；使用不同的键或未提供键，则会启动新的生成。`always_new_generation`：Comfy 没有为此请求保存任何键，因为未发送键，或者键在保留窗口之后已被释放，因此任何提交都会启动新的生成。`not_recorded`：同步运行，其记录不会说明是否随键发送。
 
 类型：`string`
 
@@ -2905,6 +3035,18 @@ Kling 自身的错误响应体。当原生调用到达 Kling 后，会按 Kling 
   类型：由 [`RouterAsset`](#routerasset) 组成的数组
 </ResponseField>
 
+<ResponseField name="lifecycle" type="RouterGenerationLifecycle">
+  记录本次生成各步骤的时间。仅在状态读取时出现，且仅在调用方的工作区启用了该功能时出现；在其他所有情况下均不存在，而不是 null。
+
+  类型：[`RouterGenerationLifecycle`](#routergenerationlifecycle)
+</ResponseField>
+
+<ResponseField name="answers" type="RouterGenerationAnswers">
+  直接回答调用方关于某次生成的问题：它是否仍在运行、能否获取结果、是否可以安全地再次提交，以及是否已计费。仅当 `lifecycle` 存在时才会出现。
+
+  类型：[`RouterGenerationAnswers`](#routergenerationanswers)
+</ResponseField>
+
 ### RouterQueueStatusResponse
 
 一个排队请求的当前状态，并组合了提交时返回的相同三个 URL。
@@ -2941,6 +3083,12 @@ Kling 自身的错误响应体。当原生调用到达 Kling 后，会按 Kling 
   此请求的预检成本估算；当调用方启用了成本估算时，新准入请求会包含该字段。它报出此请求所顶固的提供商路径（队列没有回退循环，因此 `fallback_provider` 绝不会改变实际运行的路径）。当无法给出数字时，该字段仍然存在，值为 `source: unknown`；提交绝不会因估算而失败。在幂等重放（`Idempotent-Replayed: true`）中省略，因为原始报价不会被存储。它是估算值，不是最终费用，也不是价格锁定：运行按计费时生效的费率收费，而工作区用量和账单记录中的结算费用才是最终结果。
 
   类型：[`RouterCostEstimate`](#routercostestimate)
+</ResponseField>
+
+<ResponseField name="warnings" type="array of RouterWarning">
+  关于此请求的输入如何组合的非阻塞性提示。没有此类提示或检查关闭时省略。无论哪种情况，请求都会被排队。
+
+  类型：由 [`RouterWarning`](#routerwarning) 组成的数组
 </ResponseField>
 
 ### RouterQueueSubmitResponse
@@ -3066,4 +3214,22 @@ Type: `object`
   请求中发现的每个验证失败项，每个有问题的字段对应一条记录。
 
   类型：数组，元素为 [`RouterValidationErrorDetail`](#routervalidationerrordetail)
+</ResponseField>
+
+### RouterWarning
+
+关于已接受请求的非阻塞性提示。它从不更改响应状态，也从不重复请求发送的值。
+
+**字段**
+
+<ResponseField name="code" type="string" required>
+  稳定的原因代码，例如 `setting_conflict`、`inputs_conflict` 或 `too_few_items`。可能会新增代码，因此请将未知代码视为通用警告。
+</ResponseField>
+
+<ResponseField name="field" type="string" required>
+  该提示涉及的请求字段，以路径表示，例如 `body.duration`。
+</ResponseField>
+
+<ResponseField name="message" type="string" required>
+  人类可读的说明。请勿解析它。
 </ResponseField>

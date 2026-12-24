@@ -2,7 +2,7 @@
 title: "Comfy Router API リファレンス"
 description: "Comfy API 契約から生成済みの、Comfy Router のすべてのエンドポイント、パラメータ、レスポンスボディ、エラーバケット。"
 sidebarTitle: "API リファレンス"
-translationSourceHash: f351f701
+translationSourceHash: 3e2fa1a8
 translationFrom: development/comfy-router/reference.mdx
 translationBlockHashes:
   "_intro": 3f6e5d23
@@ -12,7 +12,7 @@ translationBlockHashes:
   "Pre-flight cost estimates": 4f89213b
   "Result assets": 51b99109
   "Per-model input and output schemas": 61c6bde8
-  "Schemas": 56e247b4
+  "Schemas": f6ac9856
 ---
 
 
@@ -2272,6 +2272,12 @@ Kling 4.0 のテキストから動画への生成用リクエストボディで�
   `source` が `unknown` の場合にのみ存在します。`not_quotable`（Router は実行前にこの呼び出しの価格を算出できません。料金はプロバイダーが返す内容に依存するか、リクエストボディが課金対象の数量を限定していないためです）、`unpriced_model`（レートカードにこのリクエストの価格がありません）、`byok`（キュー中の送信のみ: 実行ではユーザー自身のプロバイダーキーが使用されるため、Comfy はその分の課金を行いません）、`pricing_unavailable`（キュー中の送信のみ: リクエスト受け入れ時にレートカードを読み取れませんでした。これは一時的なもので、実行は通常どおり課金されます）。その他の値はすべて `not_quotable` として扱ってください。
 </ResponseField>
 
+<ResponseField name="warnings" type="array of RouterWarning">
+  このリクエストの入力がどのように結合されるかに関する非ブロッキングの注記。該当する注記がない場合、またはチェックがオフの場合、省略されます。estimate ルート自体のレスポンスにのみ設定されます。キュー中の送信では、その `estimate` と並べて返されます。
+
+  型: [`RouterWarning`](#routerwarning) の配列
+</ResponseField>
+
 ### RouterErrorResponse
 
 認証、アクセス、モデル検索、クォータ、プロバイダーのトランスポート失敗に対するエラーボディ。
@@ -2329,6 +2335,129 @@ Kling 4.0 のテキストから動画への生成用リクエストボディで�
 ### RouterErrorType
 
 機械可読な Router エラーカテゴリ。`X-Comfy-Error-Type` ヘッダーでも送信されます。
+
+型: `string`
+
+### RouterGenerationAnswers
+
+呼び出し元が 1 回の生成について尋ねる質問に、この読み取り時点の状態で答えるものです。
+
+**フィールド**
+
+<ResponseField name="still_running" type="boolean" required>
+  「まだ実行中か？」に答えます。`status` が `COMPLETED` になるまで true です。キャンセル後は false です。プロバイダーがすでに開始していて課金される場合でも同様です。
+</ResponseField>
+
+<ResponseField name="retrievable" type="boolean" required>
+  「今すぐ結果を取得できるか？」に答えます。結果が保存されており、`response_url` がそれを返す場合は true です。リクエストの実行中、結果を残さずに失敗した後、結果が期限切れまたは消去された後（その場合 `response_url` は `410` を返します）、および同期実行（結果がその応答自体であったもの）では false です。リクエストのレコードから読み取られるため、保存済みファイルが失われたまれなケースでは、この値が true でも `response_url` が `410` を返すことがあります。
+</ResponseField>
+
+<ResponseField name="retry_submit" type="RouterGenerationRetrySubmit" required>
+  「もう一度送信するとどうなるか？」に答えます。`same_key_replays`: 同じリクエストを元の `Idempotency-Key` で再送信すると、この生成が返されます。別のキーまたはキーなしの場合は、新しい生成が開始されます。`always_new_generation`: キーが送信されなかったか、保持ウィンドウの経過後に解放されたため、Comfy はこのリクエストのキーを保持していません。そのため、どの送信でも新しい生成が開始されます。`not_recorded`: 同期実行であり、そのレコードにはキー付きで送信されたかどうかが記載されていません。
+
+  型: [`RouterGenerationRetrySubmit`](#routergenerationretrysubmit)
+</ResponseField>
+
+<ResponseField name="retry_creates_billable_generation" type="RouterGenerationRetryBilling" required>
+  「もう一度送信すると、別の生成の料金が発生するか？」に、送信方法ごとに答えます。true は、新しい生成が開始され、ほかの生成と同様に課金されることを意味します。
+
+  型: [`RouterGenerationRetryBilling`](#routergenerationretrybilling)
+</ResponseField>
+
+<ResponseField name="charge" type="RouterGenerationChargeState" required>
+  「課金されましたか？」に答えます。常に含まれます。まだ実行中で、すでに `charged` または `unknown` になっていないリクエストでは `pending` です。完了済みで課金レコードがない場合は `unknown` です。
+
+  型: [`RouterGenerationChargeState`](#routergenerationchargestate)
+</ResponseField>
+
+### RouterGenerationChargeState
+
+生成に課金されたかどうか。`charged` - 請求が課金を受け入れ、確定しています。`not_charged` - Comfy は一切課金しません。これには呼び出し元自身のプロバイダーキーでの実行も含まれます。`pending` - まだ決済されていません。後で再度読み取ってください。`unknown` - 課金を確認できませんでした。後で `charged` になる可能性があるため、無料と解釈しないでください。
+
+型: `string`
+
+### RouterGenerationCompletionOutcome
+
+「どのように終了したか」に答えます。`timed_out` は、リクエストがキュー内で制限時間を超えて待機したことを意味します。プロバイダーが応答に時間がかかりすぎた場合を含め、それ以外の失敗はすべて `failed` です。具体的な理由は `error_type` です。
+
+型: `string`
+
+### RouterGenerationLifecycle
+
+生成の各ステップにつき1件の独立した記録。各フィールドはそのステップが発生したときに書き込まれ、他のフィールドから算出されることはない。そのため、フィールドが存在しない場合は「発生しなかった」ではなく「記録されていない」を意味する。これらの記録が存在する前に作成されたリクエストでは、完了していても一部のフィールドが欠けている。
+
+**フィールド**
+
+<ResponseField name="accepted_at" type="string">
+  「Comfy はリクエストを受け付けたか、そしていつ受け付けたか」に答える。リクエストが受け付けられた日時。
+
+  date-time
+</ResponseField>
+
+<ResponseField name="dispatched_at" type="string">
+  「モデルプロバイダーに送信されたか」に答える。Comfy がプロバイダーを呼び出すことを最後に確定した日時。リクエストがキューで待機している間、およびプロバイダーが呼び出される前に終了したリクエストでは存在しない。
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completed_at" type="string">
+  「いつ完了したか」に答える。リクエストが終了した日時。成功したかどうかは問わない。
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completion_outcome" type="RouterGenerationCompletionOutcome">
+  「どのように終了したか」に答える。`timed_out` はリクエストが上限を超えてキューで待機したことを意味する。プロバイダーが時間がかかりすぎた場合を含むその他の失敗はすべて `failed` となる。具体的な理由は `error_type`。
+
+  型: [`RouterGenerationCompletionOutcome`](#routergenerationcompletionoutcome)
+</ResponseField>
+
+<ResponseField name="stored_at" type="string">
+  「Comfy は結果を保存したか」に答える。結果が最初に保存された日時。結果が現在も保持されているかは示さない。それは `answers.retrievable` が示す。
+
+  date-time
+</ResponseField>
+
+<ResponseField name="delivered_at" type="string">
+  「結果は自分に送信されたか」に答える。Comfy がエラーなしで呼び出し元への結果の書き込みを最初に完了した日時。呼び出し元が実際に受け取ったかは示せない。
+
+  date-time
+</ResponseField>
+
+<ResponseField name="collected_at" type="string">
+  「誰かが結果を取得したか」に答える。このリクエストの `response_url` から結果が最初に取得された日時。同期実行では常に存在しない。
+
+  date-time
+</ResponseField>
+
+<ResponseField name="charged_at" type="string">
+  「いつ課金されたか」に答える。請求がこの課金を受け付けた日時。`charge_state` が `charged` の場合にのみ存在する。
+
+  date-time
+</ResponseField>
+
+<ResponseField name="charge_state" type="RouterGenerationChargeState">
+  これまでに請求が記録した内容。まだ何も記録されていない場合は存在しない。`answers.charge` が、常に存在する回答へと変換する。
+
+  型: [`RouterGenerationChargeState`](#routergenerationchargestate)
+</ResponseField>
+### RouterGenerationRetryBilling
+
+「もう一度送信すると別の generation が課金されるか」を、それぞれの方法について答えます。True は新しい generation が開始され、他の場合と同じように課金されることを意味します。
+
+**フィールド**
+
+<ResponseField name="same_idempotency_key" type="boolean">
+  元の `Idempotency-Key` で同じリクエストを再送信した場合。`retry_submit` が `not_recorded` の場合は存在しません。
+</ResponseField>
+
+<ResponseField name="new_idempotency_key" type="boolean" required>
+  異なる `Idempotency-Key` で、またはキーなしで送信する場合。常に true です。
+</ResponseField>
+
+### RouterGenerationRetrySubmit
+
+「もう一度送信するとどうなるか」に答えます。`same_key_replays` - 同じリクエストを元の `Idempotency-Key` で再送すると、この生成が返されます。別のキー、またはキーなしで送信すると、新しい生成が開始されます。`always_new_generation` - Comfy はこのリクエストのキーを保持していません。キーが送信されなかったか、保持ウィンドウの経過後に解放されたためであり、どの送信でも新しい生成が開始されます。`not_recorded` - 同期実行であり、その記録にはキー付きで送信されたかどうかが記載されていません。
 
 型: `string`
 
@@ -2905,6 +3034,18 @@ Kling 自身のエラーボディです。ネイティブ呼び出しが Kling �
   型: [`RouterAsset`](#routerasset) の配列
 </ResponseField>
 
+<ResponseField name="lifecycle" type="RouterGenerationLifecycle">
+  この生成の各ステップが記録された日時。ステータス読み取り時にのみ存在し、呼び出し元のワークスペースで有効になっている場合に限り含まれます。それ以外の場所では null ではなく欠落しています。
+
+  型: [`RouterGenerationLifecycle`](#routergenerationlifecycle)
+</ResponseField>
+
+<ResponseField name="answers" type="RouterGenerationAnswers">
+  生成について呼び出し元が尋ねる内容への直接的な回答: まだ実行中か、結果を取得できるか、再度送信しても安全か、課金されたか。`lifecycle` が存在する場合にのみ存在します。
+
+  型: [`RouterGenerationAnswers`](#routergenerationanswers)
+</ResponseField>
+
 ### RouterQueueStatusResponse
 
 キュー中の1件のリクエストの現在の状態を、送信時に返された同じ3つのURLと組み合わせたものです。
@@ -2941,6 +3082,12 @@ Kling 自身のエラーボディです。ネイティブ呼び出しが Kling �
   このリクエストの事前コスト見積もり。呼び出し元でコスト見積もりが有効な場合、新規受け入れ時に含まれます。このリクエストがピン留めされたプロバイダーレッグの見積もりを示します（キューにはフォールバックループがないため、`fallback_provider` が実行されるレッグを変えることはありません）。数値を出せない場合でも `source: unknown` として存在します。見積もりが理由で送信が失敗することはありません。冪等なリプレイ（`Idempotent-Replayed: true`）では、オリジナルの見積もりが保存されていないため省略されます。これは見積もりであり、最終料金でも価格固定でもありません。実行は評価時の有効な料金で課金され、ワークスペースの使用量と請求記録に確定した料金が最終的な金額です。
 
   型: [`RouterCostEstimate`](#routercostestimate)
+</ResponseField>
+
+<ResponseField name="warnings" type="array of RouterWarning">
+  このリクエストの入力がどのように結合するかについての非ブロッキングな注意事項。該当がない場合、またはチェックがオフの場合は省略されます。いずれの場合もリクエストはキューに入ります。
+
+  型: [`RouterWarning`](#routerwarning) の配列
 </ResponseField>
 
 ### RouterQueueSubmitResponse
@@ -3066,4 +3213,22 @@ Kling 自身のエラーボディです。ネイティブ呼び出しが Kling �
   リクエストで見つかったすべての検証失敗。問題のあるフィールドごとに 1 件のエントリです。
 
   型: [`RouterValidationErrorDetail`](#routervalidationerrordetail) の配列
+</ResponseField>
+
+### RouterWarning
+
+受け入れられたリクエストに関する非ブロッキングの注記です。レスポンスステータスを変更することはなく、リクエストが送信した値を繰り返すこともありません。
+
+**フィールド**
+
+<ResponseField name="code" type="string" required>
+  安定した理由コードです。例えば `setting_conflict`、`inputs_conflict`、`too_few_items` などがあります。新しいコードが追加される可能性があるため、不明なコードは汎用の警告として扱ってください。
+</ResponseField>
+
+<ResponseField name="field" type="string" required>
+  この注記が対象とするリクエストフィールドを、`body.duration` のようなパスで表します。
+</ResponseField>
+
+<ResponseField name="message" type="string" required>
+  人間が読める説明です。パースしないでください。
 </ResponseField>
