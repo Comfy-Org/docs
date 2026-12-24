@@ -2,13 +2,13 @@
 title: "Comfy Router 错误与重试"
 sidebarTitle: "错误与重试"
 description: "了解 Comfy Router 的错误响应与验证详情，使用相同的 Idempotency-Key 重试，并在超时之后恢复。"
-translationSourceHash: 2b06a13c
+translationSourceHash: 3b58ad9a
 translationFrom: development/comfy-router/errors.mdx
 translationBlockHashes:
   "_intro": 8a3c6a26
   "Read an error response": 9946c264
-  "Decide whether to retry": 101d8978
-  "Fix authentication and access errors": a9b2226a
+  "Decide whether to retry": 342e204c
+  "Fix authentication and access errors": 21952710
   "Handle content policy refusals": ba761f15
   "Fix validation errors": 44c6673c
   "Retry safely": 8c4ebf0f
@@ -16,6 +16,7 @@ translationBlockHashes:
   "Handle rate and concurrency limits": 649bca07
   "Next": 6b763cc3
 ---
+
 
 当 Router 调用失败时，响应会告诉你失败的原因以及重试能否成功：HTTP 状态码、`X-Comfy-Error-Type` 头中的错误分类，以及 `X-Comfy-Request-Id` 中的请求 ID。重试还可能启动并计费第二次生成，因此如何重试与是否重试同样重要。请先阅读错误，查看下表中的错误分类，然后仅当该分类表明重试有帮助时，才使用相同的 `Idempotency-Key` 重试。
 
@@ -73,73 +74,74 @@ Router 可能会新增错误分类。在决定如何处理时，请将无法识�
 
 ## 决定是否重试
 
-每个分桶都会告诉你同一个请求稍后能否成功。在 `X-Comfy-Error-Type` 中找到对应的分桶，然后按照该行操作。“同一密钥”指你在失败调用中发送的 `Idempotency-Key`。
+每个分类都会告诉你同一请求之后是否可能成功。在 `X-Comfy-Error-Type` 中找到该分类，然后按照对应行操作。“同一密钥”是指失败调用时发送的 `Idempotency-Key`。
 
-| 分桶 | 状态码 | 是否重试？ | 该怎么做 |
+| 分类 | 状态 | 重试？ | 操作 |
 | --- | --- | --- | --- |
-| `invalid_input` | `400`、`413`、`422` 或 `409` | 否 | 修正请求。遇到 `409` 时，请阅读[同密钥重试的答复](#解读同-key-重试的返回结果)。 |
-| `content_policy_violation` | `400` | 不能用相同的输入重试 | 更改提示词或输入。参见[内容策略拒绝](#处理内容政策拒绝)。 |
-| `unauthorized` | `401` | 否 | 发送有效的 Comfy API 密钥。参见[身份验证错误](#修复认证和访问错误)。 |
-| `byok_credential_rejected` | `401` | 否 | 修正为此外部提供商存储的提供商密钥。 |
-| `insufficient_credits` | `402` | 添加积分之后 | 添加积分，然后用同一密钥再次发送。 |
-| `budget_exceeded` | `402` | 预算重置或提高之后 | 等待 `budget.resets_at` 中的重置时间，或提高预算。 |
+| `invalid_input` | `400`、`413`、`422` 或 `409` | 否 | 修复请求。遇到 `409` 时，查看[同一密钥重试的结果](#retry-outcomes)。 |
+| `content_policy_violation` | `400` | 不能使用相同输入 | 更改提示词或输入。请参阅[内容策略拒绝](#处理内容政策拒绝)。 |
+| `unauthorized` | `401` | 否 | 发送有效的 Comfy API 密钥。请参阅[身份验证错误](#修复认证和访问错误)。 |
+| `byok_credential_rejected` | `401` | 否 | 修复为此提供商存储的提供商密钥。 |
+| `insufficient_credits` | `402` | 添加积分后 | 添加积分，然后再次发送同一密钥。 |
+| `budget_exceeded` | `402` | 预算重置或提高后 | 等待 `budget.resets_at` 中的重置时间，或提高预算。 |
 | `forbidden` | `403` | 否 | 你的账户或工作区可能无法使用此模型或提供商。 |
-| `not_enabled` | `403` | 否 | 阅读 `detail` 了解原因。 |
-| `persist_outputs_forbidden` | `403` | 否 | 去掉 `persist_outputs` 后重新提交。 |
-| `model_not_found` | `404` | 否 | 修正模型 ID。`detail` 最多会建议三个模型，或给出已退役模型的替代者。 |
+| `not_enabled` | `403` | 否 | 查看 `detail` 了解原因。 |
+| `persist_outputs_forbidden` | `403` | 否 | 不使用 `persist_outputs` 重新提交。 |
+| `persist_outputs_save_failed` | 无：仅在查询时出现 | 否 | 从原始响应下载输出。不要再运行该请求。 |
+| `model_not_found` | `404` | 否 | 修复模型 ID。`detail` 最多会建议三个模型，或指出已停用模型的继任者。 |
 | `request_not_found` | `404` | 否 | 检查 `request_id` 和 URL 中的模型。 |
 | `cancelled` | `409` | 否 | 提交新请求。 |
 | `result_expired` | `410` | 否 | 提交新请求。 |
-| `concurrency_limit_exceeded` | `429` 或 `409` | 是 | 遇到 `429` 时，等你的某个调用完成后再重试。遇到 `409` 时，等待 `Retry-After` 并发送同一密钥。 |
+| `concurrency_limit_exceeded` | `429` 或 `409` | 是 | 遇到 `429` 时，等你的某个调用完成后重试。遇到 `409` 时，等待 `Retry-After` 并发送同一密钥。 |
 | `rate_limited` | `429` | 是 | 等待 `Retry-After` 秒。 |
-| `queue_backlog_full` | `429` | 是 | 等部分排队请求完成后再次提交。 |
-| `internal_error` | `500` | 是 | 使用同一密钥重试。保留请求 ID 以便联系支持。 |
-| `provider_error` | `502` | 阅读 `detail` | 如果带有 `Retry-After`，在等待后发送同一密钥以收取生成结果。 |
-| `no_output` | `502` | 是 | `detail` 会说明应发送同一密钥还是新密钥。 |
+| `queue_backlog_full` | `429` | 是 | 等你的部分排队请求完成后再次提交。 |
+| `internal_error` | `500` | 是 | 使用同一密钥重试。保留请求 ID 供支持团队使用。 |
+| `provider_error` | `502` | 查看 `detail` | 如果有 `Retry-After`，等待结束后发送同一密钥以获取生成结果。 |
+| `no_output` | `502` | 是 | `detail` 会说明是发送同一密钥还是新密钥。 |
 | `budget_check_unavailable` | `503` | 是 | 等待 `Retry-After`，然后发送同一请求。 |
-| `service_unavailable` | `503` | 是 | 使用退避重试，或在存在 `Retry-After` 时于其之后重试。 |
-| `deadline_exceeded` | `504` | 是 | 发送同一请求和密钥。参见[设置客户端超时并在超时后恢复](#设置客户端超时并在超时后恢复)。 |
-| `provider_timeout` | `504` | 是 | 提供商用完了时间。使用同一密钥重试。 |
+| `service_unavailable` | `503` | 是 | 使用退避策略重试；如果存在 `Retry-After`，则等待该时间后重试。 |
+| `deadline_exceeded` | `504` | 是 | 发送同一请求和密钥。请参阅[超时](#设置客户端超时并在超时后恢复)。 |
+| `provider_timeout` | `504` | 是 | 提供商超时。使用同一密钥重试。 |
 | `queue_timeout` | `504` | 否 | 排队的请求从未开始。提交新请求。 |
 
-这些分桶意味着同一个请求每次都会以相同方式失败，因此不要在未作修改的情况下重试它们：
+这些分类表示同一请求每次都会以相同方式失败，因此不要原样重试：
 
-- **修正请求**：`invalid_input`、`model_not_found` 和 `request_not_found`。更正请求体或 ID，然后用同一密钥再次发送。Router 在调用提供商之前抛出的拒绝会释放密钥，因此修正后的请求可以运行。
-- **修正凭据**：`unauthorized`、`byok_credential_rejected` 和 `forbidden`。
-- **更改设置**：`not_enabled` 和 `persist_outputs_forbidden` 取决于你的账户、模型或路由，而不取决于时间。
-- **为工作区充值**：`insufficient_credits` 和 `budget_exceeded` 只有在工作区重新拥有积分或预算后才会解除。[计费](/zh/development/comfy-router/billing) 介绍了如何添加积分。
-- **重新开始**：`cancelled`、`result_expired` 和 `queue_timeout` 会彻底结束一个排队请求。新请求就是新的运行。
-- **更改输入**：`content_policy_violation` 会再次拒绝相同的输入，除非 `detail` 说明是提供商拒绝了已生成的输出。
+- **修复请求**：`invalid_input`、`model_not_found` 和 `request_not_found`。修正请求体或 ID，然后再次发送同一密钥。Router 在调用提供商之前抛出的拒绝会释放该密钥，因此修正后的请求可以运行。
+- **修复凭据**：`unauthorized`、`byok_credential_rejected` 和 `forbidden`。
+- **更改设置**：`not_enabled` 和 `persist_outputs_forbidden` 取决于你的账户、模型或路由，而不取决于时机。
+- **为工作区充值**：`insufficient_credits` 和 `budget_exceeded` 只有在工作区再次拥有积分或预算时才会解除。[计费](/zh/development/comfy-router/billing) 介绍了添加积分。
+- **重新开始**：`cancelled`、`result_expired` 和 `queue_timeout` 会永久终止排队请求。新请求就是一次新的运行。
+- **更改输入**：`content_policy_violation` 会再次拒绝相同输入，除非 `detail` 说明提供商拒绝了已生成的输出。
 
-这些分桶可以自行解除，因此可以重试：
+这些分类可以自行解除，因此请重试：
 
-- **等待指定时间**：`rate_limited`、`budget_check_unavailable`，以及带有 `Retry-After` 的 `503`。在 `Retry-After` 秒后再次发送请求。
-- **等待你自己的任务完成**：`429` 的 `concurrency_limit_exceeded` 会在你的某个进行中调用完成时解除，`queue_backlog_full` 会随着你的排队请求完成而解除。
-- **收取正在进行的生成**：`deadline_exceeded`、`409` 的 `concurrency_limit_exceeded`，以及带有 `Retry-After` 的 `provider_error`。在 `Retry-After` 之后发送同一请求并使用同一密钥。
-- **使用退避重试**：`service_unavailable`、`provider_timeout`、`internal_error` 和 `no_output`。
+- **等待指定时间**：`rate_limited`、`budget_check_unavailable`，以及带有 `Retry-After` 的 `503`。等待 `Retry-After` 秒后再次发送请求。
+- **等待你自己的任务完成**：`429` 上的 `concurrency_limit_exceeded` 会在你某个进行中的调用完成后解除，而 `queue_backlog_full` 会在你的排队请求完成时解除。
+- **获取正在运行的生成结果**：`deadline_exceeded`、`409` 上的 `concurrency_limit_exceeded`，以及带有 `Retry-After` 的 `provider_error`。在 `Retry-After` 之后发送同一请求并使用同一密钥。
+- **退避重试**：`service_unavailable`、`provider_timeout`、`internal_error` 和 `no_output`。
 
-失败的调用是否计费取决于它如何结束，而不是取决于你是否重试。在重试之前，请先查看[失败的调用是否被计费](/zh/development/comfy-router/billing#检查失败的调用是否被收费)。
+失败的调用是否收费取决于它的结束方式，而不是你是否重试。重试之前，请查看[失败的调用是否收费](/zh/development/comfy-router/billing#检查失败的调用是否被收费)。
 
-### 区分共用状态码的分桶
+### 区分共享状态码的分类
 
-有多个状态码被多个分桶共用，而每个分桶的处理方式各不相同。请阅读 `X-Comfy-Error-Type`，而不是只看状态码：
+多个分类会共享同一状态码，而你对每个分类的处理方式不同。请查看 `X-Comfy-Error-Type`，不要只看状态码：
 
-| 状态码 | 分桶 | 含义 | 该怎么做 |
+| 状态 | 分类 | 含义 | 操作 |
 | --- | --- | --- | --- |
-| `401` | `unauthorized` | Router 未接受你的 Comfy 凭据。 | 修正 Comfy API 密钥。 |
-| `401` | `byok_credential_rejected` | 提供商拒绝了你自己的提供商密钥。 | 修正为此外部提供商存储的密钥。 |
-| `403` | `forbidden` | 你的凭据无权使用此模型或提供商。 | 不要重试。选择另一个模型或提供商。 |
-| `403` | `not_enabled` | Router、该模型或该选项未针对此调用开启。 | 不要重试。阅读 `detail`。 |
+| `401` | `unauthorized` | Router 未接受你的 Comfy 凭据。 | 修复 Comfy API 密钥。 |
+| `401` | `byok_credential_rejected` | 提供商拒绝了你自己的提供商密钥。 | 修复为该提供商存储的密钥。 |
+| `403` | `forbidden` | 你的凭据无权使用此模型或提供商。 | 不要重试。选择其他模型或提供商。 |
+| `403` | `not_enabled` | Router、模型或该选项未为此调用启用。 | 不要重试。查看 `detail`。 |
 | `409` | `concurrency_limit_exceeded` | 此密钥的原始调用仍在运行。 | 等待 `Retry-After`，然后发送同一密钥。 |
-| `409` | `invalid_input` | 该密钥无法服务此请求。 | 使用新密钥，或阅读 `detail`。 |
-| `429` | `concurrency_limit_exceeded` | 你持有的进行中容量已达到允许的上限。 | 等你的某个调用完成后再重试。 || `429` | `rate_limited` | 请求额度已用完，或提供商对该调用进行了限流。 | 等待 `Retry-After` 指定的时间。 |
-| `502` | `provider_error` | 提供商的响应无法被解析为结果。 | 若有 `Retry-After`，等待该时间之后再用同一个 key 发送请求。 |
-| `502` | `no_output` | 模型已完成但没有生成图像。 | 重试。`detail` 说明应使用哪个 key。 |
-| `504` | `deadline_exceeded` | Router 在自身时间限制处停止等待。 | 用同一个请求和 key 发送。 |
-| `504` | `provider_timeout` | 提供商耗尽了时间。 | 用同一个 key 重试。 |
-| `504` | `queue_timeout` | 排队的请求等待启动的时间过长。 | 提交一个新请求。 |
+| `409` | `invalid_input` | 该密钥无法处理此请求。 | 使用新密钥，或查看 `detail`。 || `429` | `concurrency_limit_exceeded` | 你的在途容量已达到允许上限。 | 当你的某个调用完成时重试。 |
+| `429` | `rate_limited` | 你的请求额度已用完，或提供商对此次调用进行了限流。 | 等待 `Retry-After`。 |
+| `502` | `provider_error` | 提供商的响应无法被解析为结果。 | 若有 `Retry-After`，等待之后使用相同的键发送请求。 |
+| `502` | `no_output` | 模型已完成但未生成图像。 | 重试。`detail` 会说明应使用哪个键。 |
+| `504` | `deadline_exceeded` | Router 到达自身的时间限制后停止等待。 | 发送相同的请求和键。 |
+| `504` | `provider_timeout` | 提供商超时。 | 使用相同的键重试。 |
+| `504` | `queue_timeout` | 排队的请求等待开始的时间过长。 | 提交新请求。 |
 
-在 `400`、`422` 或 `504` 时，`X-Comfy-Upstream-Status` 会告诉你响应方是谁。当 `X-Comfy-Upstream-Status` 存在时，其值就是提供商自身的状态，因此是提供商拒绝了该调用或耗尽了时间。当该响应头缺失时，则是 Router 自己给出了响应。
+遇到 `400`、`422` 或 `504` 时，`X-Comfy-Upstream-Status` 会说明是谁作出的响应。当 `X-Comfy-Upstream-Status` 存在时，其值就是提供商自己的状态码，说明是提供商拒绝了该调用或已超时。当该响应头不存在时，则说明是 Router 自己作出的响应。
 
 ## 修复认证和访问错误
 
@@ -163,7 +165,7 @@ curl -s -o /dev/null -w "%{http_code}\n" https://api.comfy.org/v2/models \
   - “Partner node access is disabled for this account.” 表示该账户被禁止进行合作伙伴调用。
   - “This workspace's partner-provider policy does not allow this provider.” 表示该工作区禁止使用该提供商。
 - **`not_enabled`**：Router 或此模型未针对此调用启用。在同步路由上，`detail` 会说明适用哪种原因：Router 已关闭、你在 `model_provider` 中指定的提供商未对你启用、该模型仅通过[队列投递](/zh/development/comfy-router/queue)运行，或 Router 尚无法运行该模型。不要重试，也不要将其视为服务中断。
-- **`persist_outputs_forbidden`**：一次排队提交请求从零数据保留的工作区保存输出。参见[保存输出](/zh/development/comfy-router/save-outputs)。
+- **`persist_outputs_forbidden`**：请求试图从采用零数据保留的工作区保存输出。参见[保存输出](/zh/development/comfy-router/save-outputs)。
 
 ## 处理内容政策拒绝
 
