@@ -2,13 +2,13 @@
 title: "Comfy Router: Fehler und erneute Versuche"
 sidebarTitle: "Fehler und erneute Versuche"
 description: "Comfy Router Fehlerantworten und Validierungsdetails lesen, mit demselben Idempotency-Key erneut versuchen und nach Timeouts wiederherstellen."
-translationSourceHash: 2b06a13c
+translationSourceHash: 3b58ad9a
 translationFrom: development/comfy-router/errors.mdx
 translationBlockHashes:
   "_intro": 8a3c6a26
   "Read an error response": 9946c264
-  "Decide whether to retry": 101d8978
-  "Fix authentication and access errors": a9b2226a
+  "Decide whether to retry": 342e204c
+  "Fix authentication and access errors": 21952710
   "Handle content policy refusals": ba761f15
   "Fix validation errors": 44c6673c
   "Retry safely": 8c4ebf0f
@@ -16,6 +16,7 @@ translationBlockHashes:
   "Handle rate and concurrency limits": 649bca07
   "Next": 6b763cc3
 ---
+
 
 Wenn ein Router-Aufruf fehlschlägt, sagt Ihnen die Antwort, warum er fehlgeschlagen ist und ob ein erneuter Versuch Erfolg haben kann: einen HTTP-Status, eine Fehlerkategorie im Header `X-Comfy-Error-Type` und eine Anfrage-ID in `X-Comfy-Request-Id`. Ein erneuter Versuch kann außerdem eine zweite Generierung starten und eine Abbuchung auslösen. Wie Sie es erneut versuchen, ist daher ebenso wichtig wie die Frage, ob Sie es überhaupt tun. Lesen Sie zuerst den Fehler, prüfen Sie die Kategorie in der Tabelle unten und versuchen Sie es nur dann mit demselben `Idempotency-Key` erneut, wenn die Kategorie angibt, dass ein erneuter Versuch helfen kann.
 
@@ -86,6 +87,7 @@ Jeder Bucket sagt Ihnen, ob dieselbe Anfrage später erfolgreich sein kann. Such
 | `forbidden` | `403` | Nein | Ihr Konto oder Ihr Workspace darf dieses Modell oder diesen Anbieter möglicherweise nicht verwenden. |
 | `not_enabled` | `403` | Nein | Lesen Sie `detail` für die Ursache. |
 | `persist_outputs_forbidden` | `403` | Nein | Senden Sie erneut ohne `persist_outputs`. |
+| `persist_outputs_save_failed` | Kein Status: nur bei einer Abfrage | Nein | Laden Sie die Ausgabe aus der ursprünglichen Antwort herunter. Führen Sie die Anfrage nicht erneut aus. |
 | `model_not_found` | `404` | Nein | Beheben Sie die Modell-ID. `detail` schlägt bis zu drei Modelle vor oder nennt den Nachfolger eines eingestellten Modells. |
 | `request_not_found` | `404` | Nein | Prüfen Sie die `request_id` und das Modell in der URL. |
 | `cancelled` | `409` | Nein | Senden Sie eine neue Anfrage. |
@@ -118,21 +120,21 @@ Diese Buckets können von selbst verschwinden, daher sollten Sie sie erneut vers
 - **Die laufende Generierung abholen**: `deadline_exceeded`, `concurrency_limit_exceeded` bei `409` und `provider_error` mit `Retry-After`. Senden Sie nach `Retry-After` dieselbe Anfrage mit demselben Schlüssel.
 - **Mit Backoff erneut versuchen**: `service_unavailable`, `provider_timeout`, `internal_error` und `no_output`.
 
-Ob für einen fehlgeschlagenen Aufruf Kosten berechnet wurden, hängt davon ab, wie er beendet wurde, nicht davon, ob Sie es erneut versuchen. Prüfen Sie vor einem erneuten Versuch, [ob für einen fehlgeschlagenen Aufruf Kosten berechnet wurden](/de/development/comfy-router/billing#prüfen-ob-ein-fehlgeschlagener-aufruf-abgerechnet-wurde).
+Ob ein fehlgeschlagener Aufruf berechnet wurde, hängt davon ab, wie er geendet hat, nicht davon, ob Sie es erneut versuchen. Prüfen Sie vor einem erneuten Versuch, [ob ein fehlgeschlagener Aufruf berechnet wurde](/de/development/comfy-router/billing#prüfen-ob-ein-fehlgeschlagener-aufruf-abgerechnet-wurde).
 
 ### Buckets mit demselben Statuscode unterscheiden
 
-Mehrere Statuscodes werden von mehr als einem Bucket verwendet, und Sie müssen je nach Bucket unterschiedlich reagieren. Lesen Sie `X-Comfy-Error-Type`, nicht nur den Status:
+Mehrere Statuscodes werden von mehr als einem Bucket verwendet, und Sie reagieren auf jeden Bucket anders. Lesen Sie `X-Comfy-Error-Type`, nicht nur den Status:
 
 | Status | Bucket | Bedeutung | Was zu tun ist |
 | --- | --- | --- | --- |
-| `401` | `unauthorized` | Der Router hat Ihre Comfy-Zugangsdaten nicht akzeptiert. | Beheben Sie den Comfy API-Schlüssel. |
+| `401` | `unauthorized` | Router hat Ihre Comfy-Zugangsdaten nicht akzeptiert. | Beheben Sie den Comfy API-Schlüssel. |
 | `401` | `byok_credential_rejected` | Der Anbieter hat Ihren eigenen Anbieterschlüssel abgelehnt. | Beheben Sie den für diesen Anbieter gespeicherten Schlüssel. |
-| `403` | `forbidden` | Ihre Zugangsdaten sind für dieses Modell oder diesen Anbieter nicht zulässig. | Nicht erneut versuchen. Wählen Sie ein anderes Modell oder einen anderen Anbieter. |
+| `403` | `forbidden` | Ihre Zugangsdaten sind für dieses Modell oder diesen Anbieter nicht zugelassen. | Nicht erneut versuchen. Wählen Sie ein anderes Modell oder einen anderen Anbieter. |
 | `403` | `not_enabled` | Router, das Modell oder die Option ist für diesen Aufruf nicht aktiviert. | Nicht erneut versuchen. Lesen Sie `detail`. |
 | `409` | `concurrency_limit_exceeded` | Der ursprüngliche Aufruf für diesen Schlüssel läuft noch. | Warten Sie `Retry-After` ab und senden Sie dann denselben Schlüssel. |
-| `409` | `invalid_input` | Der Schlüssel kann diese Anfrage nicht bedienen. | Verwenden Sie einen neuen Schlüssel oder lesen Sie `detail`. |
-| `429` | `concurrency_limit_exceeded` | Ihre zulässige Kapazität für gleichzeitig laufende Aufrufe ist ausgeschöpft. | Versuchen Sie es erneut, sobald einer Ihrer Aufrufe beendet ist. || `429` | `rate_limited` | Sie haben Ihr Anfragekontingent aufgebraucht, oder der Anbieter hat den Aufruf gedrosselt. | Warten Sie `Retry-After` ab. |
+| `409` | `invalid_input` | Der Schlüssel kann diese Anfrage nicht bedienen. | Verwenden Sie einen neuen Schlüssel oder lesen Sie `detail`. || `429` | `concurrency_limit_exceeded` | Ihre zulässige Kapazität für gleichzeitig laufende Aufrufe ist ausgeschöpft. | Versuchen Sie es erneut, sobald einer Ihrer Aufrufe abgeschlossen ist. |
+| `429` | `rate_limited` | Sie haben Ihr Anfragekontingent aufgebraucht, oder der Anbieter hat den Aufruf gedrosselt. | Warten Sie `Retry-After` ab. |
 | `502` | `provider_error` | Die Antwort des Anbieters konnte nicht als Ergebnis gelesen werden. | Senden Sie nach Ablauf von `Retry-After` denselben Schlüssel. |
 | `502` | `no_output` | Das Modell wurde abgeschlossen, ohne ein Bild zu erzeugen. | Erneut versuchen. `detail` gibt an, welcher Schlüssel verwendet werden soll. |
 | `504` | `deadline_exceeded` | Der Router hat das Warten an seiner eigenen Zeitgrenze gestoppt. | Senden Sie dieselbe Anfrage und denselben Schlüssel. |
@@ -160,10 +162,10 @@ Ein `401` gehört zu einer von zwei Kategorien:
 Ein `403` bedeutet, dass Router weiß, wer Sie sind, diesen Aufruf aber nicht ausführt. Lesen Sie zuerst `X-Comfy-Error-Type`, dann `detail`:
 
 - **`forbidden`**: Ihr Konto oder Ihr Workspace darf diesen Aufruf nicht ausführen. Versuchen Sie es nicht erneut. `detail` nennt die Ursache:
-  - "Partner node access is disabled for this account." bedeutet, dass das Konto für Partner-Aufrufe gesperrt ist.
-  - "This workspace's partner-provider policy does not allow this provider." bedeutet, dass der Workspace diesen Anbieter blockiert.
+  - „Partner node access is disabled for this account.“ bedeutet, dass das Konto für Partner-Aufrufe gesperrt ist.
+  - „This workspace's partner-provider policy does not allow this provider.“ bedeutet, dass der Workspace diesen Anbieter blockiert.
 - **`not_enabled`**: Router oder dieses Modell ist für diesen Aufruf nicht aktiviert. Auf der synchronen Route sagt `detail`, welche Ursache zutrifft: Router ist ausgeschaltet, der in `model_provider` genannte Anbieter ist für Sie nicht aktiviert, das Modell läuft nur über [die Warteschlangenzustellung](/de/development/comfy-router/queue), oder Router kann das Modell noch nicht ausführen. Versuchen Sie es nicht erneut und behandeln Sie es nicht als Ausfall.
-- **`persist_outputs_forbidden`**: Eine in der Warteschlange befindliche Übermittlung hat angefordert, Ausgänge aus einem Workspace ohne Datenaufbewahrung zu speichern. Siehe [Ausgänge speichern](/de/development/comfy-router/save-outputs).
+- **`persist_outputs_forbidden`**: Eine Anfrage verlangte das Speichern von Ausgängen aus einem Workspace ohne Datenaufbewahrung. Siehe [Ausgänge speichern](/de/development/comfy-router/save-outputs).
 
 ## Ablehnungen wegen Inhaltsrichtlinien behandeln
 
@@ -184,7 +186,7 @@ Sofern aktiviert und sofern der Anbieter den Ablehnungsgrund nennt, geben der He
 
 Eine Ablehnung durch die Inhaltsrichtlinie stammt von einem Aufruf, der den Anbieter erreicht hat, daher verzeichnet Router sie unter Ihrem `Idempotency-Key`. Ein erneuter Versuch mit demselben Schlüssel liefert dieselbe Ablehnung. Senden Sie geänderte Eingaben mit einem neuen Schlüssel.
 
-Ob eine Ablehnung berechnet wird, hängt vom Modell ab. Prüfen Sie `billing.charges_on_policy_rejection` des Modells, bevor Sie es aufrufen, wie [Abrechnung](/de/development/comfy-router/billing#prüfen-ob-eine-ablehnung-aus-richtlinengründen-abgerechnet-wird) erläutert. Die Preise pro Modell finden Sie auf [router.comfy.org/pricing](https://router.comfy.org/pricing/).
+Ob eine Ablehnung berechnet wird, hängt vom Modell ab. Prüfen Sie `billing.charges_on_policy_rejection` des Modells, bevor Sie es aufrufen, wie [Abrechnung](/de/development/comfy-router/billing#prüfen-ob-eine-ablehnung-aus-richtliniengründen-abgerechnet-wird) erläutert. Die Preise pro Modell finden Sie auf [router.comfy.org/pricing](https://router.comfy.org/pricing/).
 
 <span id="validation-errors" />
 
