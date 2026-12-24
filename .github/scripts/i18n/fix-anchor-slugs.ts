@@ -139,9 +139,9 @@ export function collectAnchors(path: string): string[] {
         const ht = hm[2].trim();
         const em = EXPLICIT_ANCHOR_RE.exec(ht);
         if (em) {
+          // A heading with an explicit {#id} renders only that id; the
+          // localized text slug is not an anchor on the page.
           anchors.push(em[1]);
-          const pre = ht.slice(0, em.index).trim();
-          if (pre) anchors.push(slugify(pre));
         } else {
           anchors.push(slugify(ht));
         }

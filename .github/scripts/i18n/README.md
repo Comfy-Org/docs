@@ -291,6 +291,12 @@ pnpm translate:fix-anchors -- path/to/page.mdx
 `fix-anchor-slugs.ts` mirrors `check-anchors.py`'s slug rules and fence
 handling, so it never rewrites links the checker would consider valid.
 
+A heading with an explicit `{#anchor}` exposes only that id: neither the
+checker nor the rewriter treats the slug of its visible text as an anchor.
+Links to such a heading keep the explicit id (for example `#update-comfyui`),
+which is identical to the English source. Rewriting them to the localized text
+slug would produce a link that lands at the top of the page.
+
 ### Long pages (chunked translation)
 
 Very long MDX files (e.g. `tutorials/partner-nodes/pricing.mdx`) exceed model
