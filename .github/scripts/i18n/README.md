@@ -310,7 +310,9 @@ Repair rules that keep the automatic rewrite from pointing at the wrong place:
   may `import` the same snippets in a different order, which shifts a flat
   anchor list onto unrelated sections; anchors from a snippet are paired with
   the same English snippet, the English anchor resolves to its first occurrence
-  in document order, and a drifted snippet group is left for manual review.
+  in document order, and a drifted snippet group is left for manual review. An
+  `import` wrapped across lines counts too, so the rewriter sees the same
+  snippet anchors as `check-anchors.py`.
 - **A fix rewrites the exact link it validated.** Each issue carries the column
   of its URL, so a line holding a valid link and a broken one that share a
   fragment only changes the broken link; a replacement rejected because the

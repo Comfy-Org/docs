@@ -140,7 +140,9 @@ export function collectAnchorEntries(
     }
     let inFence = false;
     let fenceMarker = "";
-    for (const line of content.split("\n")) {
+    const lines = content.split("\n");
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
       const stripped = line.trimStart();
       if (stripped.startsWith("```") || stripped.startsWith("~~~")) {
         const fenceMatch = /^(```+|~~~+)/.exec(stripped);
@@ -192,6 +194,20 @@ export function collectAnchorEntries(
       for (const m of SNIPPET_IMPORT_RE[Symbol.matchAll](line) ?? []) {
         const rel = m[1].replace(/^\//, "");
         walk(join(REPO_ROOT, rel), englishPathFor(rel) ?? rel);
+      }
+      // A formatter may wrap `import X` / `from "/snippets/…"` across lines;
+      // check-anchors.py matches the regex over the whole prose segment, so
+      // joining the continuation lines keeps the two in step.
+      if (/^\s*import\b/.test(line) && !/["']\/snippets\//.test(line)) {
+        let joined = line;
+        for (let j = li + 1; j < Math.min(li + 6, lines.length); j++) {
+          joined += "\n" + lines[j];
+          if (/from\s*["'][^"']+["']/.test(joined)) break;
+        }
+        for (const m of SNIPPET_IMPORT_RE[Symbol.matchAll](joined) ?? []) {
+          const rel = m[1].replace(/^\//, "");
+          walk(join(REPO_ROOT, rel), englishPathFor(rel) ?? rel);
+        }
       }
     }
   };
@@ -380,19 +396,19 @@ export function localizedAnchorFor(
   return twin[posInOrigin]?.anchor ?? null;
 }
 
-/** Find the correct localized anchor for a broken (target, anchor) pair, or
- *  null when it cannot be determined automatically. */
-export function suggestAnchorFix(target: string, anchor: string): string | null {
-  const explicitAliases = new Map<string, string>();
-  const ambiguousAliases = new Set<string>();
-  const targetEntries = collectAnchorEntries(target, explicitAliases, ambiguousAliases);
+/** Decide the localized anchor for a broken (target, anchor) pair from the two
+ *  anchor lists, the explicit-id aliases and the slugs those headings share.
+ *  Exported so the decision ladder can be tested without a repository page. */
+export function resolveLocalizedAnchor(
+  enEntries: AnchorEntry[],
+  targetEntries: AnchorEntry[],
+  anchor: string,
+  explicitAliases: Map<string, string>,
+  ambiguousAliases: Set<string>
+): string | null {
   const targetAnchors = targetEntries.map((e) => e.anchor);
-  const targetSet = new Set(targetAnchors);
-  if (targetSet.has(anchor)) return null; // already fine
+  if (targetAnchors.includes(anchor)) return null; // already fine
 
-  const enPath = englishPathFor(target);
-  const enEntries =
-    enPath && existsSync(join(REPO_ROOT, enPath)) ? collectAnchorEntries(enPath) : [];
   const enAnchors = enEntries.map((e) => e.anchor);
 
   // A link written against the localized text slug of an explicit-id heading
@@ -427,6 +443,26 @@ export function suggestAnchorFix(target: string, anchor: string): string | null 
   const want = norm(anchor);
   const matches = targetAnchors.filter((cand) => norm(cand) === want);
   return matches.length === 1 ? matches[0] : null;
+}
+
+/** Find the correct localized anchor for a broken (target, anchor) pair, or
+ *  null when it cannot be determined automatically. */
+export function suggestAnchorFix(target: string, anchor: string): string | null {
+  const explicitAliases = new Map<string, string>();
+  const ambiguousAliases = new Set<string>();
+  const targetEntries = collectAnchorEntries(target, explicitAliases, ambiguousAliases);
+  if (targetEntries.some((e) => e.anchor === anchor)) return null; // already fine
+
+  const enPath = englishPathFor(target);
+  const enEntries =
+    enPath && existsSync(join(REPO_ROOT, enPath)) ? collectAnchorEntries(enPath) : [];
+  return resolveLocalizedAnchor(
+    enEntries,
+    targetEntries,
+    anchor,
+    explicitAliases,
+    ambiguousAliases
+  );
 }
 
 export interface FixStats {

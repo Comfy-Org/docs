@@ -10,6 +10,7 @@ import {
   scanFileForAnchorIssues,
   applyAnchorFix,
   localizedAnchorFor,
+  resolveLocalizedAnchor,
   type AnchorEntry,
 } from "./fix-anchor-slugs.ts";
 
@@ -57,6 +58,28 @@ describe("collectAnchors", () => {
     // Headings inside an imported snippet count as page anchors:
     // "自动更新" lives only in /snippets/zh/desktop/update.mdx
     expect(anchors).toContain("自动更新");
+  });
+
+  test("follows a snippet import wrapped across lines", () => {
+    const dir = mkdtempSync(join(tmpdir(), "anchor-wrapped-"));
+    const file = join(dir, "wrapped.mdx");
+    writeFileSync(
+      file,
+      [
+        "import InstallLink",
+        '  from "/snippets/install/install-link.mdx"',
+        "",
+        "## Heading",
+        "",
+      ].join("\n")
+    );
+    try {
+      // check-anchors.py matches the import over the whole prose segment, so a
+      // single-line regex here would disagree with the checker
+      expect(collectAnchors(file)).toContain("manual-installation");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -217,6 +240,33 @@ describe("scanFileForAnchorIssues", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("resolveLocalizedAnchor", () => {
+  const e = (anchor: string, origin: string): AnchorEntry => ({ anchor, origin });
+
+  test("refuses an ambiguous explicit-id alias instead of guessing via the slug fallback", () => {
+    // Localized page: `## Validate Inputs {#validate_inputs}` and
+    // `## Validate Inputs {#validate-inputs-v2}` share the text slug
+    // `validate-inputs`; the English source has no `validate-inputs` anchor,
+    // but its counts match so the hyphen/underscore fallback would otherwise
+    // pick `validate_inputs` for `#validate-inputs`.
+    const aliases = new Map<string, string>();
+    const ambiguous = new Set<string>(["validate-inputs"]);
+    const target = [e("validate_inputs", "x.mdx"), e("validate-inputs-v2", "x.mdx")];
+    const en = [e("validate-inputs-alpha", "x.mdx"), e("validate-inputs-beta", "x.mdx")];
+    expect(resolveLocalizedAnchor(en, target, "validate-inputs", aliases, ambiguous)).toBeNull();
+    // the same ladder still resolves an unambiguous slug drift
+    expect(
+      resolveLocalizedAnchor(
+        [e("foo-bar", "x.mdx")],
+        [e("foo_bar", "x.mdx")],
+        "foo-bar",
+        new Map(),
+        new Set()
+      )
+    ).toBe("foo_bar");
   });
 });
 
