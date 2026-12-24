@@ -2263,6 +2263,12 @@ A pre-flight estimate of what this call will cost, in US dollars, priced before 
   Present only when `source` is `unknown`: `not_quotable` (Router cannot price this call before it runs - its price depends on what the provider reports back, or the body does not bound a billed quantity), `unpriced_model` (the rate card does not price this request), `byok` (queued submit only: the run uses your own provider key, so Comfy bills nothing for it), or `pricing_unavailable` (queued submit only: the rate card could not be read when the request was admitted; this is transient, and the run is still charged as usual). Read any other value as `not_quotable`.
 </ResponseField>
 
+<ResponseField name="warnings" type="array of RouterWarning">
+  Non-blocking notes about how the inputs of this request combine. Omitted when there are none, or when the check is off. Set on the estimate route's own response only; a queued submit returns them beside its `estimate`.
+
+  Type: array of [`RouterWarning`](#routerwarning)
+</ResponseField>
+
 ### RouterErrorResponse
 
 Error body for authentication, access, model lookup, quota, and provider transport failures.
@@ -2320,6 +2326,130 @@ Error body for authentication, access, model lookup, quota, and provider transpo
 ### RouterErrorType
 
 Machine-readable Router error category, also sent in the `X-Comfy-Error-Type` header.
+
+Type: `string`
+
+### RouterGenerationAnswers
+
+The questions a caller asks about one generation, answered as of this read.
+
+**Fields**
+
+<ResponseField name="still_running" type="boolean" required>
+  Answers "is it still going?". True until `status` is `COMPLETED`. False after a cancel, even if the provider had already started and still charges.
+</ResponseField>
+
+<ResponseField name="retrievable" type="boolean" required>
+  Answers "can I fetch the result now?". True when the result is stored and `response_url` would return it. False while the request runs, after a failure that left no result, once the result has expired or been erased (`response_url` then answers `410`), and on a synchronous run, whose result was its own response. It is read from the request's record, so in the rare case that a stored file has been lost, `response_url` can still answer `410` when this is true.
+</ResponseField>
+
+<ResponseField name="retry_submit" type="RouterGenerationRetrySubmit" required>
+  Answers "what happens if I submit again?". `same_key_replays` - sending the same request again with its original `Idempotency-Key` returns this generation; a different key, or none, starts a new one. `always_new_generation` - Comfy holds no key for this request, because none was sent or it has been released after the retention window, so any submission starts a new one. `not_recorded` - a synchronous run, whose record does not say whether it was sent with a key.
+
+  Type: [`RouterGenerationRetrySubmit`](#routergenerationretrysubmit)
+</ResponseField>
+
+<ResponseField name="retry_creates_billable_generation" type="RouterGenerationRetryBilling" required>
+  Answers "would submitting again cost me another generation?", for each way to do it. True means a new generation starts and is billed like any other.
+
+  Type: [`RouterGenerationRetryBilling`](#routergenerationretrybilling)
+</ResponseField>
+
+<ResponseField name="charge" type="RouterGenerationChargeState" required>
+  Answers "was I charged?". Always present. `pending` on any request that is still running and not already `charged` or `unknown`; `unknown` on a finished one with no billing record.
+
+  Type: [`RouterGenerationChargeState`](#routergenerationchargestate)
+</ResponseField>
+
+### RouterGenerationChargeState
+
+Whether the generation was charged. `charged` - billing accepted the charge; it is final. `not_charged` - Comfy charged nothing, which includes a run on the caller's own provider key. `pending` - not settled yet; read again later. `unknown` - the charge could not be confirmed; it may still become `charged`, so do not read it as free.
+
+Type: `string`
+
+### RouterGenerationCompletionOutcome
+
+Answers "how did it end?". `timed_out` means the request waited in the queue past its limit; every other failure, including a provider that took too long, is `failed`. The specific reason is `error_type`.
+
+Type: `string`
+
+### RouterGenerationLifecycle
+
+One independent record per step of a generation. Each field is written when that step happens and is never worked out from another, so a field that is absent means "not recorded", not "did not happen": requests made before these records existed lack some of them even though they finished.
+
+**Fields**
+
+<ResponseField name="accepted_at" type="string">
+  Answers "did Comfy take my request, and when?" - when the request was accepted.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="dispatched_at" type="string">
+  Answers "was it sent to the model provider?" - when Comfy last committed to calling the provider. Absent while the request waits in the queue, and on one that ended before any provider was called.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completed_at" type="string">
+  Answers "when did it finish?" - when the request ended, whether it succeeded or not.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completion_outcome" type="RouterGenerationCompletionOutcome">
+  Answers "how did it end?". `timed_out` means the request waited in the queue past its limit; every other failure, including a provider that took too long, is `failed`. The specific reason is `error_type`.
+
+  Type: [`RouterGenerationCompletionOutcome`](#routergenerationcompletionoutcome)
+</ResponseField>
+
+<ResponseField name="stored_at" type="string">
+  Answers "did Comfy save the result?" - when the result was first stored. It does not say the result is still held; `answers.retrievable` does.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="delivered_at" type="string">
+  Answers "was the result sent to me?" - when Comfy first finished writing the result to a caller without an error. It cannot show that the caller received it.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="collected_at" type="string">
+  Answers "has anyone picked up the result?" - when the result was first collected from this request's `response_url`. Always absent on a synchronous run.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="charged_at" type="string">
+  Answers "when was I charged?" - when billing accepted the charge. Present only when `charge_state` is `charged`.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="charge_state" type="RouterGenerationChargeState">
+  What billing has recorded so far. Absent when nothing has been recorded yet; `answers.charge` turns it into an answer that is always present.
+
+  Type: [`RouterGenerationChargeState`](#routergenerationchargestate)
+</ResponseField>
+
+### RouterGenerationRetryBilling
+
+Answers "would submitting again cost me another generation?", for each way to do it. True means a new generation starts and is billed like any other.
+
+**Fields**
+
+<ResponseField name="same_idempotency_key" type="boolean">
+  For the same request sent again with its original `Idempotency-Key`. Absent when `retry_submit` is `not_recorded`.
+</ResponseField>
+
+<ResponseField name="new_idempotency_key" type="boolean" required>
+  For a submission with a different `Idempotency-Key`, or with none. Always true.
+</ResponseField>
+
+### RouterGenerationRetrySubmit
+
+Answers "what happens if I submit again?". `same_key_replays` - sending the same request again with its original `Idempotency-Key` returns this generation; a different key, or none, starts a new one. `always_new_generation` - Comfy holds no key for this request, because none was sent or it has been released after the retention window, so any submission starts a new one. `not_recorded` - a synchronous run, whose record does not say whether it was sent with a key.
 
 Type: `string`
 
@@ -2898,6 +3028,18 @@ The half of `RouterQueueStatusResponse` that is not the URL block: one queued re
   Type: array of [`RouterAsset`](#routerasset)
 </ResponseField>
 
+<ResponseField name="lifecycle" type="RouterGenerationLifecycle">
+  When each step of this generation was recorded. Present only on the status read, and only where it is enabled for the caller's workspace; absent, not null, everywhere else.
+
+  Type: [`RouterGenerationLifecycle`](#routergenerationlifecycle)
+</ResponseField>
+
+<ResponseField name="answers" type="RouterGenerationAnswers">
+  Direct answers to what a caller asks about a generation: is it still running, can the result be fetched, is it safe to submit again, and was it charged. Present exactly when `lifecycle` is.
+
+  Type: [`RouterGenerationAnswers`](#routergenerationanswers)
+</ResponseField>
+
 ### RouterQueueStatusResponse
 
 One queued request's current state, composed with the same three URLs the submission returned.
@@ -2934,6 +3076,12 @@ The half of `RouterQueueSubmitResponse` that is not the URL block: the new reque
   The pre-flight cost estimate for this request, present on a fresh admission when the cost estimate is enabled for the caller. It quotes the provider leg this request was pinned to (the queue has no fallback loop, so `fallback_provider` never changes the leg that runs). When no figure can be given it is still present, with `source: unknown`; the submission never fails because of the estimate. Omitted on an idempotent replay (`Idempotent-Replayed: true`), because the original quote is not stored. It is an estimate, not the final charge, and not a price lock: the run is charged at the rates in force when it is rated, and the settled charge in your workspace's usage and billing records is final.
 
   Type: [`RouterCostEstimate`](#routercostestimate)
+</ResponseField>
+
+<ResponseField name="warnings" type="array of RouterWarning">
+  Non-blocking notes about how the inputs of this request combine. Omitted when there are none, or when the check is off. The request is queued either way.
+
+  Type: array of [`RouterWarning`](#routerwarning)
 </ResponseField>
 
 ### RouterQueueSubmitResponse
@@ -3059,4 +3207,22 @@ The `422` validation error body. Read `X-Comfy-Error-Type` for its category.
   Every validation failure found on the request, one entry per offending field.
 
   Type: array of [`RouterValidationErrorDetail`](#routervalidationerrordetail)
+</ResponseField>
+
+### RouterWarning
+
+A non-blocking note about a request that was accepted. It never changes the response status, and it never repeats a value the request sent.
+
+**Fields**
+
+<ResponseField name="code" type="string" required>
+  A stable reason code, such as `setting_conflict`, `inputs_conflict` or `too_few_items`. New codes can be added, so treat an unknown one as a generic warning.
+</ResponseField>
+
+<ResponseField name="field" type="string" required>
+  The request field the note is about, as a path such as `body.duration`.
+</ResponseField>
+
+<ResponseField name="message" type="string" required>
+  A human-readable explanation. Do not parse it.
 </ResponseField>

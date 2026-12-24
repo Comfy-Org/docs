@@ -597,7 +597,7 @@ paths:
       - $ref: '#/components/parameters/RouterQueueRequestId'
       responses:
         '200':
-          description: 'OK - the request''s current queue state. `status` is one of the three states; `queue_position` is present while the request is still `IN_QUEUE`; `error_type` is present only on a `COMPLETED` request that failed or was cancelled. `X-Comfy-Credits-Used` is present on a request that completed successfully once its cost is known, with the value the result collect carries. `asset_save_status`, `asset_outputs` and `assets` are present only for a request admitted with `persist_outputs: true`; `asset_save_error_type` and `failure_stage` are added when a synchronous run''s save is `failed` or `partial`. They report the output save and are independent of `status`/`error_type` - a save that is `failed` or `partial` never changes whether the request itself succeeded - and this is the one read where they stay readable once the collect route has aged the stored result out to `410 result_expired`.'
+          description: 'OK - the request''s current queue state. `status` is one of the three states; `queue_position` is present while the request is still `IN_QUEUE`; `error_type` is present only on a `COMPLETED` request that failed or was cancelled. `X-Comfy-Credits-Used` is present on a request that completed successfully once its cost is known, with the value the result collect carries. `asset_save_status`, `asset_outputs` and `assets` are present only for a request admitted with `persist_outputs: true`; `asset_save_error_type` and `failure_stage` are added when a synchronous run''s save is `failed` or `partial`. They report the output save and are independent of `status`/`error_type` - a save that is `failed` or `partial` never changes whether the request itself succeeded - and this is the one read where they stay readable once the collect route has aged the stored result out to `410 result_expired`. `lifecycle` and `answers` are present only where they are enabled for the caller''s workspace.'
           headers:
             X-Comfy-Request-Id:
               $ref: '#/components/headers/RouterRequestIdHeader'
@@ -1587,6 +1587,11 @@ components:
         reason:
           type: string
           description: 'Present only when `source` is `unknown`: `not_quotable` (Router cannot price this call before it runs - its price depends on what the provider reports back, or the body does not bound a billed quantity), `unpriced_model` (the rate card does not price this request), `byok` (queued submit only: the run uses your own provider key, so Comfy bills nothing for it), or `pricing_unavailable` (queued submit only: the rate card could not be read when the request was admitted; this is transient, and the run is still charged as usual). Read any other value as `not_quotable`.'
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/RouterWarning'
+          description: Non-blocking notes about how the inputs of this request combine. Omitted when there are none, or when the check is off. Set on the estimate route's own response only; a queued submit returns them beside its `estimate`.
     RouterErrorResponse:
       type: object
       description: 'Router''s request-level error body: what is returned when the request never reached the model, or failed for a reason the model itself did not report - auth, quota, an unknown model ID, or provider transport. A model-level validation failure has its own shape, `RouterValidationErrorResponse`, because flattening a FastAPI `detail[]` array into this `detail` string would destroy the per-field granularity an SDK branches on.'
@@ -1706,6 +1711,112 @@ components:
       - value: persist_outputs_save_failed
         tier: request
         meaning: 'A synchronous run sent with `persist_outputs=true` succeeded, but saving its outputs into the workspace did not finish. It is returned only when you look the request up, as `asset_save_error_type` beside an absent `error_type`, never on the run''s own response, which is a `200` with the model''s output whatever becomes of the save. It says nothing about the charge: the run is charged as usual, and saving adds nothing to that. Do not run the request again to retry the save, because that starts and charges a new generation. Download the output from the original response while its links last.'
+    RouterGenerationAnswers:
+      type: object
+      description: The questions a caller asks about one generation, answered as of this read.
+      properties:
+        still_running:
+          type: boolean
+          description: Answers "is it still going?". True until `status` is `COMPLETED`. False after a cancel, even if the provider had already started and still charges.
+        retrievable:
+          type: boolean
+          description: Answers "can I fetch the result now?". True when the result is stored and `response_url` would return it. False while the request runs, after a failure that left no result, once the result has expired or been erased (`response_url` then answers `410`), and on a synchronous run, whose result was its own response. It is read from the request's record, so in the rare case that a stored file has been lost, `response_url` can still answer `410` when this is true.
+        retry_submit:
+          $ref: '#/components/schemas/RouterGenerationRetrySubmit'
+        retry_creates_billable_generation:
+          $ref: '#/components/schemas/RouterGenerationRetryBilling'
+        charge:
+          allOf:
+          - $ref: '#/components/schemas/RouterGenerationChargeState'
+          description: Answers "was I charged?". Always present. `pending` on any request that is still running and not already `charged` or `unknown`; `unknown` on a finished one with no billing record.
+      required:
+      - still_running
+      - retrievable
+      - retry_submit
+      - retry_creates_billable_generation
+      - charge
+    RouterGenerationChargeState:
+      type: string
+      description: Whether the generation was charged. `charged` - billing accepted the charge; it is final. `not_charged` - Comfy charged nothing, which includes a run on the caller's own provider key. `pending` - not settled yet; read again later. `unknown` - the charge could not be confirmed; it may still become `charged`, so do not read it as free.
+      enum:
+      - charged
+      - not_charged
+      - pending
+      - unknown
+    RouterGenerationCompletionOutcome:
+      type: string
+      description: Answers "how did it end?". `timed_out` means the request waited in the queue past its limit; every other failure, including a provider that took too long, is `failed`. The specific reason is `error_type`.
+      enum:
+      - succeeded
+      - failed
+      - cancelled
+      - timed_out
+      x-enum-varnames:
+      - RouterGenerationCompletionOutcomeSucceeded
+      - RouterGenerationCompletionOutcomeFailed
+      - RouterGenerationCompletionOutcomeCancelled
+      - RouterGenerationCompletionOutcomeTimedOut
+    RouterGenerationLifecycle:
+      type: object
+      description: 'One independent record per step of a generation. Each field is written when that step happens and is never worked out from another, so a field that is absent means "not recorded", not "did not happen": requests made before these records existed lack some of them even though they finished.'
+      properties:
+        accepted_at:
+          type: string
+          format: date-time
+          description: Answers "did Comfy take my request, and when?" - when the request was accepted.
+        dispatched_at:
+          type: string
+          format: date-time
+          description: Answers "was it sent to the model provider?" - when Comfy last committed to calling the provider. Absent while the request waits in the queue, and on one that ended before any provider was called.
+        completed_at:
+          type: string
+          format: date-time
+          description: Answers "when did it finish?" - when the request ended, whether it succeeded or not.
+        completion_outcome:
+          $ref: '#/components/schemas/RouterGenerationCompletionOutcome'
+        stored_at:
+          type: string
+          format: date-time
+          description: Answers "did Comfy save the result?" - when the result was first stored. It does not say the result is still held; `answers.retrievable` does.
+        delivered_at:
+          type: string
+          format: date-time
+          description: Answers "was the result sent to me?" - when Comfy first finished writing the result to a caller without an error. It cannot show that the caller received it.
+        collected_at:
+          type: string
+          format: date-time
+          description: Answers "has anyone picked up the result?" - when the result was first collected from this request's `response_url`. Always absent on a synchronous run.
+        charged_at:
+          type: string
+          format: date-time
+          description: Answers "when was I charged?" - when billing accepted the charge. Present only when `charge_state` is `charged`.
+        charge_state:
+          allOf:
+          - $ref: '#/components/schemas/RouterGenerationChargeState'
+          description: What billing has recorded so far. Absent when nothing has been recorded yet; `answers.charge` turns it into an answer that is always present.
+    RouterGenerationRetryBilling:
+      type: object
+      description: Answers "would submitting again cost me another generation?", for each way to do it. True means a new generation starts and is billed like any other.
+      properties:
+        same_idempotency_key:
+          type: boolean
+          description: For the same request sent again with its original `Idempotency-Key`. Absent when `retry_submit` is `not_recorded`.
+        new_idempotency_key:
+          type: boolean
+          description: For a submission with a different `Idempotency-Key`, or with none. Always true.
+      required:
+      - new_idempotency_key
+    RouterGenerationRetrySubmit:
+      type: string
+      description: Answers "what happens if I submit again?". `same_key_replays` - sending the same request again with its original `Idempotency-Key` returns this generation; a different key, or none, starts a new one. `always_new_generation` - Comfy holds no key for this request, because none was sent or it has been released after the retention window, so any submission starts a new one. `not_recorded` - a synchronous run, whose record does not say whether it was sent with a key.
+      enum:
+      - same_key_replays
+      - always_new_generation
+      - not_recorded
+      x-enum-varnames:
+      - RouterGenerationRetrySubmitSameKeyReplays
+      - RouterGenerationRetrySubmitAlwaysNewGeneration
+      - RouterGenerationRetrySubmitNotRecorded
     RouterModelBilling:
       type: object
       description: Per-model billing facts a caller needs before invoking - not prices. Usage and cost figures never appear here.
@@ -1793,7 +1904,7 @@ components:
       - limit
     RouterModelOutput:
       type: object
-      description: 'A partner model''s native JSON output document, returned to the caller as-is. Its concrete shape is owned by the partner rather than by Comfy, so this is an open object: Router does not narrow, rename, or re-envelope the fields. It is a named component (never an inline anonymous object) because ComfyUI''s spec-driven codegen needs a class to generate. For the concrete shape one model returns, read that model''s own document at `GET /v2/models/{provider}/{model}/openapi.json`, whose `200` carries the per-model output schema when Comfy has described it.'
+      description: 'A partner model''s native JSON output document, returned to the caller as-is. Its concrete shape is owned by the partner rather than by Comfy, so this is an open object: Router does not narrow, rename, or re-envelope the fields. When Router has non-blocking notes about the request''s inputs it adds one top-level `warnings` array of `RouterWarning` objects, unless the partner''s document already has a `warnings` field, which is then left as the partner sent it. It is a named component (never an inline anonymous object) because ComfyUI''s spec-driven codegen needs a class to generate. For the concrete shape one model returns, read that model''s own document at `GET /v2/models/{provider}/{model}/openapi.json`, whose `200` carries the per-model output schema when Comfy has described it.'
       additionalProperties: true
     RouterModelRealtime:
       type: object
@@ -2170,6 +2281,14 @@ components:
           description: Present only alongside `asset_save_status`. One entry for every output `asset_outputs` reports `saved`, in the same order, naming only the asset id - a convenience for a caller that needs no more than the ids of what was saved. A caller that also needs to know about an output that was not saved reads `asset_outputs` instead.
           items:
             $ref: '#/components/schemas/RouterAsset'
+        lifecycle:
+          allOf:
+          - $ref: '#/components/schemas/RouterGenerationLifecycle'
+          description: When each step of this generation was recorded. Present only on the status read, and only where it is enabled for the caller's workspace; absent, not null, everywhere else.
+        answers:
+          allOf:
+          - $ref: '#/components/schemas/RouterGenerationAnswers'
+          description: 'Direct answers to what a caller asks about a generation: is it still running, can the result be fetched, is it safe to submit again, and was it charged. Present exactly when `lifecycle` is.'
       required:
       - request_id
       - status
@@ -2193,6 +2312,11 @@ components:
           allOf:
           - $ref: '#/components/schemas/RouterCostEstimate'
           description: 'The pre-flight cost estimate for this request, present on a fresh admission when the cost estimate is enabled for the caller. It quotes the provider leg this request was pinned to (the queue has no fallback loop, so `fallback_provider` never changes the leg that runs). When no figure can be given it is still present, with `source: unknown`; the submission never fails because of the estimate. Omitted on an idempotent replay (`Idempotent-Replayed: true`), because the original quote is not stored. It is an estimate, not the final charge, and not a price lock: the run is charged at the rates in force when it is rated, and the settled charge in your workspace''s usage and billing records is final.'
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/RouterWarning'
+          description: Non-blocking notes about how the inputs of this request combine. Omitted when there are none, or when the check is off. The request is queued either way.
       required:
       - request_id
       - status
@@ -2301,6 +2425,23 @@ components:
             $ref: '#/components/schemas/RouterValidationErrorDetail'
       required:
       - detail
+    RouterWarning:
+      type: object
+      description: A non-blocking note about a request that was accepted. It never changes the response status, and it never repeats a value the request sent.
+      required:
+      - code
+      - field
+      - message
+      properties:
+        code:
+          type: string
+          description: A stable reason code, such as `setting_conflict`, `inputs_conflict` or `too_few_items`. New codes can be added, so treat an unknown one as a generic warning.
+        field:
+          type: string
+          description: The request field the note is about, as a path such as `body.duration`.
+        message:
+          type: string
+          description: A human-readable explanation. Do not parse it.
   responses:
     RouterConcurrencyLimited:
       description: 'The caller is holding as much in-flight capacity as they are allowed and the request was refused before it reached the model. The bucket is `concurrency_limit_exceeded` for every in-flight bound and `detail` says which bound was hit: the number of concurrent calls; the number of concurrent calls to models classed expensive, a quarter of the concurrent-call limit shared with partner-node calls, whose refusal also carries the `X-Model-Concurrency-Limit`, `X-Model-Concurrency-Current` and `X-Model-Concurrency-Remaining` headers; or the committed spend of the calls still in flight, whose refusal also carries the `X-Committed-Spend-Limit`, `X-Committed-Spend-Current` and `X-Committed-Spend-Remaining` headers (USD cents). Retry once one of the caller''s own in-flight calls finishes - for the expensive-model bound, one of their calls to an expensive model, which may be a partner-node call. The same status also carries `rate_limited` when the caller has spent their per-caller request allowance: that refusal sends `Retry-After`, and the wait it names is the whole remedy, because finishing in-flight calls does not refill it. The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`.'
