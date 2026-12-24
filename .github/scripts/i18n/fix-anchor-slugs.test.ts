@@ -8,6 +8,8 @@ import {
   suggestAnchorFix,
   scanFileForAnchorIssues,
   applyAnchorFix,
+  localizedAnchorFor,
+  type AnchorEntry,
 } from "./fix-anchor-slugs.ts";
 
 describe("slugify (aligned with check-anchors.py)", () => {
@@ -100,6 +102,30 @@ describe("suggestAnchorFix", () => {
     expect(anchors).not.toContain("并发限制");
   });
 
+  test("drops a text-slug alias shared by two different explicit ids", () => {
+    const dir = mkdtempSync(join(tmpdir(), "anchor-alias-"));
+    const file = join(dir, "ambiguous.mdx");
+    writeFileSync(
+      file,
+      ["## Chat {#ClaudeNode}", "", "## Chat {#other-chat}", ""].join("\n")
+    );
+    const same = join(dir, "same.mdx");
+    writeFileSync(same, ["## Chat {#ClaudeNode}", "", "## Chat {#ClaudeNode}", ""].join("\n"));
+    try {
+      const ambiguous = new Map<string, string>();
+      collectAnchors(file, ambiguous);
+      // two ids behind one text slug: no automatic repair target
+      expect(ambiguous.get("chat")).toBeUndefined();
+
+      const repeated = new Map<string, string>();
+      collectAnchors(same, repeated);
+      // the same id twice is not a conflict
+      expect(repeated.get("chat")).toBe("ClaudeNode");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("handles explicit-anchor pages (validate_inputs)", () => {
     expect(suggestAnchorFix("zh/custom-nodes/backend/server_overview.mdx", "validate-inputs")).toBe(
       "validate_inputs"
@@ -176,6 +202,50 @@ describe("scanFileForAnchorIssues", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("localizedAnchorFor", () => {
+  const e = (anchor: string, origin: string): AnchorEntry => ({ anchor, origin });
+
+  test("pairs a snippet anchor by source file when the locale import order differs", () => {
+    const en = [
+      e("intro", "guide.mdx"),
+      e("list", "snippets/models.mdx"),
+      e("upload", "snippets/models.mdx"),
+      e("list", "snippets/generate.mdx"),
+    ];
+    const target = [
+      e("введение", "guide.mdx"),
+      e("список-генерировать", "snippets/generate.mdx"),
+      e("загрузка", "snippets/generate.mdx"),
+      e("список-моделей", "snippets/models.mdx"),
+      e("загрузить", "snippets/models.mdx"),
+    ];
+    // ru imports generate before models; the EN `list` that counts is models',
+    // so a flat index would land on the generate snippet's section
+    expect(localizedAnchorFor(en, target, "list")).toBe("список-моделей");
+  });
+
+  test("uses the first English occurrence, not the first origin seen", () => {
+    // English document order: page `a`, snippet `x`, then page `x`. The page
+    // origin is inserted first, yet the anchor resolves to the snippet's `x`.
+    const en = [e("a", "guide.mdx"), e("x", "snippets/part.mdx"), e("x", "guide.mdx")];
+    const target = [
+      e("а", "guide.mdx"),
+      e("икс-раздел", "guide.mdx"),
+      e("икс-сниппет", "snippets/part.mdx"),
+    ];
+    expect(localizedAnchorFor(en, target, "x")).toBe("икс-сниппет");
+  });
+
+  test("reports drift as null and an unknown English anchor as undefined", () => {
+    const en = [e("a", "guide.mdx"), e("b", "guide.mdx")];
+    const target = [e("а", "guide.mdx")];
+    expect(localizedAnchorFor(en, target, "b")).toBeNull();
+    expect(
+      localizedAnchorFor(en, [e("а", "guide.mdx"), e("б", "guide.mdx")], "zzz")
+    ).toBeUndefined();
   });
 });
 

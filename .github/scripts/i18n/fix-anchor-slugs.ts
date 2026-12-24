@@ -122,6 +122,10 @@ export function collectAnchorEntries(
 ): AnchorEntry[] {
   const entries: AnchorEntry[] = [];
   const seenFiles = new Set<string>();
+  // Text slugs that two explicit-id headings map to different ids: an alias
+  // repair through one of them would be a guess, so the slug stays unaliased
+  // and the link is left for manual review.
+  const ambiguousAliases = new Set<string>();
   const walk = (p: string, origin: string) => {
     const full = p.startsWith("/") ? p : join(REPO_ROOT, p);
     if (seenFiles.has(full)) return;
@@ -167,7 +171,12 @@ export function collectAnchorEntries(
           add(em[1]);
           if (explicitAliases) {
             const pre = ht.slice(0, em.index).trim();
-            if (pre) explicitAliases.set(slugify(pre), em[1]);
+            if (pre) {
+              const slug = slugify(pre);
+              const prev = explicitAliases.get(slug);
+              if (prev === undefined) explicitAliases.set(slug, em[1]);
+              else if (prev !== em[1]) ambiguousAliases.add(slug);
+            }
           }
         } else {
           add(slugify(ht));
@@ -186,6 +195,9 @@ export function collectAnchorEntries(
     }
   };
   walk(path, englishPathFor(path) ?? path);
+  if (explicitAliases) {
+    for (const slug of ambiguousAliases) explicitAliases.delete(slug);
+  }
   return entries;
 }
 
@@ -343,6 +355,30 @@ export function scanFileForAnchorIssues(file: string): AnchorIssue[] {
   return issues;
 }
 
+/** Map an English anchor onto the localized page by position, pairing anchors
+ *  per origin file (page body vs each imported snippet) so a locale that
+ *  imports the same snippets in another order cannot shift the result onto an
+ *  unrelated section. The English anchor resolves to its FIRST occurrence in
+ *  document order, never to whichever origin happens to come first.
+ *  Returns the localized anchor, `undefined` when English has no such anchor,
+ *  or `null` when the two sides drifted and guessing is unsafe. */
+export function localizedAnchorFor(
+  enEntries: AnchorEntry[],
+  targetEntries: AnchorEntry[],
+  anchor: string
+): string | null | undefined {
+  const firstIndex = enEntries.findIndex((e) => e.anchor === anchor);
+  if (firstIndex === -1) return undefined;
+  const origin = enEntries[firstIndex].origin;
+  const enGroup = enEntries.filter((e) => e.origin === origin);
+  const twin = targetEntries.filter((e) => e.origin === origin);
+  if (twin.length !== enGroup.length) return null; // drifted; do not guess
+  const posInOrigin = enEntries
+    .slice(0, firstIndex)
+    .filter((e) => e.origin === origin).length;
+  return twin[posInOrigin]?.anchor ?? null;
+}
+
 /** Find the correct localized anchor for a broken (target, anchor) pair, or
  *  null when it cannot be determined automatically. */
 export function suggestAnchorFix(target: string, anchor: string): string | null {
@@ -373,24 +409,8 @@ export function suggestAnchorFix(target: string, anchor: string): string | null 
   // Pair anchors per origin file, not by flat index: a locale may import the
   // same snippet set in a different order, which shifts every later index onto
   // an unrelated section.
-  const byOrigin = (entries: AnchorEntry[]) => {
-    const groups = new Map<string, string[]>();
-    for (const e of entries) {
-      const group = groups.get(e.origin);
-      if (group) group.push(e.anchor);
-      else groups.set(e.origin, [e.anchor]);
-    }
-    return groups;
-  };
-  const enGroups = byOrigin(enEntries);
-  const targetGroups = byOrigin(targetEntries);
-  for (const [origin, group] of enGroups) {
-    const idx = group.indexOf(anchor);
-    if (idx === -1) continue;
-    const twin = targetGroups.get(origin);
-    if (!twin || twin.length !== group.length) return null; // drifted; do not guess
-    return twin[idx];
-  }
+  const mapped = localizedAnchorFor(enEntries, targetEntries, anchor);
+  if (mapped !== undefined) return mapped; // null = drifted; do not guess
 
   // Fallback: hyphen/underscore drift (e.g. link `#validate-inputs` but the
   // heading `VALIDATE_INPUTS` slugs to `validate_inputs`). Only accept when
@@ -487,6 +507,7 @@ export async function fixAnchorSlugs(opts: {
         if (next === null) {
           console.warn(`  ! pattern not found: ${f}:${it.line} (${it.url})`);
           stats.fixed--;
+          stats.unresolved++;
           it.fix = null;
           continue;
         }
