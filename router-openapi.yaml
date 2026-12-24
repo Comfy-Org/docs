@@ -1587,6 +1587,11 @@ components:
         reason:
           type: string
           description: 'Present only when `source` is `unknown`: `not_quotable` (Router cannot price this call before it runs - its price depends on what the provider reports back, or the body does not bound a billed quantity), `unpriced_model` (the rate card does not price this request), `byok` (queued submit only: the run uses your own provider key, so Comfy bills nothing for it), or `pricing_unavailable` (queued submit only: the rate card could not be read when the request was admitted; this is transient, and the run is still charged as usual). Read any other value as `not_quotable`.'
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/RouterWarning'
+          description: Non-blocking notes about how the inputs of this request combine. Omitted when there are none, or when the check is off. Set on the estimate route's own response only; a queued submit returns them beside its `estimate`.
     RouterErrorResponse:
       type: object
       description: 'Router''s request-level error body: what is returned when the request never reached the model, or failed for a reason the model itself did not report - auth, quota, an unknown model ID, or provider transport. A model-level validation failure has its own shape, `RouterValidationErrorResponse`, because flattening a FastAPI `detail[]` array into this `detail` string would destroy the per-field granularity an SDK branches on.'
@@ -1793,7 +1798,7 @@ components:
       - limit
     RouterModelOutput:
       type: object
-      description: 'A partner model''s native JSON output document, returned to the caller as-is. Its concrete shape is owned by the partner rather than by Comfy, so this is an open object: Router does not narrow, rename, or re-envelope the fields. It is a named component (never an inline anonymous object) because ComfyUI''s spec-driven codegen needs a class to generate. For the concrete shape one model returns, read that model''s own document at `GET /v2/models/{provider}/{model}/openapi.json`, whose `200` carries the per-model output schema when Comfy has described it.'
+      description: 'A partner model''s native JSON output document, returned to the caller as-is. Its concrete shape is owned by the partner rather than by Comfy, so this is an open object: Router does not narrow, rename, or re-envelope the fields. When Router has non-blocking notes about the request''s inputs it adds one top-level `warnings` array of `RouterWarning` objects, unless the partner''s document already has a `warnings` field, which is then left as the partner sent it. It is a named component (never an inline anonymous object) because ComfyUI''s spec-driven codegen needs a class to generate. For the concrete shape one model returns, read that model''s own document at `GET /v2/models/{provider}/{model}/openapi.json`, whose `200` carries the per-model output schema when Comfy has described it.'
       additionalProperties: true
     RouterModelRealtime:
       type: object
@@ -2193,6 +2198,11 @@ components:
           allOf:
           - $ref: '#/components/schemas/RouterCostEstimate'
           description: 'The pre-flight cost estimate for this request, present on a fresh admission when the cost estimate is enabled for the caller. It quotes the provider leg this request was pinned to (the queue has no fallback loop, so `fallback_provider` never changes the leg that runs). When no figure can be given it is still present, with `source: unknown`; the submission never fails because of the estimate. Omitted on an idempotent replay (`Idempotent-Replayed: true`), because the original quote is not stored. It is an estimate, not the final charge, and not a price lock: the run is charged at the rates in force when it is rated, and the settled charge in your workspace''s usage and billing records is final.'
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/RouterWarning'
+          description: Non-blocking notes about how the inputs of this request combine. Omitted when there are none, or when the check is off. The request is queued either way.
       required:
       - request_id
       - status
@@ -2301,6 +2311,23 @@ components:
             $ref: '#/components/schemas/RouterValidationErrorDetail'
       required:
       - detail
+    RouterWarning:
+      type: object
+      description: A non-blocking note about a request that was accepted. It never changes the response status, and it never repeats a value the request sent.
+      required:
+      - code
+      - field
+      - message
+      properties:
+        code:
+          type: string
+          description: A stable reason code, such as `setting_conflict`, `inputs_conflict` or `too_few_items`. New codes can be added, so treat an unknown one as a generic warning.
+        field:
+          type: string
+          description: The request field the note is about, as a path such as `body.duration`.
+        message:
+          type: string
+          description: A human-readable explanation. Do not parse it.
   responses:
     RouterConcurrencyLimited:
       description: 'The caller is holding as much in-flight capacity as they are allowed and the request was refused before it reached the model. The bucket is `concurrency_limit_exceeded` for every in-flight bound and `detail` says which bound was hit: the number of concurrent calls; the number of concurrent calls to models classed expensive, a quarter of the concurrent-call limit shared with partner-node calls, whose refusal also carries the `X-Model-Concurrency-Limit`, `X-Model-Concurrency-Current` and `X-Model-Concurrency-Remaining` headers; or the committed spend of the calls still in flight, whose refusal also carries the `X-Committed-Spend-Limit`, `X-Committed-Spend-Current` and `X-Committed-Spend-Remaining` headers (USD cents). Retry once one of the caller''s own in-flight calls finishes - for the expensive-model bound, one of their calls to an expensive model, which may be a partner-node call. The same status also carries `rate_limited` when the caller has spent their per-caller request allowance: that refusal sends `Retry-After`, and the wait it names is the whole remedy, because finishing in-flight calls does not refill it. The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`.'
