@@ -70,6 +70,21 @@ describe("suggestAnchorFix", () => {
     expect(suggestAnchorFix("zh/custom-nodes/js/javascript_hooks.mdx", "调用顺序")).toBeNull();
   });
 
+  test("maps the localized text slug of an explicit-id heading to the explicit id", () => {
+    expect(
+      suggestAnchorFix("ru/installation/desktop/usage/build-management.mdx", "обновить-comfyui")
+    ).toBe("update-comfyui");
+    expect(suggestAnchorFix("zh/development/deploy/cloud-usage.mdx", "并发限制")).toBe(
+      "concurrency-limits"
+    );
+  });
+
+  test("collectAnchors does not expose the text slug of an explicit-id heading", () => {
+    const anchors = collectAnchors("zh/development/deploy/cloud-usage.mdx");
+    expect(anchors).toContain("concurrency-limits");
+    expect(anchors).not.toContain("并发限制");
+  });
+
   test("handles explicit-anchor pages (validate_inputs)", () => {
     expect(suggestAnchorFix("zh/custom-nodes/backend/server_overview.mdx", "validate-inputs")).toBe(
       "validate_inputs"

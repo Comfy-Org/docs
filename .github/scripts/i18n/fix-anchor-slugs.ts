@@ -98,7 +98,10 @@ const HTML_HREF_RE = /<a[^>]*\bhref\s*=\s*["']([^"']+)["']/g;
 
 /** Ordered anchors a page provides: heading slugs, {#..} ids, id attrs,
  *  component titles, and anchors from imported snippets. */
-export function collectAnchors(path: string): string[] {
+export function collectAnchors(
+  path: string,
+  explicitAliases?: Map<string, string>
+): string[] {
   const anchors: string[] = [];
   const seenFiles = new Set<string>();
   const walk = (p: string) => {
@@ -140,8 +143,13 @@ export function collectAnchors(path: string): string[] {
         const em = EXPLICIT_ANCHOR_RE.exec(ht);
         if (em) {
           // A heading with an explicit {#id} renders only that id; the
-          // localized text slug is not an anchor on the page.
+          // localized text slug is not an anchor on the page. Record the
+          // text slug as an alias so a link that used it can be repaired.
           anchors.push(em[1]);
+          if (explicitAliases) {
+            const pre = ht.slice(0, em.index).trim();
+            if (pre) explicitAliases.set(slugify(pre), em[1]);
+          }
         } else {
           anchors.push(slugify(ht));
         }
@@ -282,9 +290,16 @@ export function scanFileForAnchorIssues(file: string): AnchorIssue[] {
 /** Find the correct localized anchor for a broken (target, anchor) pair, or
  *  null when it cannot be determined automatically. */
 export function suggestAnchorFix(target: string, anchor: string): string | null {
-  const targetAnchors = collectAnchors(target);
+  const explicitAliases = new Map<string, string>();
+  const targetAnchors = collectAnchors(target, explicitAliases);
   const targetSet = new Set(targetAnchors);
   if (targetSet.has(anchor)) return null; // already fine
+
+  // A link written against the localized text slug of an explicit-id heading
+  // (`#обновить-comfyui` for `## Обновить ComfyUI {#update-comfyui}`) is dead
+  // on the page; point it at the explicit id.
+  const aliased = explicitAliases.get(anchor);
+  if (aliased) return aliased;
 
   const enPath = englishPathFor(target);
   if (!enPath || !existsSync(join(REPO_ROOT, enPath))) return null;
