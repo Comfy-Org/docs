@@ -297,6 +297,21 @@ Links to such a heading keep the explicit id (for example `#update-comfyui`),
 which is identical to the English source. Rewriting them to the localized text
 slug would produce a link that lands at the top of the page.
 
+Repair rules that keep the automatic rewrite from pointing at the wrong place:
+
+- **The English source has the last word on a fragment.** A localized text slug
+  is only a repair hint, and it is used only when the English source has no
+  anchor of its own with that fragment. `#chat` names both `### Chat {#ClaudeNode}`
+  and the English `### Chat` heading; the real heading wins.
+- **Snippet anchors are aligned by source file, not by import order.** A locale
+  may `import` the same snippets in a different order, which shifts a flat
+  anchor list onto unrelated sections; anchors from a snippet are paired with
+  the same English snippet, and a drifted snippet group is left for manual
+  review.
+- **A fix rewrites the exact link it validated.** Each issue carries the column
+  of its URL, so a line holding a valid link and a broken one that share a
+  fragment only changes the broken link.
+
 ### Long pages (chunked translation)
 
 Very long MDX files (e.g. `tutorials/partner-nodes/pricing.mdx`) exceed model

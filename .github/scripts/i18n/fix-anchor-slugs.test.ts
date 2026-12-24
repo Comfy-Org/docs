@@ -7,6 +7,7 @@ import {
   collectAnchors,
   suggestAnchorFix,
   scanFileForAnchorIssues,
+  applyAnchorFix,
 } from "./fix-anchor-slugs.ts";
 
 describe("slugify (aligned with check-anchors.py)", () => {
@@ -79,6 +80,20 @@ describe("suggestAnchorFix", () => {
     );
   });
 
+  test("prefers the real English heading over an explicit-id alias", () => {
+    // `#chat` is the text slug of `### Chat {#ClaudeNode}` on the ja page AND the
+    // anchor of the English `### Chat` heading; the real heading wins.
+    expect(suggestAnchorFix("ja/tutorials/partner-nodes/pricing.mdx", "chat")).toBe("チャット");
+  });
+
+  test("aligns snippet anchors by source file, not by import order", () => {
+    // ru/comfy-cli/reference.mdx imports the same snippets as EN in a different
+    // order; a flat index list would land on Google's `#cli-upload` section.
+    expect(suggestAnchorFix("ru/comfy-cli/reference.mdx", "model-aliases-selected")).toBe(
+      "псевдонимы-моделей-выбранные"
+    );
+  });
+
   test("collectAnchors does not expose the text slug of an explicit-id heading", () => {
     const anchors = collectAnchors("zh/development/deploy/cloud-usage.mdx");
     expect(anchors).toContain("concurrency-limits");
@@ -128,6 +143,11 @@ describe("scanFileForAnchorIssues", () => {
       // #feedback / #categories do not exist on the zh javascript_hooks page
       const anchors = issues.map((i) => i.anchor).sort();
       expect(anchors).toEqual(["categories", "feedback"]);
+      // each issue points at its own link, so a fix cannot hit the other one
+      const line = `[フィードバック](/zh/custom-nodes/js/javascript_hooks.mdx#feedback) [カテゴリ](/zh/custom-nodes/js/javascript_hooks.mdx#categories)`;
+      for (const issue of issues) {
+        expect(line.slice(issue.col, issue.col + issue.url.length)).toBe(issue.url);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -156,5 +176,47 @@ describe("scanFileForAnchorIssues", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("applyAnchorFix", () => {
+  const issue = (line: string, url: string, anchor: string, fix: string) => ({
+    file: "fake.mdx",
+    line: 1,
+    col: line.indexOf(url),
+    url,
+    target: "ru/installation/desktop/usage/build-management.mdx",
+    anchor,
+    fix,
+  });
+
+  test("rewrites only the link it was given, not the first matching fragment", () => {
+    // The first link is valid (its target has an ordinary `## Обновить ComfyUI`
+    // heading); the second needs the explicit id. A first-match replace would
+    // break the valid link and leave the broken one alone.
+    const line =
+      "[Migration](/ru/installation/desktop/usage/migrate#обновить-comfyui) [Build](/ru/installation/desktop/usage/build-management#обновить-comfyui)";
+    const url = "/ru/installation/desktop/usage/build-management#обновить-comfyui";
+    expect(applyAnchorFix(line, issue(line, url, "обновить-comfyui", "update-comfyui"))).toBe(
+      "[Migration](/ru/installation/desktop/usage/migrate#обновить-comfyui) [Build](/ru/installation/desktop/usage/build-management#update-comfyui)"
+    );
+  });
+
+  test("keeps a percent-encoded fragment encoded", () => {
+    const url =
+      "/ru/installation/desktop/usage/build-management#" +
+      encodeURIComponent("обновить-comfyui");
+    const line = `[Build](${url})`;
+    expect(applyAnchorFix(line, issue(line, url, "обновить-comfyui", "update-comfyui"))).toBe(
+      "[Build](/ru/installation/desktop/usage/build-management#update-comfyui)"
+    );
+  });
+
+  test("refuses when the URL is no longer at the recorded column", () => {
+    const line = "[Build](/ru/installation/desktop/usage/build-management#обновить-comfyui)";
+    const url = "/ru/installation/desktop/usage/build-management#обновить-comfyui";
+    const stale = issue(line, url, "обновить-comfyui", "update-comfyui");
+    stale.col += 2;
+    expect(applyAnchorFix(line, stale)).toBeNull();
   });
 });
