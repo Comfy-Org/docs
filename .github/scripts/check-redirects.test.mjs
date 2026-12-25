@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { validate } from './check-redirects.mjs'
@@ -54,4 +57,46 @@ test('only configured OpenAPI directories get a preview reminder', () => {
   assert.equal(warnings.length, 1)
   assert.equal(errors.length, 1)
   assert.match(errors[0], /cloud-typo/)
+})
+
+test('an unrelated wildcard match cannot cover a missing page', () => {
+  const config = { redirects: [rule('/old/:slug*', '/zh/:slug*#intro')] }
+  for (const file of ['old/missing.md', 'old/missing.mdx']) {
+    assert.match(validate(config, files, [file], true).errors[0], /old\/missing -> \/zh\/missing/)
+  }
+  assert.deepEqual(validate(config, files, ['old/guide.md'], true).errors, [])
+  assert.deepEqual(validate(config, files, ['old/a/b.md'], true).errors.length, 1)
+})
+
+test('report wildcard-to-literal overlaps and fail actual moved-page chains', () => {
+  const config = { redirects: [rule('/zh-CN/:slug*', '/zh/:slug*'), rule('/zh/manage', '/zh/guide')] }
+  assert.match(validate(config, files).warnings[0], /zh-CN\/manage -> \/zh\/manage/)
+  assert.match(validate(config, files, ['zh-CN/manage.md']).errors[0], /chain/)
+  config.redirects.unshift(rule('/zh-CN/manage', '/zh/guide'))
+  assert.deepEqual(validate(config, files, ['zh-CN/manage.md']), { errors: [], warnings: [] })
+})
+
+test('exclude unpublished targets and ignore removed tooling files', () => {
+  const config = { redirects: [rule('/old', '/AGENTS'), rule('/start', '/guide')] }
+  const excluded = new Set(['AGENTS.md', 'readme/zh.md'])
+  const result = validate(config, [...files, 'AGENTS.md'], ['readme/zh.md'], true, excluded)
+  assert.equal(result.errors.length, 1)
+  assert.match(result.errors[0], /Missing redirect destination.*AGENTS/)
+  assert.match(validate(config, files, ['gone.md'], true).errors.at(-1), /removed page: gone.md/)
+})
+
+test('a spec-only summary change invalidates the previous generated URL', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'redirect-spec-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const source = join(dir, 'openapi.yaml')
+  const config = {
+    navigation: { openapi: { directory: 'ja/api-reference/v2', source } },
+    redirects: [rule('/old', '/ja/api-reference/v2/jobs/job-—-details')],
+  }
+  const write = summary => writeFileSync(source,
+    'paths:\n  /job:\n    get:\n      tags: [Jobs]\n      summary: ' + summary + '\n')
+  write('Job — details.')
+  assert.deepEqual(validate(config, files), { errors: [], warnings: [] })
+  write('Job status')
+  assert.match(validate(config, files).errors[0], /Missing generated endpoint/)
 })
