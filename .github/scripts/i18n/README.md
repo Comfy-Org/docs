@@ -291,6 +291,33 @@ pnpm translate:fix-anchors -- path/to/page.mdx
 `fix-anchor-slugs.ts` mirrors `check-anchors.py`'s slug rules and fence
 handling, so it never rewrites links the checker would consider valid.
 
+A heading with an explicit `{#anchor}` exposes only that id: neither the
+checker nor the rewriter treats the slug of its visible text as an anchor.
+Links to such a heading keep the explicit id (for example `#update-comfyui`),
+which is identical to the English source. Rewriting them to the localized text
+slug would produce a link that lands at the top of the page.
+
+Repair rules that keep the automatic rewrite from pointing at the wrong place:
+
+- **The English source has the last word on a fragment.** A localized text slug
+  is only a repair hint, and it is used only when the English source has no
+  anchor of its own with that fragment. `#chat` names both `### Chat {#ClaudeNode}`
+  and the English `### Chat` heading; the real heading wins. Two explicit-id
+  headings that share one text slug make the alias ambiguous: it is dropped and
+  the link goes to manual review, before the hyphen/underscore fallback could
+  pick one of the two ids.
+- **Snippet anchors are aligned by source file, not by import order.** A locale
+  may `import` the same snippets in a different order, which shifts a flat
+  anchor list onto unrelated sections; anchors from a snippet are paired with
+  the same English snippet, the English anchor resolves to its first occurrence
+  in document order, and a drifted snippet group is left for manual review. An
+  `import` wrapped across lines counts too, so the rewriter sees the same
+  snippet anchors as `check-anchors.py`.
+- **A fix rewrites the exact link it validated.** Each issue carries the column
+  of its URL, so a line holding a valid link and a broken one that share a
+  fragment only changes the broken link; a replacement rejected because the
+  file moved counts as unresolved, not as fixed.
+
 ### Long pages (chunked translation)
 
 Very long MDX files (e.g. `tutorials/partner-nodes/pricing.mdx`) exceed model
