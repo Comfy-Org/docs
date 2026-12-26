@@ -147,13 +147,107 @@ pnpm translate:repair-fences         # append missing closing ```
 pnpm translate:repair-truncated -- --lang ko
 pnpm translate:sync-hash             # update hashes after manual translation edits
 pnpm translate:sync-docs-json        # sync docs.json navigation paths (standalone)
+pnpm translate:router                # Router code pages (chrome + prose cache)
+pnpm translate:router:dry-run        # list Router targets; no writes; no network
+pnpm translate:router:check          # offline Router locale freshness
 ```
 
-**`docs.json` is not rewritten by `pnpm translate` by default.** Nav sync used to run
-after every page translate and would also normalize EN path casing against on-disk
-MDX filenames, so a changelog-only run could produce a large unrelated `docs.json`
-diff. When you add, move, or rename pages in the English nav, run
-`pnpm translate:sync-docs-json` (or `pnpm translate -- --with-docs-json`) separately.
+## URL boundaries in translations
+
+Run `pnpm translate:check-links` to scan localized Markdown and MDX pages and
+snippets. The read-only Translated Link Boundaries workflow checks changed localized files
+on pull requests. Changes to the checker, workflow, translation configuration
+or config loader run the full scan. On main, pushes touching those files or
+Markdown and MDX files also run the full scan. The checker uses
+English URLs to detect attached text, including full-width punctuation and
+Korean particles. It does not request external sites.
+
+Run `pnpm translate:fix-links` to delimit affected bare URLs with Markdown
+link syntax. For example, `https://example.org/login에` becomes
+`[https://example.org/login](https://example.org/login)에`. Review the diff.
+When the destination is ambiguous or inside an existing link, the command
+reports the file and line and exits nonzero. Check the English source before
+fixing those cases manually.
+
+New translations check HTTP and HTTPS destinations before writing a page,
+snippet, section or Router prose cache entry. Changed, added or missing URLs
+fail validation. Keep reference IDs and definitions intact. The check counts
+written destinations, so expanding a shared definition into multiple inline
+links can fail validation. A failed section remains pending for the next run. If a forced
+refresh of a current page or snippet fails URL validation, the translator
+records a retry in the ignored `.github/i18n-logs/link-retries/` directory.
+A normal rerun in the same checkout retries it without changing the previous
+translation. In a fresh checkout, repeat the forced refresh. The check
+skips frontmatter, code examples, comments and JSX tags. Existing internal
+path localization and anchor repair run separately.
+
+## Router flow
+
+Router **model code pages** and the catalog indexes are not LLM-translated as MDX.
+`translate-router.ts` re-renders them from the shared generator (`gen-code-pages.ts`),
+a fixed chrome dictionary, and a committed prose cache. `npm run translate` /
+`pnpm translate` runs this flow automatically after the generic pass; pass
+`--no-router` to opt out.
+
+**Owned by the Router flow** (generic translator skips these):
+
+- `development/comfy-router/models/**/code.mdx`
+- `development/comfy-router/models.mdx`
+- `development/comfy-router/providers.mdx`
+
+**Stays on the generic translator:**
+
+- Router guide pages under `development/comfy-router/` (queue, headers, quickstart, …)
+- Snippets under `snippets/comfy-router/` (and `snippets/{lang}/comfy-router/`)
+
+### Chrome dictionary
+
+Fixed labels (Quick start, Model ID, tab titles, catalog table headers, …) live in
+[`code-page-chrome.ts`](./code-page-chrome.ts) as `LOCALE_CHROME`. Every locale in
+`translation-config.json` must have the same key set as `en`.
+
+- **Add a locale:** add a `CodePageChrome` object, register it in `LOCALE_CHROME`
+  (with `inputSection` / `outputSection`), and keep `assertChromeCoverage` green.
+- **Add a chrome string:** add the key to the `en` object first, then every locale;
+  use `{name}`-style tokens and `fill()` for parameterized copy.
+
+### Prose cache
+
+Run `pnpm translate` with the translation API configured in the environment or
+`.env.local`. The Router phase collects new descriptions, result notes and code
+comments, translates each missing string once per language, and renders the pages.
+For Router pages alone, run `pnpm translate:router`. Both commands reuse cached
+translations, including when you force a page rewrite.
+
+Each successful translation is saved to
+`.github/scripts/i18n/cache/code-pages.<lang>.json`. Keys use the first 16 hex
+characters of SHA-256 over the language code, a NUL byte and the English text.
+If a translation fails, the command exits nonzero. Rerun the same command to
+resume. Commit the updated caches alongside the generated pages.
+
+The catalog uses localized templates for counts. Changing a count requires no
+translation. Use `--fill-translations` on the Router command only when you also
+want to retry suspect existing translations. Dry runs and checks never call the
+translation API. An explicit `--offline` update reports and skips uncached pages.
+
+### Commands
+
+```bash
+pnpm translate:router                              # auto-fill and render all locales
+pnpm translate:router -- --offline                 # render from cache only
+pnpm translate:router -- --lang es,de,ru           # subset
+pnpm translate:router -- --paths hi3d/embroidery   # model ids or English paths
+pnpm translate:router:dry-run                      # no writes
+pnpm translate:router:check-cache                  # verify all cache entries offline
+pnpm translate:router:check                        # exit 1 if stale/missing
+pnpm translate -- --no-router                      # generic pass only
+```
+
+A successful full Router update mirrors the English model group in `docs.json`
+for the selected languages, preserving existing translated labels. Targeted
+page runs leave navigation unchanged. Use `--no-sync-docs-json` to opt out.
+For site-wide navigation changes, use `pnpm translate:sync-docs-json` or
+`pnpm translate -- --with-docs-json`.
 
 Quality controls during/after a run write to `.github/i18n-logs/translate/`
 (gitignored): semantic mismatches reported by the model, and a truncation scan
@@ -196,6 +290,33 @@ pnpm translate:fix-anchors -- path/to/page.mdx
 
 `fix-anchor-slugs.ts` mirrors `check-anchors.py`'s slug rules and fence
 handling, so it never rewrites links the checker would consider valid.
+
+A heading with an explicit `{#anchor}` exposes only that id: neither the
+checker nor the rewriter treats the slug of its visible text as an anchor.
+Links to such a heading keep the explicit id (for example `#update-comfyui`),
+which is identical to the English source. Rewriting them to the localized text
+slug would produce a link that lands at the top of the page.
+
+Repair rules that keep the automatic rewrite from pointing at the wrong place:
+
+- **The English source has the last word on a fragment.** A localized text slug
+  is only a repair hint, and it is used only when the English source has no
+  anchor of its own with that fragment. `#chat` names both `### Chat {#ClaudeNode}`
+  and the English `### Chat` heading; the real heading wins. Two explicit-id
+  headings that share one text slug make the alias ambiguous: it is dropped and
+  the link goes to manual review, before the hyphen/underscore fallback could
+  pick one of the two ids.
+- **Snippet anchors are aligned by source file, not by import order.** A locale
+  may `import` the same snippets in a different order, which shifts a flat
+  anchor list onto unrelated sections; anchors from a snippet are paired with
+  the same English snippet, the English anchor resolves to its first occurrence
+  in document order, and a drifted snippet group is left for manual review. An
+  `import` wrapped across lines counts too, so the rewriter sees the same
+  snippet anchors as `check-anchors.py`.
+- **A fix rewrites the exact link it validated.** Each issue carries the column
+  of its URL, so a line holding a valid link and a broken one that share a
+  fragment only changes the broken link; a replacement rejected because the
+  file moved counts as unresolved, not as fixed.
 
 ### Long pages (chunked translation)
 
@@ -389,6 +510,10 @@ Frontend path resolves in order:
 | File | Role |
 |------|------|
 | `translate-i18n.ts` | translation entry point |
+| `translate-router.ts` | Router code-page i18n entry (forwards to `gen-code-pages.ts`) |
+| `code-page-chrome.ts` | fixed chrome dictionary for Router model/catalog pages |
+| `code-page-prose.ts` | prose cache load/save/fill (`cache/code-pages.<lang>.json`) |
+| `code-page-locale.ts` | locale render context helpers used by the generator |
 | `chunked-translate.ts` | split/reassemble long MDX (`heading_sections`, `update_blocks`) |
 | `sync-hash-i18n.ts` | Refresh translation hashes after manual edits (no API) |
 | `repair-fences-i18n.ts` | Append missing closing ``` in translations (no API) |
@@ -399,3 +524,4 @@ Frontend path resolves in order:
 | `check-translation-truncation.ts` | detect truncated output |
 | `check-i18n-sync.mjs` | PR check: English changes have matching translations |
 | `translation-config.json` | languages, skip paths, `preserve_terms`, frontend path |
+| `cache/code-pages.<lang>.json` | committed prose translations for Router code pages |

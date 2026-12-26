@@ -8,7 +8,7 @@ openapi: 3.0.3
 info:
   title: Comfy API v2
   version: 2.0.0
-  description: "The official, versioned HTTP API for running ComfyUI workflows from\nexternal applications: upload inputs, submit a workflow, observe\nexecution, retrieve results.\n\nDesign principles:\n- **Poll-first.** Every capability is reachable via plain GET polling;\n  the SSE stream is a live enhancement, never the source of truth.\n- **Everything is resumable.** Submission is idempotent; job state and\n  outputs are retrievable by ID until `expires_at`.\n- **UUID identity, content-addressed dedup.** Assets are UUID-identified\n  records over blobs keyed by a server-computed blake3 hash. The hash is\n  nullable and may be computed lazily.\n- **Follow links, don't build URLs.** Responses embed follow-up URLs.\n\nAdditive changes only within v2; breaking changes require v3.\n"
+  description: "The official, versioned HTTP API for running ComfyUI workflows from\nexternal applications: upload inputs, submit a workflow, observe\nexecution, retrieve results.\n\nDesign principles:\n- **Poll-first.** Every capability is reachable via plain GET polling;\n  the SSE stream is a live enhancement, never the source of truth.\n- **Everything is resumable.** Submission is idempotent; job and output\n  records are retrievable by ID. `expires_at` marks when output content\n  may stop being served, not when the records go. Exception: where a\n  serverless deployment sweeps expired assets, an expired asset's record\n  is deleted with its content. Job records are never deleted at\n  `expires_at`.\n- **UUID identity, content-addressed dedup.** Assets are UUID-identified\n  records over blobs keyed by a server-computed blake3 hash. The hash is\n  nullable and may be computed lazily.\n- **Follow links, don't build URLs.** Responses embed follow-up URLs.\n\nAdditive changes only within v2; breaking changes require v3.\n"
 servers:
 - url: http://127.0.0.1:8189
   description: Self-hosted (comfy-api-proxy)
@@ -560,6 +560,144 @@ paths:
           $ref: '#/components/responses/DeploymentLookupUnavailable'
         '500':
           $ref: '#/components/responses/UpstreamError'
+  /api/v2/assets/{id}/lineage:
+    get:
+      operationId: getAssetLineage
+      tags:
+      - assets
+      summary: Where an asset came from, one step back
+      description: 'Comfy Cloud only. Returns the asset, its producing job and that job''s
+
+        workflow capture, and each recorded input slot with its `state`, the
+
+        matched record and the readable records it may have been made from.
+
+        One step back per call; follow a source''s job to go further.
+
+        Lineage is enabled per workspace: where it is not enabled, this route
+
+        answers `404` `asset_not_found`, the same as an unknown asset.
+
+
+        A job the caller cannot read is `job: null` with no capture or
+
+        inputs. Missing and restricted inputs both read `unavailable`, so a
+
+        caller never learns that a record it cannot read exists. Every enum
+
+        in the body (`state`, `via`, `match`, `pin`, `reason`,
+
+        `stored_graph`) is open: clients tolerate unknown values, and render an
+
+        unknown `state` as `unavailable`.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/AssetId'
+      responses:
+        '200':
+          description: The asset's lineage.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetLineageResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/UpstreamError'
+        '501':
+          description: '`not_implemented`: this surface does not serve lineage. Deployments and self-hosted servers always answer this.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        default:
+          description: 'Any other refusal, with its status and `code`: `404` `asset_not_found` (as `GET /api/v2/assets/{id}`): the asset is unknown or not readable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/v2/assets/{id}/lineage/sources:
+    get:
+      operationId: getAssetLineageSources
+      tags:
+      - assets
+      summary: More possible sources for one input slot
+      description: 'Comfy Cloud only. Pages the readable records one input slot (or
+
+        upstream step) may have come from, newest first, at most 50 a page.
+
+        `slot_ref` is the opaque token `GET /api/v2/assets/{id}/lineage`
+
+        returned for that slot; do not build or edit one. The last page has
+
+        no `next_cursor`. At most 1,000 readable candidates are scanned per
+
+        slot; past that the response says the list was cut. A `slot_ref` that
+
+        is malformed, unknown, for another asset, or names a job the caller
+
+        cannot read is `404` `job_not_found`, the same as an unknown job.
+
+        Where lineage is not enabled for the workspace, this route answers
+
+        `404` `asset_not_found`, the same as an unknown asset.
+
+        Enums are open: clients tolerate unknown values.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/AssetId'
+      - name: slot_ref
+        in: query
+        required: true
+        description: Opaque slot token from `GET /api/v2/assets/{id}/lineage`. Do not build or edit one.
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        required: false
+        description: 'The previous page''s `next_cursor`, unchanged. Opaque and not signed: the server re-derives scope and access from `slot_ref` alone on every page and treats the cursor only as an untrusted scan position. Not well-formed: `400` `invalid_cursor`.'
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        description: Most records per page. Above 50 is read as 50. Zero or less is `422` `invalid_request`.
+        schema:
+          type: integer
+          minimum: 1
+      responses:
+        '200':
+          description: One page of possible sources.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetLineageSourcesResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/UpstreamError'
+        '501':
+          description: '`not_implemented`: this surface does not serve lineage. Deployments and self-hosted servers always answer this.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        default:
+          description: 'Any other refusal, with its status and `code`: `400` `invalid_cursor`, `404` `asset_not_found` (the asset is unknown or not readable) or `job_not_found` (bad `slot_ref`), `422` `invalid_request`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v2/jobs:
     post:
       operationId: postJobs
@@ -683,7 +821,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '402':
-          description: '`insufficient_credits` (Cloud / serverless only).'
+          description: '`insufficient_credits` (Cloud / serverless only). The code is the same for every refusal billing makes; `message` says which. Buying credits does not lift a budget. When a budget the workspace set refused the job, `details.denied_reason` names it (`workspace_cap_exceeded`, `user_cap_exceeded`, `api_key_cap_exceeded` on Comfy Cloud, or `deployment_cap_exceeded` on a deployment''s address) and `details.budget`, when billing sent it, carries the budget''s `scope_kind`, `resets_at` and `set_by`, never its limit or spend, whoever the credential belongs to. Any other refusal has no `details`.'
           content:
             application/json:
               schema:
@@ -697,7 +835,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '422':
-          description: '`invalid_workflow` (with per-node details), `workflow_format_ui`, `missing_asset`, `idempotency_key_reuse`, `metadata_invalid` (for a bad key or value, the message and `details.key` name the key; for more than 16 pairs, the message gives the count and there are no `details`), or `metadata_not_supported` (a surface that keeps no job labels yet). On a deployment, also `model_not_ready` (the workflow names a model file still being added to the deployment; send it again once the file shows Ready) or `model_failed` (the file was not added; remove it and add it again). A workflow whose running nodes load a library model the deployment''s Release model policy does not allow is `invalid_workflow`, with `model_not_allowed` node errors.'
+          description: '`invalid_workflow` (with per-node details), `workflow_format_ui`, `missing_asset`, `idempotency_key_reuse`, `metadata_invalid` (for a bad key or value, the message and `details.key` name the key; for more than 16 pairs, the message gives the count and there are no `details`), or `metadata_not_supported` (a surface that keeps no job labels yet). On a deployment, also `model_not_ready` (the workflow names a model file still being added to the deployment; send it again once the file shows Ready) or `model_failed` (the file was not added; remove it and add it again). A workflow whose running nodes load a library model the deployment''s Release model policy does not allow is `invalid_workflow`, with `model_not_allowed` node errors. On a deployment whose workspace stores job files in its own storage location, also `storage_location_denied` (the location refuses the platform''s access; restore it and send the job again) or `storage_location_removed` (the location is being removed).'
           content:
             application/json:
               schema:
@@ -872,8 +1010,8 @@ paths:
       operationId: getJobWorkflow
       tags:
       - jobs
-      summary: The workflow behind a job — authoring version if pinned, executed graph otherwise
-      description: "Returns the workflow behind a job. The response's `format` field says\nwhich of two different shapes `workflow` is in:\n\n- `format: save` — the original authoring workflow exactly as saved\n  in the Comfy Cloud editor at the version the job ran, including\n  canvas layout and frontend-only nodes (e.g. Note nodes; Get/Set\n  nodes not yet expanded). Returned only when the job is pinned to a\n  specific workflow version — see the \"when you get which\" note\n  below.\n- `format: api` — the executed API-format prompt graph the job\n  actually ran: frontend-only constructs are gone and Get/Set nodes\n  are expanded. This is the same shape `POST /api/v2/jobs`'s\n  `workflow` request field takes, and never includes the\n  submission's `extra_data`, which can carry a live credential.\n\nAlways branch on `format`, never assume one or the other — which\nshape comes back depends on how the job was submitted, not on\nanything the caller controls per-request.\n\nA deliberate sub-resource, not a field on `GET /api/v2/jobs/{id}` —\nso the polling workhorse stays cheap and a caller pays for this only\nwhen it actually wants the workflow (for example, to recover what\nproduced a given output).\n\nTied to the job's own retention: this 404s under the same conditions\n`GET /api/v2/jobs/{id}` does (unknown, not-yours, or past its\nretention deadline) — there is no separate lifetime for the\nworkflow.\n\n**When you get which:** a job only carries a pinned workflow version\nwhen it was submitted with that association. Today that means jobs\nsubmitted from the Comfy Cloud frontend/editor. Jobs submitted\ndirectly through this v2 API (`POST /api/v2/jobs`) do not carry that\nassociation — v2 job submission has no version-linking fields yet —\nso they always get `format: api`. This is expected, not a bug: it\nwill change once v2 submission grows the same version pinning.\n\nA job pinned to a version also falls back to `format: api` if that\nversion, or the workflow it belongs to, is no longer readable by the\ncaller — for example the caller deleted the workflow since the job\nran. This is the same fallback as an unpinned job, and for the same\nreason: it is preferable to the alternative of erroring the whole\nrequest over data that is genuinely gone.\n"
+      summary: The workflow behind a job — authoring version if verified, executed graph otherwise
+      description: "Returns the workflow behind a job. The response's `format` field says\nwhich of two different shapes `workflow` is in:\n\n- `format: save` — the authoring workflow exactly as saved in the\n  Comfy Cloud editor at the version the job named, including canvas\n  layout and frontend-only nodes (e.g. Note nodes; Get/Set nodes not\n  yet expanded). Returned only when Comfy Cloud checked that the\n  editor canvas submitted with the job matched that saved version —\n  see the \"when you get which\" note below. It is the saved version,\n  not proof of what executed: use `format: api` for that.\n- `format: api` — the executed API-format prompt graph the job\n  actually ran: frontend-only constructs are gone and Get/Set nodes\n  are expanded. This is the same shape `POST /api/v2/jobs`'s\n  `workflow` request field takes. `workflow` never includes the\n  submission's `extra_data`, which can carry a live credential.\n\nAlways branch on `format`, never assume one or the other — which\nshape comes back depends on how the job was submitted, not on\nanything the caller controls per-request.\n\nA deliberate sub-resource, not a field on `GET /api/v2/jobs/{id}` —\nso the polling workhorse stays cheap and a caller pays for this only\nwhen it actually wants the workflow (for example, to recover what\nproduced a given output).\n\nTied to the job record: this 404s under the same conditions\n`GET /api/v2/jobs/{id}` does (unknown or not yours) — there is no\nseparate lifetime for the workflow, and `expires_at` does not end it.\nAccount deletion is an exception: it clears the stored workflow of a\njob in a personal workspace the account occupies alone, while the job\nitself still answers `200`. This operation then answers `200` with\n`format: api` and an empty `workflow`, even if a saved version remains\nreferenced. Comfy Cloud returns all lineage fields as null for these\ncleared workflows.\n\n**When you get which:** a job only carries a pinned workflow version\nwhen it was submitted with that association. Jobs submitted\ndirectly through this v2 API (`POST /api/v2/jobs`) do not carry that\nassociation — v2 job submission has no version-linking fields yet —\nso they always get `format: api`. This is expected, not a bug: it\nwill change once v2 submission grows the same version pinning.\n\n`format: save` means the job named a saved version and Comfy Cloud\nchecked that the canvas submitted with it matched that version. A\njob whose canvas was not checked (the check is not enabled for the\nworkspace, or did not run) or did not match gets `format: api`. The\ncheck compares the editor canvas, not the API prompt that ran.\n\nA job pinned to a version also falls back to `format: api` if that\nversion, or the workflow it belongs to, is no longer readable by the\ncaller — for example the caller deleted the workflow since the job\nran. This is the same fallback as an unpinned job, and for the same\nreason: it is preferable to the alternative of erroring the whole\nrequest over data that is genuinely gone.\n"
       parameters:
       - $ref: '#/components/parameters/JobId'
       responses:
@@ -895,13 +1033,67 @@ paths:
           $ref: '#/components/responses/DeploymentLookupUnavailable'
         '500':
           $ref: '#/components/responses/UpstreamError'
+  /api/v2/jobs/{id}/inputs:
+    get:
+      operationId: getJobInputs
+      tags:
+      - jobs
+      summary: A job's recorded inputs and where each came from
+      description: 'Comfy Cloud only. Returns `inputs_recorded`, `inputs_complete`,
+
+        `stored_graph` and each input slot with the same `state` as
+
+        `GET /api/v2/assets/{id}/lineage`. A sub-resource so
+
+        `GET /api/v2/jobs/{id}` polling stays cheap. `inputs_recorded: false`
+
+        means the slots come from a best-effort scan of the stored graph: an
+
+        empty list then says nothing about what the job read. Where lineage
+
+        is not enabled for the workspace, this route answers `404`
+
+        `job_not_found`, the same as an unknown job. Enums are open: clients
+
+        tolerate unknown values.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: The job's inputs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobInputsResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/UpstreamError'
+        '501':
+          description: '`not_implemented`: this surface does not serve lineage. Deployments and self-hosted servers always answer this.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        default:
+          description: 'Any other refusal, with its status and `code`: `404` `job_not_found`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v2/jobs/{id}/logs:
     get:
       operationId: getJobLogs
       tags:
       - jobs
       summary: What the run printed
-      description: "Returns the job's captured execution log. Fetched on demand: a log\nis a debugging artifact a caller wants occasionally, while\n`GET /api/v2/jobs/{id}` is polled to terminal on every run, so the\nlog is a resource of its own rather than a field that would ride\nevery one of those polls to be read at most once.\n\nCaptured whenever the worker reports its own outcome, success and\nfailure alike, since a job that succeeds while producing the wrong\nthing is exactly what a failure-only log cannot explain. A run the\nplatform or the provider killed — out of memory, a crashed worker, a\ntimeout, a job past its maximum runtime — never gets that far, so it\nreaches a terminal status carrying no log at all. That is a real gap\nand worth stating: the failures a caller most wants a log for are\nthe ones least likely to have produced one.\n\n**`204` is the normal answer for a job with no log.** The cases behind\nit: this surface does not capture logs at all, the job has not\nfinished, the job predates log capture, the run was killed before the\nworker could report one, the worker reported none, or capture was\nattempted and failed.\n\nA surface that captures logs may say which side of the job's end the\nanswer falls on, in the optional `No-Log-Reason` response header:\n\n- `not_finished`: the job has not reached a terminal status. It may\n  have a log once it does, so a caller that wants one reads again\n  after a terminal status.\n- `finished`: the job reached a terminal status with no log captured.\n  This does not say why. In particular it does not mean the run\n  printed nothing: a killed run, an empty report and a failed capture\n  all answer the same.\n\nThe header is absent on a surface that captures no logs, and on a\nbuild that does not send it yet, so its absence says nothing about the\njob; read the job's status instead. A `204` on a job already in a\nterminal state means stop asking, with or without the header, and so\ndoes a missing `urls.logs`.\n\n**Only jobs run on the serverless platform** (a\n`{deployment}.run.comfy.app` host) have one today. An implementation\nthat captures no logs must still serve this operation, answering\n`204` for every job it can read, so that the two answers stay\ndistinct — Comfy Cloud does. A self-hosted deployment on a build\npredating this operation has not implemented it yet and will answer\na routing `404` instead, which is the case `job.urls.logs` exists to\nkeep a client out of: its absence says the surface has no logs at\nall, without a request.\n\nTied to the job's own retention: this `404`s under the same\nconditions `GET /api/v2/jobs/{id}` does (unknown, not-yours, or past\nits retention deadline). Nothing ages a log out ahead of the job's\nown `expires_at`. Account deletion is an exception: it clears the\nworkflow, caller labels and log in a personal workspace the account\noccupies alone. A scrubbed job answers `200` with empty `text`,\n`truncated: false`, `complete: true` and `captured_at` set to the\nscrub time, even if it never captured a worker log.\n\nLive tailing is not offered here yet. When it is, it arrives on this\nsame path under `Accept: text/event-stream`, leaving this\nJSON snapshot the default; its resume semantics will be defined\nthen, against a capture that is incremental. Until then the SSE\n`log` event on `GET /api/v2/jobs/{id}/events` is the reserved live\nrail, and this is the authoritative snapshot it reconciles against.\n"
+      description: "Returns the job's captured execution log. Fetched on demand: a log\nis a debugging artifact a caller wants occasionally, while\n`GET /api/v2/jobs/{id}` is polled to terminal on every run, so the\nlog is a resource of its own rather than a field that would ride\nevery one of those polls to be read at most once.\n\nCaptured whenever the worker reports its own outcome, success and\nfailure alike, since a job that succeeds while producing the wrong\nthing is exactly what a failure-only log cannot explain. A run the\nplatform or the provider killed — out of memory, a crashed worker, a\ntimeout, a job past its maximum runtime — never gets that far, so it\nreaches a terminal status carrying no log at all. That is a real gap\nand worth stating: the failures a caller most wants a log for are\nthe ones least likely to have produced one.\n\n**`204` is the normal answer for a job with no log.** The cases behind\nit: this surface does not capture logs at all, the job has not\nfinished, the job predates log capture, the run was killed before the\nworker could report one, the worker reported none, or capture was\nattempted and failed.\n\nA surface that captures logs may say which side of the job's end the\nanswer falls on, in the optional `No-Log-Reason` response header:\n\n- `not_finished`: the job has not reached a terminal status. It may\n  have a log once it does, so a caller that wants one reads again\n  after a terminal status.\n- `finished`: the job reached a terminal status with no log captured.\n  This does not say why. In particular it does not mean the run\n  printed nothing: a killed run, an empty report and a failed capture\n  all answer the same.\n\nThe header is absent on a surface that captures no logs, and on a\nbuild that does not send it yet, so its absence says nothing about the\njob; read the job's status instead. A `204` on a job already in a\nterminal state means stop asking, with or without the header, and so\ndoes a missing `urls.logs`.\n\n**Only jobs run on the serverless platform** (a\n`{deployment}.run.comfy.app` host) have one today. An implementation\nthat captures no logs must still serve this operation, answering\n`204` for every job it can read, so that the two answers stay\ndistinct — Comfy Cloud does. A self-hosted deployment on a build\npredating this operation has not implemented it yet and will answer\na routing `404` instead, which is the case `job.urls.logs` exists to\nkeep a client out of: its absence says the surface has no logs at\nall, without a request.\n\nTied to the job record: this `404`s under the same conditions\n`GET /api/v2/jobs/{id}` does (unknown or not yours). The job record\nstays past `expires_at`; nothing ages a log out on its own. Account deletion is an exception: it clears the\nworkflow, caller labels and log in a personal workspace the account\noccupies alone. A scrubbed job answers `200` with empty `text`,\n`truncated: false`, `complete: true` and `captured_at` set to the\nscrub time, even if it never captured a worker log.\n\nLive tailing is not offered here yet. When it is, it arrives on this\nsame path under `Accept: text/event-stream`, leaving this\nJSON snapshot the default; its resume semantics will be defined\nthen, against a capture that is incremental. Until then the SSE\n`log` event on `GET /api/v2/jobs/{id}/events` is the reserved live\nrail, and this is the authoritative snapshot it reconciles against.\n"
       parameters:
       - $ref: '#/components/parameters/JobId'
       responses:
@@ -1138,7 +1330,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
     DeploymentLookupUnavailable:
-      description: 'On deployment-scoped surfaces, `deployment_lookup_unavailable`: the deployment this address names could not be looked up just now. The request was refused before it did anything (nothing was created, read, changed or canceled), so the same request can be sent again after `Retry-After`. Every operation at a deployment''s address can answer this way. A job submit can also answer this 503 with `database_unavailable`: the job could not be saved just now and nothing was started, so the same request can be sent again after `Retry-After`. No other operation answers `database_unavailable`. On Comfy Cloud an asset upload can also answer this 503 with `upload_busy`: the server is busy with other uploads and nothing was stored, so the same upload can be sent again after `Retry-After`. Any operation can also answer this 503 with `auth_unavailable`: the credential could not be checked just now, so the same request can be sent again after `Retry-After`. A job status read can also answer it with `output_unavailable`: an output of the job could not be prepared just now, and the job is unchanged. A transient storage failure clears on a later read after `Retry-After`; an output whose stored address is broken answers it on every read until the platform repairs the output. A job submit also answers `deployment_lookup_unavailable` when a node the workflow would run loads a model from the workspace''s library and the model policy of the deployment''s Release could not be read just now: nothing was started, so the same request can be sent again after `Retry-After`.'
+      description: 'On deployment-scoped surfaces, `deployment_lookup_unavailable`: the deployment this address names could not be looked up just now. The request was refused before it did anything (nothing was created, read, changed or canceled), so the same request can be sent again after `Retry-After`. Every operation at a deployment''s address can answer this way. A job submit can also answer this 503 with `database_unavailable`: the job could not be saved just now and nothing was started, so the same request can be sent again after `Retry-After`. No other operation answers `database_unavailable`. On Comfy Cloud an asset upload can also answer this 503 with `upload_busy`: the server is busy with other uploads and nothing was stored, so the same upload can be sent again after `Retry-After`. Any operation can also answer this 503 with `auth_unavailable`: the credential could not be checked just now, so the same request can be sent again after `Retry-After`. A job status read can also answer it with `output_unavailable`: an output of the job could not be prepared just now, and the job is unchanged. A transient storage failure clears on a later read after `Retry-After`; an output whose stored address is broken answers it on every read until the platform repairs the output. A job submit also answers `deployment_lookup_unavailable` when a node the workflow would run loads a model from the workspace''s library and the model policy of the deployment''s Release could not be read just now: nothing was started, so the same request can be sent again after `Retry-After`. On a deployment a job submit can also answer this 503 with `storage_unavailable`: the storage for the job''s files could not be prepared just now and nothing was started, so the same request can be sent again after `Retry-After`.'
       headers:
         Retry-After:
           $ref: '#/components/headers/RetryAfter'
@@ -1195,7 +1387,7 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: 'Retention deadline for the asset itself (distinct from `url_expires_at`, the signed URL''s validity). Null or absent means the asset is non-expiring. On a dedup-hit create response the deadline may be later than now + the requested/default retention: re-referencing content extends its retention, never shortens it.'
+          description: 'When the asset''s content may stop being served (distinct from `url_expires_at`, the signed URL''s validity). On Comfy Cloud the record stays past it; where a serverless deployment sweeps expired assets, the record is deleted with the content. Null or absent means the asset is non-expiring. On a dedup-hit create response the deadline may be later than now + the requested/default retention: re-referencing content extends its retention, never shortens it.'
         job_id:
           type: string
           nullable: true
@@ -1206,7 +1398,7 @@ components:
           description: 'The labels the producing job was submitted with, read through `job_id` on each read. Absent for assets no job produced, for outputs of a job sent without labels, where the serving surface keeps no job labels, when the job is gone, and when the labels could not be read: so `job_id` without `job_metadata` does not prove the job had no labels.'
     Job:
       type: object
-      description: One execution of a workflow. Durable from creation until `expires_at`; `outputs` populates incrementally during execution.
+      description: One execution of a workflow. The record is durable from creation; output content may stop being served at `expires_at`. `outputs` populates incrementally during execution.
       required:
       - id
       - status
@@ -1239,10 +1431,11 @@ components:
         expires_at:
           type: string
           format: date-time
-          description: Retention deadline — a platform property, not an API constant.
+          description: When the job's output content may stop being served — a platform property, not an API constant. The job record stays past it.
         queue_position:
           type: integer
           nullable: true
+          description: On a deployment, the job's place among the jobs waiting for one of its workers, oldest first; 1 is next. Null once a worker has the job, and where the serving surface does not report it.
         progress:
           allOf:
           - $ref: '#/components/schemas/Progress'
@@ -1369,6 +1562,324 @@ components:
           - save
           - api
           description: 'Discriminates the `workflow` field''s shape. `save`: the original authoring workflow JSON, at the version pinned to the job. `api`: the executed API-format prompt graph.'
+        cloud_workflow_id:
+          x-omitempty: false
+          type: string
+          nullable: true
+          description: Comfy Cloud only. The saved workflow the job ran from, as checked at submit. Null when lineage is not enabled for the workspace, when not captured, or when the caller cannot read that workflow; then `workflow_version_id`, `pin`, `forked_from_workflow_id` and `forked_from_version_id` are null too. `stored_graph` and `run_canvas` do not follow this rule. All seven fields are null when account deletion cleared the job's workflow. Comfy Cloud always sends all seven of these fields; other surfaces may send them as null or leave them out, so treat a missing field as null.
+        workflow_version_id:
+          x-omitempty: false
+          type: string
+          nullable: true
+          description: The saved version the job ran from, as checked at submit.
+        pin:
+          x-omitempty: false
+          type: string
+          nullable: true
+          description: 'Whether the submitted canvas matched `workflow_version_id`: `verified`, `mismatch` or `none`. Open: clients tolerate unknown values.'
+        forked_from_workflow_id:
+          x-omitempty: false
+          type: string
+          nullable: true
+          description: The workflow the job's workflow was copied from, if the caller can read it.
+        forked_from_version_id:
+          x-omitempty: false
+          type: string
+          nullable: true
+          description: The version the job's workflow was copied from, if the caller can read it.
+        stored_graph:
+          x-omitempty: false
+          type: string
+          nullable: true
+          description: 'Whether the stored executed graph is the one that ran: `intact` or `removed`. Follows the job''s capture, not the caller''s access to the saved workflow: the same value as the job''s inputs read. Not yet computed on this route: always null for now. Open: clients tolerate unknown values.'
+        run_canvas:
+          x-omitempty: false
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: 'Set when the canvas was checked (`pin` is not null) and the response is `format: api`; null otherwise, and when no canvas was submitted. It is the editor canvas submitted with the job, what ran, not a saved version: `extra_data.extra_pnginfo.workflow` only, the one part of `extra_data` this route ever returns; the rest can carry credentials.'
+    LineageSource:
+      type: object
+      required:
+      - asset_id
+      - job_id
+      properties:
+        asset_id:
+          type: string
+          format: uuid
+        job_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The output's job; null unless the caller can read it.
+    LineageEdit:
+      type: object
+      nullable: true
+      description: Set when the file was made by editing another file; `sources` then match that file.
+      required:
+      - via
+      - claimed
+      properties:
+        via:
+          type: string
+          description: '`edited` or `stripped`. Open: clients tolerate unknown values.'
+        claimed:
+          type: boolean
+          description: 'True for `edited`: the uploader''s claim, which the server did not verify. False for `stripped`, the server''s own record.'
+    LineageGroup:
+      type: object
+      description: Copies of the same file with the same owner, sources and edit ("N copies of the same upload"). Carries no owner id.
+      required:
+      - count
+      - asset_ids
+      - sources
+      - sources_truncated
+      - edit
+      properties:
+        count:
+          type: integer
+        asset_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        sources:
+          type: array
+          description: Readable outputs these records may have been made from.
+          items:
+            $ref: '#/components/schemas/LineageSource'
+        sources_truncated:
+          type: boolean
+          description: More readable sources matched than are listed.
+        edit:
+          $ref: '#/components/schemas/LineageEdit'
+    LineageInput:
+      type: object
+      description: One input slot. When `state` is `unavailable`, `via`, `match`, `digest` and `asset_id` are null and `groups` is empty, so missing and restricted look the same.
+      required:
+      - node_id
+      - slot
+      - item_index
+      - state
+      - via
+      - match
+      - digest
+      - asset_id
+      - reason
+      - groups
+      - truncated
+      - slot_ref
+      properties:
+        node_id:
+          type: string
+        slot:
+          type: string
+          description: The input name on the node.
+        item_index:
+          type: integer
+          description: Position within a list-valued input; 0 otherwise.
+        state:
+          type: string
+          description: '`ok` (one readable record), `ambiguous` (several readable candidates), `deleted` (only deleted records the caller can read remain), `external` (a readable record imported from a URL) or `unavailable` (everything else). Open: clients tolerate unknown values and render an unknown `state` as `unavailable`.'
+        via:
+          type: string
+          nullable: true
+          description: 'How the job got the file: `upload` or `output_ref` today. Open: clients tolerate unknown values.'
+        match:
+          type: string
+          nullable: true
+          description: How the record was matched; `digest` for every input today. Open.
+        digest:
+          type: string
+          nullable: true
+          description: '`blake3:<hex>` of the bytes the job read.'
+        asset_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The matched record, set only when the caller can read it (`state` `ok` or `external`); null otherwise.
+        reason:
+          type: string
+          nullable: true
+          description: 'Set when the slot could not be checked against the graph: `not_recorded`, `graph_removed` or `too_many_inputs`. Open: clients tolerate unknown values.'
+        groups:
+          type: array
+          description: The first 10 readable candidate records, newest first, one card per set of copies with the same owner, sources and edit. Hidden records are never listed or counted.
+          items:
+            $ref: '#/components/schemas/LineageGroup'
+        truncated:
+          type: boolean
+          description: True when `groups` is not every readable match. Page on with `GET /api/v2/assets/{id}/lineage/sources` and `slot_ref`.
+        slot_ref:
+          type: string
+          nullable: true
+          description: Opaque token naming this slot for `/lineage/sources`. Null when there is nothing to page.
+    LineageCapture:
+      type: object
+      nullable: true
+      description: 'The saved workflow the job ran from, as checked at submit. Null when the job has no capture. When the caller cannot read the linked saved workflow, or it was deleted, every field is null, `pin` included. A job linked to no saved workflow returns only `pin: none` set.'
+      required:
+      - cloud_workflow_id
+      - workflow_version_id
+      - workflow_name
+      - version
+      - pin
+      - forked_from_workflow_id
+      - forked_from_version_id
+      properties:
+        cloud_workflow_id:
+          type: string
+          nullable: true
+        workflow_version_id:
+          type: string
+          nullable: true
+        workflow_name:
+          type: string
+          nullable: true
+          description: The saved workflow's current name. Null exactly when `cloud_workflow_id` is.
+        version:
+          type: integer
+          nullable: true
+          description: The number of `workflow_version_id` within its workflow (1, 2, ...). Null when `workflow_version_id` is null or that version is gone.
+        pin:
+          type: string
+          nullable: true
+          description: 'Whether the submitted canvas matched `workflow_version_id`: `verified`, `mismatch` or `none`. Open: clients tolerate unknown values.'
+        forked_from_workflow_id:
+          type: string
+          nullable: true
+          description: The workflow this one was copied from.
+        forked_from_version_id:
+          type: string
+          nullable: true
+          description: The version this one was copied from.
+    JobInputsResponse:
+      type: object
+      description: A job's inputs as the caller sees them.
+      required:
+      - inputs_recorded
+      - inputs_complete
+      - stored_graph
+      - inputs
+      properties:
+        inputs_recorded:
+          type: boolean
+          description: 'False when no input links were recorded: `inputs` then come from a best-effort scan of the stored graph, each with `reason: not_recorded`, and an empty list does not mean the job read nothing.'
+        inputs_complete:
+          type: boolean
+          description: True when every file input the stored graph names has a recorded input link. False says the list may be partial, not that the read failed.
+        stored_graph:
+          type: string
+          nullable: true
+          description: 'Whether the job''s stored graph is the one that ran: `intact` or `removed`. Null when the job has no capture. Open: clients tolerate unknown values.'
+        inputs:
+          type: array
+          items:
+            $ref: '#/components/schemas/LineageInput'
+    AssetLineageResponse:
+      type: object
+      description: 'An asset''s lineage, one step back. With `job: null`, `capture` is null, `inputs` is empty, `inputs_recorded` and `inputs_complete` are false and `stored_graph` is null.'
+      required:
+      - asset
+      - job
+      - capture
+      - inputs_recorded
+      - inputs_complete
+      - stored_graph
+      - inputs
+      properties:
+        asset:
+          type: object
+          required:
+          - id
+          - hash
+          - edit
+          - sources
+          - sources_truncated
+          properties:
+            id:
+              type: string
+              format: uuid
+            hash:
+              type: string
+              nullable: true
+              description: '`blake3:<hex>`; null when not yet computed.'
+            edit:
+              $ref: '#/components/schemas/LineageEdit'
+            sources:
+              type: array
+              nullable: true
+              description: Readable outputs with the same content created at or before this file. Null when `hash` is null.
+              items:
+                $ref: '#/components/schemas/LineageSource'
+            sources_truncated:
+              type: boolean
+              description: More readable sources matched than are listed.
+        job:
+          type: object
+          nullable: true
+          description: The producing job. Null when there is none or the caller cannot read it; the two look the same on purpose.
+          required:
+          - id
+          - create_time
+          - status
+          - run_by
+          properties:
+            id:
+              type: string
+              format: uuid
+            create_time:
+              type: string
+              format: date-time
+            status:
+              type: string
+              description: The job's status, as `GET /api/v2/jobs/{id}` shows it. Open.
+            run_by:
+              type: object
+              nullable: true
+              description: Who submitted the job. Null once that account has asked to be deleted.
+              required:
+              - id
+              - name
+              properties:
+                id:
+                  type: string
+                  description: The user id.
+                name:
+                  type: string
+                  description: The user's display name; empty when none is on file.
+        capture:
+          $ref: '#/components/schemas/LineageCapture'
+        inputs_recorded:
+          type: boolean
+          description: As on `JobInputsResponse`.
+        inputs_complete:
+          type: boolean
+          description: As on `JobInputsResponse`.
+        stored_graph:
+          type: string
+          nullable: true
+          description: As on `JobInputsResponse`.
+        inputs:
+          type: array
+          items:
+            $ref: '#/components/schemas/LineageInput'
+    AssetLineageSourcesResponse:
+      type: object
+      required:
+      - groups
+      - truncated
+      properties:
+        groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/LineageGroup'
+        truncated:
+          type: boolean
+          description: The scan stopped at its cap of 1,000 readable candidates, so the list was cut.
+        next_cursor:
+          type: string
+          description: Pass back as `cursor` for the next page. Absent on the last page.
     JobStatus:
       type: string
       enum:
@@ -1380,6 +1891,8 @@ components:
       - failed
       - expired
       description: 'Lifecycle: queued → running → succeeded | failed | expired;
+
+        a job sent to a deployment stays queued until a worker has it;
 
         a cancel request, or the deletion of the deployment the job is running
 
@@ -1454,7 +1967,7 @@ components:
           example: KSampler 21/50
     Output:
       type: object
-      description: 'A committed job output. Outputs are assets: `id` is the asset UUID, retrievable via GET /api/v2/assets/{id} for as long as the job is retained. `hash` is lazily computed and may be null on the retrieval hot path.'
+      description: 'A committed job output. Outputs are assets: `id` is the asset UUID, retrievable via GET /api/v2/assets/{id}; its content may stop being served at `expires_at`, and where a serverless deployment sweeps expired assets the record is deleted with it. `hash` is lazily computed and may be null on the retrieval hot path.'
       required:
       - node_id
       - name

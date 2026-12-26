@@ -1,30 +1,186 @@
 ---
 title: "Comfy Router 计费"
 sidebarTitle: "计费"
-description: "Comfy Router 如何对模型调用计费、目录中的策略拒绝计费字段的含义，以及如何对账用量。"
-translationSourceHash: aadef5e6
+description: "规划 Comfy Router 支出：何时对一次运行计费、哪些失败不计费、预检估算、402 insufficient_credits 流程，以及如何读取运行成本。"
+translationSourceHash: 85793de1
 translationFrom: development/comfy-router/billing.mdx
+translationBlockHashes:
+  "_intro": 279c18f0
+  "Check how Router prices a run": 76d55780
+  "Check whether a failed call was charged": 83c63ed8
+  "Check whether a policy refusal is charged": 613bf550
+  "Keep the workspace funded": 222ca014
+  "Estimate a run before you send it": 16def9e1
+  "Read what a run cost": 92c20684
+  "Break down spend by model": 4af89b56
+  "Run with your own provider key": 8a960646
+  "Plan for realtime session billing": ef676c57
+  "Related pages": 0e68af5d
 ---
 
-只有当提供商向 Comfy 计费时，你才会被计费。同一规则适用于同步调用和[排队](/zh/development/comfy-router/queue#幂等性与计费)调用，使用相同 key 并重放结果的[重试](/zh/development/comfy-router/errors#重试结果)不会产生第二笔费用。
+你可以在发送 Router 调用之前估算它的价格，让工作区保持充足的余额，并查看每次运行的花费。无论调用是生成图像、视频，还是实时语音会话，这一流程都适用。Router 会将这类调用产生的费用计入工作区的 Comfy 积分，而被拒绝或失败的调用是否收费则取决于模型以及该调用的结束方式。本页介绍 Router 何时收费、如何核查失败的调用、如何让工作区保持余额充足、如何估算一次运行的花费、如何查看一次运行的实际花费，以及如何按模型拆分支出。
 
-## 模型计费事实
+## 检查 Router 如何为运行计价
 
-`GET /v2/models` 和模型详情响应中都包含 `billing.charges_on_policy_rejection`。该字段描述的是策略拒绝，而不是所有失败情况或价格估算。
+在规划支出之前，请确认由哪个工作区付费、运行何时计费，以及请求体选择了哪种费率。Router 会将每次运行计入你的工作区的 Comfy 积分，且 211 积分 = $1 USD。使用 Router 无需订阅。如果工作区已订阅，其每月积分也可用于支付 Router 运行费用。各模型的价格见 [router.comfy.org/pricing](https://router.comfy.org/pricing/)。Router 向你的 API 密钥所属的工作区计费：来自个人工作区的密钥会计入你的个人工作区，即使你同时也是某个已充值的团队工作区的成员。
+
+当提供商完成生成时，Router 即对该次运行收费，无论你的客户端是否仍处于连接状态以接收结果。失败或始终未完成的生成不收费，例外情况见[检查失败的调用是否已收费](#检查失败的调用是否被收费)。
+
+价格采用 Comfy 的标准目录价，按运行计价时生效的费率计算。采用协商价格的工作区则按其合同费率收费。部分模型按其提供商在运行后报告的成本计费，因此最终金额只有在运行完成后才能确定。
+
+你发送的请求体决定 Router 按哪种操作计费，而每种操作可能有各自的费率：
+
+- **同时支持编辑的图像模型**：输入图像会将调用切换为该模型的图生图操作。
+- **Seedance 视频模型**：当由模型自身的提供商处理调用时，计费依据 `content` 中的媒体类型，而不是角色。由 `draft_task` 项生成的最终渲染按其渲染的 Draft 所属操作计费。否则：
+  - 任何视频输入均按视频转视频计费。
+  - 没有视频且含任意图像时，按图生视频计费。
+  - 仅文本时，按文生视频计费。
+
+如果 Router 通过 `model_provider` 或 `fallback_provider` 重试在另一个提供商上处理调用，则可能按该提供商自己的费率计量。当由回退提供商处理调用时，`X-Comfy-Router-Fallback-Provider` 响应头会指明该提供商。
+
+## 检查失败的调用是否被收费
+
+重试可能会为同一次生成重复付费，因此在重试失败的调用之前，请先确认第一次尝试是否已被收费。请使用下表来判断。
+
+<Warning>
+  新的 `Idempotency-Key` 会开启一次新的计费调用。在超时、连接中断，或带有 `Retry-After` 的 `502` 之后，请使用相同的 key 重试，以取回原始生成结果。
+</Warning>
+
+| 结果 | 是否收费 | 该怎么做 |
+| --- | --- | --- |
+| 成功（`200`） | 是 | 从[响应头](#读取一次运行的费用)中读取费用。 |
+| 同 key 重试的重放（`Idempotent-Replayed: true`） | 否。原始运行已收费一次。 | 使用重放的结果。 |
+| 在派发之前被拒绝：`402`、`403`、`404`、`400` / `invalid_input`，不带 `X-Comfy-Upstream-Status` 的 `422`，或 `429` / `rate_limited` | 否 | 修复原因，并再次发送相同的 `Idempotency-Key`。 |
+| `content_policy_violation` | 视模型而定 | 查看 [`charges_on_policy_rejection`](#检查策略拒绝是否计费)。 |
+| 不带 `Retry-After` 的 `502` / `provider_error` | 可能收费。xAI 报告了用量的失败 xAI Grok Imagine 视频会被收费，而提供商成功但 Router 无法将其读取为结果的情况也可能被收费。 | 重试之前先查看 `detail`。 |
+| 带 `Retry-After` 的 `502` / `provider_error` | 是，当生成完成时 | 在该间隔之后使用相同的 `Idempotency-Key` 重试以取回结果。 |
+| `504` / `deadline_exceeded`，或连接中断 | 是，如果提供商完成了生成 | 使用相同的 `Idempotency-Key` 重试以取回结果。 |
+| 排队中的请求在 `IN_QUEUE` 时被取消，或 `queue_timeout` | 否 | 如果仍需要该结果，请提交一个新的请求。 |
+| 排队中的请求在被准入之后被取消 | 是，如果提供商完成了生成 | 读取该请求的状态，了解它最终如何结束。 |
+
+不带 `X-Comfy-Upstream-Status` 的 `422` 表示 Router 在调用提供商之前已按模型的 schema 拒绝了请求体。带有 `X-Comfy-Upstream-Status` 的 `422` 则来自提供商本身，因此请修正请求体并使用新的 `Idempotency-Key` 发送。要了解每种状态如何影响你的 key，请阅读错误页面上的[重试结果](/zh/development/comfy-router/errors#解读同-key-重试的返回结果)。
+
+<span id="model-billing-facts" />
+
+## 检查策略拒绝是否计费
+
+部分提供商会对因内容政策而被拒绝的生成结果收费，另一些则不会。Router 会按模型说明这一点，因此你可以在调用之前先进行检查：`GET /v2/models` 和模型详情响应都包含 `billing.charges_on_policy_rejection`。该字段仅描述策略拒绝，而非所有失败情况，且不携带价格。
 
 | 值 | 含义 |
 | --- | --- |
 | `yes` | 策略拒绝会收费。 |
-| `no` | 策略拒绝不收费。 |
-| `unknown` | 尚无人确认该行为。请按可能收费来处理。 |
+| `no` | 策略拒绝不会收费。 |
+| `unknown` | Router 没有记录该模型的答案。应将该拒绝视为可能已收费。 |
 
-请显式比较这些字符串：`"no"` 在 Python 和 JavaScript 中为真值。将任何无法识别的值视为 `unknown`。因积分不足而被拒绝的请求会返回 `insufficient_credits`。
+请将该值作为字符串进行比较，并将 `yes` 或 `no` 之外的任何值都视为 `unknown`。
 
-## 对账费用
+当该值为 `yes` 且提供商拒绝了模型已生成的输出时，同步的 `content_policy_violation` 错误会携带 `X-Comfy-Credits-Used`，其中是 Comfy 记录的积分数量。使用相同密钥重放该次拒绝，会再次给出相同的数量，并带有 `Idempotent-Replayed: true`。对你的输入的拒绝不会携带该响应头。没有该响应头的拒绝并不能证明它是免费的。
 
-提供商的载荷中可能带有其自己的成本或用量数字；这些并不是 Comfy 的收费。`X-Comfy-Credits-Used` 仅适用于部分模型和成功响应。当 Router 为同一个 `Idempotency-Key` 重放结果时，会重复原始标头，并附带 `Idempotent-Replayed: true`。该调用仍只收费一次，因此不要再次累计重放的标头。缺少标头并不表示该调用免费。请使用[工作区用量和发票](https://platform.comfy.org/settings/billing)进行对账，并在排查收费问题时保留请求 ID。
+## 保持工作区余额充足
 
-## 下一步
+如果你的工作区无法支付某次运行的费用，Router 会拒绝该次运行，因此在运行模型之前请先添加积分。在同步路由上，Router 会在验证请求体之前检查余额：无法支付该次运行费用的工作区会收到 `402`，并带有 `error_type: insufficient_credits`，即使请求体本身也无法通过验证。排队提交会在你提交时即被检查，早于任何内容进入队列。此时不会有任何内容被派发或计费，`Idempotency-Key` 也会被释放。
 
-- [限制](/zh/development/comfy-router/limitations#comfy-费用与用量)：关于费用，Router 会报告什么、不会报告什么。
-- [错误与重试](/zh/development/comfy-router/errors)：在不产生第二笔计费调用的情况下进行重试。
+只有工作区所有者可以添加积分。如果你是成员，请让所有者添加。
+
+添加积分的方法：
+
+1. 打开工作区的 [**Billing**](https://platform.comfy.org/settings/billing) 页面。
+2. 在 **Add credits** 中选择数量，并通过 Stripe 付款。付款成功后，积分就会到达工作区。
+3. 使用相同的 `Idempotency-Key` 重新发送被拒绝的请求。
+
+## 发送前估算一次运行
+
+在花费积分运行之前，先把相同的请求体发送到模型的 `/estimate` 路由。估算不会运行任何内容，不会计费，也不需要积分余额，因此它还能确认你的 API 密钥和请求体是否有效。该路由会忽略 `Idempotency-Key`，因此你可以在随后的运行中发送相同的密钥。
+
+此示例估算[快速开始](/zh/development/comfy-router/quickstart)中的 Nano Banana 2 图像调用。它从 `COMFY_API_KEY` 读取你的密钥：
+
+```bash
+curl https://api.comfy.org/v2/models/vertexai/gemini-3.1-flash-image/estimate \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d "{\"contents\": [{\"role\":\"user\",\"parts\":[{\"text\":\"a single red maple leaf on a plain white background, studio lighting\"}]}], \"generationConfig\": {\"responseModalities\":[\"IMAGE\"],\"imageConfig\":{\"aspectRatio\":\"1:1\"}}}"
+```
+
+`200` 会返回以美元计价的 JSON 报价。在读取任何数量之前，先读取 `source`：
+
+| `source` | 报价包含的内容 |
+| --- | --- |
+| `exact` | `amount`，以及数值相同的、以 Comfy 积分表示的 `credits`。 |
+| `estimated` | `min_amount` 和 `max_amount`，不含 `amount`。 |
+| `free` | 值为 `"0"` 的 `amount`：价目表将此请求定价为零。 |
+| `unknown` | 无金额，并附带 `reason`。 |
+
+将任何其他 `source` 值视为 `unknown`。`unknown` 报价意味着 Router 无法在运行之前为这次调用定价，例如因为价格取决于提供商返回的内容。这并不意味着该次运行是免费的。
+
+没有预检估算的模型列在[没有预检估算的模型](/zh/development/comfy-router/limitations#没有预先估算的模型)中。其他任何模型对于特定请求体仍可能返回 `unknown`，因此每次估算都要读取 `source`。
+
+使用报价时，请牢记以下限制：
+
+- **验证与运行一致。** 估算会以与运行相同的方式验证请求体。未通过模型 schema 的请求体会收到相同的 `422`，并且不会产生任何费用。
+- **报价不是价格锁定。** 你实际支付的是工作区用量和计费记录中的结算费用。
+- **报价使用标价。** 即使工作区采用协商定价，报价仍使用 Comfy 的标准标价。
+
+<Note>
+  [排队请求](/zh/development/comfy-router/queue)在其 `201` 响应中带有相同形状的 `estimate`。该报价在运行获准后到达，除非你在派发前取消该运行，否则该运行会被收费。
+</Note>
+
+## 读取一次运行的费用
+
+运行之后，`X-Comfy-Credits-Used` 给出该次运行以 Comfy Credits 计的费用：最多保留两位小数，对于低于 0.005 积分的扣费则最多保留六位小数。请将其解析为十进制数。如果一次运行通过多次计费调用才到达提供商，则该响应头是这些调用费用的总和。对于排队请求，一旦成功运行的费用已知，状态查询和结果都会携带该响应头。
+
+把响应头当作反馈，而不是收据：
+
+- **缺少响应头并不等于免费。** 在计入你自己的提供商密钥的运行、Router 不报告费用的模型，以及未进入计费的扣费上，响应头都会缺失。错误响应中也会缺失，但[有计费的政策拒绝](#检查策略拒绝是否计费)除外。请根据响应头是否存在来分支，而不是根据它是否非零：一次定价运行即使费用为零，也会读作 `0`。
+- **重放会重申原始费用。** 带有 `Idempotent-Replayed: true` 的响应会重申原始运行的数值。不要将一个 `Idempotency-Key` 的多次重试的响应头相加。
+- **价格可能在扣费结算之前到达。** 在某些模型上，响应头会在扣费结算之前显示 Router 将要计费的价格。
+
+你工作区用量和计费记录中已结算的扣费才是你实际支付的金额。要核对，请点击工作区 [**Billing**](https://platform.comfy.org/settings/billing) 页面上的 **View usage**，或使用你的 API 密钥[按模型细分支出](#按模型拆分支出)。提供商的载荷可能包含自己的费用或用量字段，那些不是 Comfy 的扣费。每个 Router 响应都会在 `X-Comfy-Request-Id` 中携带请求 ID。就某笔扣费询问支持时请附上它。
+
+## 按模型拆分支出
+
+要查看你的工作区在每个模型上花费了多少，请使用与 Router 相同的 API 密钥，从 Comfy Cloud API 读取各模型的计费用量。此示例按模型对 2026 年 11 月的数据进行分组，每天一个桶：
+
+```bash
+curl "https://cloud.comfy.org/api/billing/usage/timeseries?group_by=model&granularity=day&starting_on=2026-11-01T00:00:00Z&ending_before=2026-12-01T00:00:00Z" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+`starting_on` 为包含边界，`ending_before` 为不包含的边界。两者都是 RFC 3339 时间戳。在响应中：
+
+- **`breakdown[]`** 在整个范围内每个模型一行：`group_key` 是模型，`cost_micros` 是其支出，`share` 是其在总额中占的比例，介于 0 和 1 之间。
+- **`buckets[]`** 按周期给出相同的支出：每一行包含一个 `group_key`、一个 `cost_micros`，以及它所覆盖的 `period_start` 和 `period_end`。在某个周期内没有支出的模型不会有对应的行。
+- **`summary.spend_micros`** 是该范围内的总额。
+
+这些支出金额的单位是百万分之一美元。要将其换算为 Comfy 积分，请使用 credits = `cost_micros / 1000000 * 211`。
+
+`summary.balance.amount_micros` 是工作区的剩余余额；尽管名称如此，它的单位是美分，因此除以 100 得到美元；当余额无法读取或你无权查看时，该字段会被省略。
+
+读取这些数字时，请记住以下限制：
+
+- **传递 `starting_on`。** 如果不传，范围将覆盖 `ending_before` 之前的六个月。
+- **最近的用量可能缺失。** 非常近期的用量可能尚未出现，因此不要将其用作实时计量器。
+- **每种粒度都有最大范围。** `hour` 的上限为 400 小时，`day` 为 400 天，`month` 为 731 天。范围更宽时，其起始时间会被前移，因此请检查响应中的 `starting_on` 以确认你实际获得的范围。
+- **结果覆盖整个工作区。** 它包含合作节点和 Comfy Cloud 的用量，而不只是 Router。
+- **模型名称可能不同。** `group_key` 可能不完全匹配 Router 模型 ID。
+- **成员能看到的内容更少。** 在开启了 Projects 的团队工作区中，不是所有者或 Workspace 管理员的成员只能看到自己的用量，看不到余额。如果无法分离出其自身用量，结果为空，这并不表示没有产生任何支出。
+- **协商定价可能不显示。** 采用协商定价的工作区在此可能看到的是目录价格。其发票为准。
+
+## 使用自己的提供商密钥运行
+
+当一次调用使用你自己的提供商密钥（自带密钥，BYOK）运行时，提供商会向你的提供商账户计费，Comfy 对该次运行不计费。请在工作区的 [**提供商密钥**](https://platform.comfy.org/settings/provider-keys) 页面保存密钥。它适用于该工作区中你自己发起的请求，包括使用你的 API 密钥发起的请求，因此每位队友都要保存自己的密钥。Router 会跳过这些调用的积分检查，因此它们不会收到 `402`。它们的响应不携带 `X-Comfy-Credits-Used`。对于这些调用，`/estimate` 仍会给出 Comfy 的价格。排队的提交的 `estimate` 会返回 `source: unknown`，并附带 `reason: byok`。
+
+## 实时会话计费方案
+
+[实时会话](/zh/development/comfy-router/realtime)从同一工作区积分余额中扣费。你需要支付多少会话费用取决于其传输方式：
+
+- **WebSocket 会话**（Genie 4、Grok Voice）：按会话时间每秒计费，向上取整到整秒，最低收费一秒。
+- **WebRTC 会话**（fal 世界模型）：按会话的完整时长上限计费，即使你提前关闭会话也是如此。
+
+每秒费率请见 [router.comfy.org/pricing](https://router.comfy.org/pricing/)。当余额不足以支付会话费用时，Router 会以 `402` 拒绝开启会话，因此请在连接之前[确保工作区余额充足](#保持工作区余额充足)。
+
+## 相关页面
+
+在了解一次运行的成本之后，以下页面介绍如何安全地重试并收集排队的结果。
+
+- [错误与重试](/zh/development/comfy-router/errors)：重试而不产生第二次计费调用。
+- [排队的请求](/zh/development/comfy-router/queue)：提交、轮询、取消并收集运行结果。

@@ -1,0 +1,193 @@
+---
+title: "配合 Comfy Router 使用 Recast Pro"
+description: "通过 Comfy Router 调用 fal/recast-pro：端点、请求结构以及 Router 返回的响应。"
+sidebarTitle: "Recast Pro"
+translationSourceHash: 7037e813
+translationFrom: development/comfy-router/models/fal/recast-pro/code.mdx
+translationBlockHashes:
+  "_intro": de4565bd
+  "Quick start": 8f4a9271
+  "Schema": 2067d8e0
+  "Examples": 6841981e
+---
+
+{/* 已生成文件。由 `pnpm code-pages:gen` 从 router-schemas/fal/recast-pro.json 生成。 */}
+
+import RouterCodeFooter from "/snippets/zh/comfy-router/model-code-footer.mdx";
+
+`fal/recast-pro` 的 API 参考，由 Comfy Router 提供，模型来自 fal。
+
+**输入：** 视频, 图像, 文本 · **输出：** 视频 + 音频
+
+<Warning>
+此模型仅支持排队。 请将请求提交到 `POST https://api.comfy.org/v2/models/fal/recast-pro/requests` 并轮询获取结果，如下方代码片段所示。同步路由（`POST /v2/models/fal/recast-pro`）会返回 `403` / `not_enabled`。[队列投递](/zh/development/comfy-router/queue) 介绍了状态、取消和结果收集。
+</Warning>
+
+## 快速开始
+
+在 [你的 Comfy 工作区](https://platform.comfy.org/profile/api-keys?onboarding=router) 中创建密钥，并将其导出为 `COMFY_API_KEY`。Python 和 TypeScript 代码片段使用 Comfy SDK（`pip install comfy-sdk` 和 `npm install @comfyorg/sdk`）；cURL 代码片段是通过原始 HTTP 完成的相同调用。
+
+**模型 ID：** `fal/recast-pro`
+
+**端点：** `POST https://api.comfy.org/v2/models/fal/recast-pro/requests`
+
+只要运行被接纳，Router 就会立即返回 `201` 和 `request_id`；结果准备就绪后即可收集，无论在当前进程还是其他进程。
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# 从环境变量中读取 COMFY_API_KEY。
+# 每次 submit() 调用都会生成自己的 Idempotency-Key，并在自动重试时复用它。
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "fal/recast-pro",
+            {
+                "prompt": "Replace the person with @Image1.",
+                "reference_image_urls": ["https://v3b.fal.media/files/b/0aac8d26/HVno2j68vj7tkAwGo3Qii_Nolan%203.jpg"],
+                "resolution": "480p",
+                "video_url": "https://v3b.fal.media/files/b/0aac8cc6/lOHY4Mitfg5x1UDerR3RB_dw9Hs7ChHU-Fqwzz0W9cq_video.mp4",
+            },
+        )
+        print("request_id:", handle.request_id)  # 加上模型 ID，就是另一个进程所需的全部信息
+
+        # 轮询直到请求完成，按服务器指定的 Retry-After 等待。
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # 提供商自身的响应载荷，与 models.run() 返回的值相同。
+        # 失败或已取消的请求会在这里抛出类型化的 Router 错误。
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 从环境变量中读取 COMFY_API_KEY。
+// 每次 submit() 调用都会生成自己的 Idempotency-Key，并在自动重试时复用它。
+const handle = await comfy.models.submit("fal/recast-pro", {
+  prompt: "Replace the person with @Image1.",
+  reference_image_urls: ["https://v3b.fal.media/files/b/0aac8d26/HVno2j68vj7tkAwGo3Qii_Nolan%203.jpg"],
+  resolution: "480p",
+  video_url: "https://v3b.fal.media/files/b/0aac8cc6/lOHY4Mitfg5x1UDerR3RB_dw9Hs7ChHU-Fqwzz0W9cq_video.mp4",
+});
+console.log("requestId:", handle.requestId); // 加上模型 ID，就是另一个进程所需的全部信息
+
+// 轮询直到请求完成，按服务器指定的 Retry-After 等待。
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// 与 models.run() 返回的结果相同。失败或已取消的请求会在这里被拒绝。
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. 提交。Router 返回 201，以及 request_id、status_url、response_url 和 cancel_url。
+curl https://api.comfy.org/v2/models/fal/recast-pro/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"prompt\": \"Replace the person with @Image1.\", \"reference_image_urls\": [\"https://v3b.fal.media/files/b/0aac8d26/HVno2j68vj7tkAwGo3Qii_Nolan%203.jpg\"], \"resolution\": \"480p\", \"video_url\": \"https://v3b.fal.media/files/b/0aac8cc6/lOHY4Mitfg5x1UDerR3RB_dw9Hs7ChHU-Fqwzz0W9cq_video.mp4\"}"
+
+# 2. 轮询直到状态为 COMPLETED，每个响应指定的 Retry-After 秒数都需要等待。
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/fal/recast-pro/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 收集。模型仍在运行时返回 202 和状态响应体，完成后返回 200 和模型的原始输出。
+curl https://api.comfy.org/v2/models/fal/recast-pro/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+
+## Schema
+
+### 输入
+
+<ParamField body="enable_safety_checker" type="boolean" default="true">
+  开启或关闭 fal 的安全检查器。
+</ParamField>
+
+<ParamField body="keep_original_outfit" type="boolean" default="false">
+  On: 新人物始终穿着被替换人物的衣服，只有脸部和头发来自照片。Off: 由提示词决定。
+</ParamField>
+
+<ParamField body="prompt" type="string">
+  可选。谁变成谁，以及他们穿什么，例如 "Replace the dog with @Image1."。如果提示词点名了其中一张照片，就必须点名所有照片。没有提示词时，每张照片都会显示同一个新人物或动物，由它替换视频中的主要对象。
+</ParamField>
+
+<ParamField body="reference_image_urls" type="string[]" required>
+  一张到 10 张照片的 URL，照片内容为新的单个人物或动物，或两个新的人物或动物。提示词会按此顺序将它们分别命名为 @Image1、@Image2，依此类推。
+</ParamField>
+
+<ParamField body="resolution" type="string" default="&quot;720p&quot;">
+  输出分辨率：480p、720p 或 1080p。每提升一档，每输出一秒的价格翻倍。
+</ParamField>
+
+<ParamField body="video_url" type="string" required>
+  来源视频的 URL（MP4、MOV、WebM、M4V 或 GIF）。fal 接受时长 5 到 45 秒的视频。输出时长与来源视频相同，fal 按输出秒数计费。
+</ParamField>
+
+根据 Router 在 `GET /v2/models/fal/recast-pro/openapi.json` 提供的 Schema 生成；Router 在请求到达提供商之前，也会依据这同一份文档来验证调用。
+
+### 输出
+
+<ResponseField name="video" type="object" required>
+  重新生成的视频文件，包含来源视频的声音。
+</ResponseField>
+
+<ResponseField name="video.content_type" type="string">
+  视频文件的 MIME 类型。
+</ResponseField>
+
+<ResponseField name="video.file_name" type="string">
+  视频文件的名称。
+</ResponseField>
+
+<ResponseField name="video.file_size" type="integer">
+  视频文件的字节大小。
+</ResponseField>
+
+<ResponseField name="video.url" type="string" required>
+  重制视频的 URL。
+</ResponseField>
+
+## 示例
+
+### 输入
+
+```json
+{
+  "prompt": "Replace the person with @Image1.",
+  "reference_image_urls": [
+    "https://v3b.fal.media/files/b/0aac8d26/HVno2j68vj7tkAwGo3Qii_Nolan%203.jpg"
+  ],
+  "resolution": "480p",
+  "video_url": "https://v3b.fal.media/files/b/0aac8cc6/lOHY4Mitfg5x1UDerR3RB_dw9Hs7ChHU-Fqwzz0W9cq_video.mp4"
+}
+```
+
+### 输出
+
+```json
+{
+  "video": {
+    "content_type": "video/mp4",
+    "file_name": "recast.mp4",
+    "file_size": 2206219,
+    "url": "https://example.invalid/fal/recast-pro/recast.mp4"
+  }
+}
+```
+
+
+<RouterCodeFooter />

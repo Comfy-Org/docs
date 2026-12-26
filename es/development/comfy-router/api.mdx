@@ -1,49 +1,231 @@
 ---
-title: "Descripción general de la API de Comfy Router"
-sidebarTitle: "Descripción general"
-description: "Cómo funciona la API de Comfy Router: una ruta por ID de modelo y guías de descubrimiento, esquemas, solicitudes en cola, errores y facturación."
-translationSourceHash: cb493feb
+title: "Cómo funciona Comfy Router"
+sidebarTitle: "Cómo funciona Router"
+description: "Llama a modelos alojados con Comfy Router: ID de modelo, solicitudes nativas, entrega síncrona y en cola, autenticación, fallback de proveedor y facturación."
+translationSourceHash: 86369627
 translationFrom: development/comfy-router/api.mdx
+translationBlockHashes:
+  "_intro": d29cca9a
+  "Call a model by its model ID": fd1ffe45
+  "Send the model's native request body": c7f7a20f
+  "Authenticate with an API key": 622f8a83
+  "Choose synchronous or queued delivery": 11acd143
+  "Know what happens when a provider fails": fc0e1929
+  "Pin a request to one provider": c14a34a1
+  "Pay for runs with Comfy Credits": 430b0e99
+  "Recover from a failed call": 13f00312
+  "Explore the Router guides": 359e5e67
 ---
+Comfy Router te permite llamar modelos alojados de imagen, video, audio, 3D y texto desde tu propio código, como una imagen de `bfl/flux-2-pro` o un video de un modelo Seedance. Cada modelo conserva su propio formato de solicitud. Los modelos se ejecutan en los proveedores de Comfy, así que no necesitas una instancia de ComfyUI ni una GPU. Explora los modelos, rankings y precios en [router.comfy.org](https://router.comfy.org/). Esta página explica cómo se estructura una solicitud de Router, cómo autenticarte, qué modo de entrega usar, cómo maneja Router un proveedor que falla y cómo se facturan las ejecuciones.
 
-Elige un modelo, revisa su esquema y llama a `POST /v2/models/{provider}/{model}`. La ruta y la autenticación son las mismas para todos los modelos. Cada modelo acepta su propio cuerpo de solicitud nativo y devuelve su propio resultado nativo.
+## Llamar a un modelo por su ID de modelo
 
-## Guías
+Todos los modelos de Router tienen un ID de modelo con la forma `{provider}/{model}`, como `bfl/flux-2-pro`. Ambas partes están en minúsculas. La parte del proveedor nombra a la empresa dueña del modelo, así que puede diferir del nombre del proveedor en la URL de una página de documentación: la página de documentación de `bfl/flux-2-pro` está en `black-forest-labs`.
+
+El ID de modelo es la ruta. Para ejecutar un modelo, envía una solicitud a:
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}
+```
+
+Por ejemplo, `POST https://api.comfy.org/v2/models/bfl/flux-2-pro` ejecuta `bfl/flux-2-pro`. Copia un ID de modelo del campo `id` del catálogo, `GET /v2/models`, o de la página del modelo en [Modelos](/es/development/comfy-router/models). Los modelos en tiempo real son la excepción: una entrada del catálogo con un bloque `realtime` abre en su lugar una sesión en vivo, como explica [Tiempo real](/es/development/comfy-router/realtime).
+
+Ahora ya sabes a dónde va cada llamada a un modelo: un solo host y una ruta por ID de modelo.
+
+## Enviar el cuerpo de solicitud nativo del modelo
+
+Router no envuelve los modelos en un formato compartido. El cuerpo de la solicitud es el JSON que acepta el proveedor del propio modelo, y una respuesta exitosa es el resultado propio de ese proveedor. Dos modelos pueden devolver su salida en lugares distintos, así que revisa la forma del resultado de cada modelo antes de analizarlo.
+
+Cada modelo publica sus esquemas de entrada y salida como un documento OpenAPI. Agrega `/openapi.json` a la ruta del modelo para obtenerlo, por ejemplo `GET https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json`. Router valida tu cuerpo de solicitud con el mismo esquema de entrada antes de llamar al proveedor.
+
+La mayoría de los modelos responde con JSON. Un modelo cuyo proveedor responde con un archivo, como un modelo de audio que devuelve `audio/mpeg`, responde con esos bytes y el `Content-Type` del propio proveedor. Revisa el `Content-Type` de la respuesta antes de decodificar el cuerpo como JSON.
+
+Cuando la API del proveedor indica el nombre del modelo en el cuerpo de la solicitud, Router establece ese campo con el modelo de la ruta. Router rechaza con `invalid_input` un cuerpo que nombre un modelo diferente.
+
+Ya sabes qué enviar y qué recibir. [Esquemas y resultados](/es/development/comfy-router/schemas) muestran cómo leer un esquema y un resultado.
+
+## Autenticación con una Clave API
+
+Router autentica cada solicitud con una Clave API de Comfy de tu espacio de trabajo de Comfy. [Crea una Clave API](/es/development/comfy-router/quickstart#crear-una-clave-api) como se muestra en la guía de inicio rápido. La clave comienza con `comfyui-`. Envíala en el encabezado `X-API-Key`:
+
+```text
+X-API-Key: comfyui-...
+```
+
+Router también acepta la clave como `Authorization: Bearer comfyui-...`. Si una solicitud envía ambos encabezados, Router usa `X-API-Key`.
+
+Para comprobar que una clave funciona antes de gastar créditos, ejecuta la llamada gratis en [Comprobar tu clave](/es/development/comfy-router/quickstart#verificar-tu-clave).
+
+## Elegir entre entrega síncrona o en cola
+
+Cada modelo acepta el mismo ID de modelo y el mismo cuerpo de solicitud en dos rutas. La diferencia está en cuánto espera tu código el resultado.
+
+| | Síncrona | En cola |
+| --- | --- | --- |
+| Ruta | `POST /v2/models/{provider}/{model}` | `POST /v2/models/{provider}/{model}/requests` |
+| Respuesta | El resultado del modelo, en la misma conexión | `201` con un `request_id` y URLs para consultar, recoger y cancelar la ejecución |
+| Cuándo responde | Cuando la ejecución termina, o después de 10 minutos por defecto con `504` y `deadline_exceeded` | En cuanto Router admite la ejecución |
+
+Ejecuta un modelo de forma síncrona cuando termine dentro del límite de tiempo y tu código pueda esperar en la conexión. Router ejecuta el modelo y responde con su resultado.
+
+Pon una solicitud en cola cuando:
+
+- Una ejecución puede tardar más de lo que la ruta síncrona mantiene una conexión.
+- Tu código no puede esperar en la conexión.
+- Un proceso envía la ejecución y otro la recoge.
+
+Algunos modelos solo funcionan en la ruta en cola. Router rechaza una llamada síncrona a uno de ellos con `403` y `not_enabled`, y el campo `detail` del error nombra la ruta en cola a la que hay que enviar el mismo cuerpo.
+
+<Note>
+  La ruta en cola necesita una clave API que pertenezca a un espacio de trabajo de Comfy, porque cada espacio de trabajo tiene su propia cola. Una clave sin espacio de trabajo recibe `403` con `not_enabled` en la ruta en cola.
+</Note>
+
+En ambas rutas, envía un encabezado `Idempotency-Key` con un valor que generes, como un UUID. Un reintento con la misma clave dentro de 24 horas no se cobra de nuevo. Router responde desde el registro de la primera llamada, y una respuesta reproducida lleva `Idempotent-Replayed: true`.
+
+Ya sabes qué ruta se ajusta a tu llamada. [Solicitudes en cola](/es/development/comfy-router/queue) muestra cómo enviar, consultar, recoger y cancelar una ejecución en cola.
+
+## Saber qué ocurre cuando falla un proveedor
+
+Algunos modelos pueden ser atendidos por más de un proveedor. Cuando no nombras un proveedor, Router elige cuál atiende tu llamada. En la ruta síncrona, Router también reintenta una llamada fallida en otro proveedor de forma predeterminada. Este reintento se denomina respaldo de proveedor.
+
+Router reintenta una llamada como máximo una vez, y solo para algunos fallos:
+
+- **Se reintenta**: un fallo del lado del proveedor o del lado de Router, como un error del proveedor, un tiempo de espera del proveedor o el límite de tasa del propio proveedor.
+- **Nunca se reintenta**: un fallo causado por tu solicitud o tu cuenta, como `invalid_input`, `content_policy_violation` o `insufficient_credits`, y una generación que posiblemente ya haya llegado a un proveedor.
+
+Para saber qué proveedor atendió una llamada síncrona exitosa, lee estos encabezados de respuesta:
+
+- **`X-Comfy-Router-Provider`**: el proveedor que atendió la llamada. Cuando no nombraste un proveedor, puede indicar `comfy`, lo que significa que Router eligió al proveedor.
+- **`X-Comfy-Router-Fallback-Provider`**: presente solo cuando un reintento de respaldo atendió la llamada. Indica el proveedor que la atendió.
+
+El respaldo de proveedor está desactivado en estos casos:
+
+- Envías `fallback_provider=false` como parámetro de consulta.
+- La llamada se ejecuta con tu propia clave de proveedor.
+- El cuerpo de la solicitud es una edición que incluye contenido multimedia, como una imagen de entrada.
+- Envías `strict_mode=true`.
+- Usas la ruta en cola.
+
+Cuando el respaldo está desactivado, una llamada fallida devuelve el propio error del primer intento.
+
+## Anclar una solicitud a un proveedor
+
+Para elegir qué proveedor atiende una llamada, agrega el parámetro de consulta `model_provider`. Funciona en la ruta síncrona y en la ruta en cola. El ID del modelo en la ruta no cambia y, de forma predeterminada, el cuerpo sigue siendo el cuerpo nativo del modelo.
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}?model_provider={provider_name}
+```
+
+[Proveedores de servicio](/es/development/comfy-router/providers) enumera qué proveedores atienden cada modelo. Un valor de `model_provider` que no atiende el modelo se rechaza con `400` e `invalid_input`. Los valores `default`, `comfy` y `comfyui` solicitan el proveedor propio del modelo.
+
+`model_provider` establece el proveedor del primer intento. En la ruta síncrona, un intento fallido aún puede recurrir a otro proveedor. Para mantener la llamada en un solo proveedor, también envía `fallback_provider=false`:
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}?model_provider={provider_name}&fallback_provider=false
+```
+
+El parámetro de consulta `strict_mode` decide qué cuerpo recibe el proveedor que nombraste:
+
+- **`strict_mode=false` (el predeterminado)**: envía el cuerpo nativo del modelo. Router lo traduce al formato de ese proveedor y traduce el resultado de vuelta a la forma nativa del modelo cuando puede. Cuando un campo no se puede traducir con exactitud, Router lo descarta y lo nombra en el encabezado de respuesta `X-Comfy-Router-Dropped-Params`.
+- **`strict_mode=true`**: envía el cuerpo en el formato propio de ese proveedor. Router lo reenvía sin cambios y devuelve la respuesta del proveedor sin cambios.
+
+<Note>
+  Una llamada atendida por otro proveedor, mediante `model_provider` o un reintento de respaldo, puede facturarse a la tarifa propia de ese proveedor y puede devolver la forma y las URL de archivos del resultado de ese proveedor.
+</Note>
+
+Ya sabes cómo dejar que Router elija el proveedor, cómo nombrar uno y cómo mantener una llamada en él.
+
+## Pagar por ejecuciones con créditos de Comfy
+
+Router cobra cada ejecución en créditos de Comfy del espacio de trabajo al que pertenece tu clave API, con el precio del modelo. No necesitas una Suscripción de Comfy: agrega créditos y paga solo por lo que ejecutes. Si el espacio de trabajo tiene una suscripción, sus créditos mensuales también cubren las ejecuciones de Router.
+
+Un espacio de trabajo que no puede financiar una ejecución recibe `402` con `insufficient_credits`, y no se ejecuta nada. Para agregar créditos, abre la [**página Billing**](https://platform.comfy.org/settings/billing), elige una Cantidad en **Agregar créditos** y haz clic en **Continuar a Stripe**. Solo el Propietario del espacio de trabajo puede agregar créditos. Una llamada que se ejecuta con tu propia clave de Proveedor omite la verificación de créditos.
+
+<Card title="Agregar créditos" icon="coins" href="https://platform.comfy.org/settings/billing" horizontal>
+  Recarga los créditos de tu espacio de trabajo en la página Billing.
+</Card>
+
+[Facturación de Comfy Router](/es/development/comfy-router/billing) explica qué llamadas fallidas se cobran, cómo estimar una ejecución antes de enviarla y cómo leer lo que costó una ejecución. Los precios por modelo están en [router.comfy.org/pricing](https://router.comfy.org/pricing/).
+
+## Recuperarte de una llamada fallida
+
+Cada respuesta de Router incluye un ID de solicitud en el encabezado `X-Comfy-Request-Id`, y cada respuesta de error incluye un bucket de error en el encabezado `X-Comfy-Error-Type`. Conserva ambos y conserva el `Idempotency-Key` que enviaste antes de decidir si reintentar. [Errores y reintentos](/es/development/comfy-router/errors) explica cada bucket y cómo reintentar sin un segundo cargo.
+
+## Explorar las guías de Router
+
+Empieza con la guía de inicio rápido y luego usa estas páginas para cada parte de tu trabajo con Router.
+
+<Card title="Inicio rápido" icon="rocket" href="/es/development/comfy-router/quickstart" horizontal>
+  Crea una clave API, verifícala sin costo y haz tus primeras llamadas de imagen y video.
+</Card>
+
+### Guías
 
 <CardGroup cols={2}>
   <Card title="Descubrir modelos" icon="magnifying-glass" href="/es/development/comfy-router/discover-models">
-    Enumera el catálogo, recórrelo por páginas y consulta la entrada de un modelo.
+    Enumera el catálogo, fíltralo y comprueba qué entradas y salidas acepta un modelo.
   </Card>
   <Card title="Esquemas y resultados" icon="brackets-curly" href="/es/development/comfy-router/schemas">
-    Obtén el esquema de entrada y salida de un modelo y lee su resultado.
+    Obtén el esquema de entrada y salida de un modelo y lee resultados en URL, base64 o binario.
   </Card>
   <Card title="Solicitudes en cola" icon="list-check" href="/es/development/comfy-router/queue">
-    Envía una ejecución ahora y luego consúltala, recógela o cancélala más tarde.
+    Envía una ejecución y luego consulta su estado, recoge el resultado o cancélala.
+  </Card>
+  <Card title="Guardar salidas" icon="floppy-disk" href="/es/development/comfy-router/save-outputs">
+    Conserva los archivos de una ejecución en cola en tu espacio de trabajo y consulta cuánto duran las URL de resultados.
   </Card>
   <Card title="Errores y reintentos" icon="rotate" href="/es/development/comfy-router/errors">
-    Lee las respuestas de error y reintenta sin un segundo cobro.
-  </Card>
-  <Card title="Facturación" icon="receipt" href="/es/development/comfy-router/billing">
-    Qué se cobra, la facturación por rechazo de política y la conciliación del uso.
+    Descubre qué errores conviene reintentar y reintenta con la misma `Idempotency-Key` sin un segundo cargo.
   </Card>
 </CardGroup>
 
-## Ejemplos por modelo
+### Facturación y gasto
 
-- [Google Gemini](/es/development/comfy-router/models/google/gemini/code)
-- [Nano Banana 2](/es/development/comfy-router/models/google/nano-banana-2/code)
-- [Nano Banana 2 Lite](/es/development/comfy-router/models/google/nano-banana-2-lite/code)
-- [Nano Banana Pro](/es/development/comfy-router/models/google/nano-banana-pro/code)
-- [FLUX 1.1 Pro Ultra](/es/development/comfy-router/models/black-forest-labs/flux-1-1-pro-ultra-image/code)
-- [FLUX Kontext](/es/development/comfy-router/models/black-forest-labs/flux-1-kontext/code)
-- [FLUX Video Upscale](/es/development/comfy-router/models/black-forest-labs/flux-video-upscale/code)
-- [FLUX 3 Video](/es/development/comfy-router/models/black-forest-labs/flux-3-video/code)
-- [Ideogram 4](/es/development/comfy-router/models/ideogram/ideogram-v4/code)
+<CardGroup cols={2}>
+  <Card title="Facturación" icon="receipt" href="/es/development/comfy-router/billing">
+    Consulta cuándo se cobra una ejecución, estima lo que costará y revisa lo que costó.
+  </Card>
+  <Card title="LiteLLM" icon="chart-line" href="/es/development/comfy-router/litellm">
+    Coloca Router detrás de LiteLLM Proxy y graba el costo en USD de cada ejecución.
+  </Card>
+  <Card title="Precios" icon="tag" href="https://router.comfy.org/pricing/">
+    Precios de todos los modelos, en router.comfy.org.
+  </Card>
+</CardGroup>
 
-## Próximos pasos
+### Modelos
 
-- [Inicio rápido](/es/development/comfy-router/quickstart): instalación, invocación y guardado de la imagen.
-- [Modelos](/es/development/comfy-router/models): explora el catálogo y consulta ejemplos de solicitud específicos de cada modelo.
-- [Encabezados](/es/development/comfy-router/headers): autenticación, idempotencia, IDs de solicitud y ritmo de reintentos.
-- [Referencia de la API](/es/development/comfy-router/reference): parámetros de los endpoints, esquemas y códigos de respuesta.
-- [Voz en tiempo real](/es/development/comfy-router/realtime): abre una sesión de WebSocket de Grok Voice, facturada por segundo.
+<CardGroup cols={2}>
+  <Card title="Todos los modelos" icon="grid-2" href="/es/development/comfy-router/models">
+    Encuentra el ID de cada modelo, con una solicitud que funciona para cada uno.
+  </Card>
+  <Card title="Proveedores de servicio" icon="server" href="/es/development/comfy-router/providers">
+    Mira qué proveedores sirven cada modelo.
+  </Card>
+  <Card title="Entradas de video para Seedance" icon="film" href="/es/development/comfy-router/seedance-video-inputs">
+    Envía fotogramas iniciales, imágenes de referencia, video y audio a Seedance 2.0 y 2.5.
+  </Card>
+  <Card title="Elementos y voces de Kling 4.0" icon="user" href="/es/development/comfy-router/kling-4-0-elements-voices">
+    Envía elementos y voces en una solicitud a `kling/kling-4.0`.
+  </Card>
+  <Card title="Modelos en tiempo real" icon="microphone" href="/es/development/comfy-router/realtime">
+    Abre sesiones en vivo con modelos en tiempo real por WebSocket o WebRTC.
+  </Card>
+  <Card title="Migrar desde Stability API" icon="arrow-right-arrow-left" href="/es/development/comfy-router/stability-migration">
+    Mueve las llamadas de Stability API a Comfy, mediante el servicio de compatibilidad o Router.
+  </Card>
+</CardGroup>
+
+### Referencia
+
+<CardGroup cols={2}>
+  <Card title="Referencia de API" icon="book" href="/es/development/comfy-router/reference">
+    Todos los endpoints, parámetros, cuerpos de respuesta y categorías de error.
+  </Card>
+  <Card title="Encabezados" icon="heading" href="/es/development/comfy-router/headers">
+    Consulta los encabezados de solicitud y respuesta que comparten todos los modelos de Router.
+  </Card>
+  <Card title="Capacidades y límites" icon="gauge" href="/es/development/comfy-router/limitations">
+    Revisa los límites de tiempo, el tamaño de las solicitudes y los límites de velocidad antes de empezar a compilar.
+  </Card>
+</CardGroup>
