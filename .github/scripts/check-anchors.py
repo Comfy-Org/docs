@@ -150,10 +150,9 @@ def collect_anchors(path: str, root: str) -> set:
                 heading_text = hm.group(2).strip()
                 em = EXPLICIT_ANCHOR_RE.search(heading_text)
                 if em:
+                    # A heading with an explicit {#id} renders only that id;
+                    # its localized text slug is not reachable on the page.
                     anchors.add(em.group(1))
-                    pre = heading_text[:em.start()].strip()
-                    if pre:
-                        anchors.add(slugify(pre))
                 else:
                     anchors.add(slugify(heading_text))
 
@@ -318,7 +317,7 @@ def main():
                 if f in changed_abs:
                     continue
                 rel = os.path.relpath(f, root)
-                if rel.split('/')[0] in ('ja', 'ko', 'zh', 'es'):
+                if rel.split('/')[0] in ('ja', 'ko', 'zh', 'es', 'de', 'ru'):
                     continue  # translations swept separately
                 for url, _match, _ln in iter_links(f):
                     target, anchor = resolve_target(f, url, root)

@@ -1,0 +1,294 @@
+---
+title: "配合 Comfy Router 使用 Muse Video 2.0"
+description: "通过 Comfy Router 调用 meta/muse-video-2.0：端点、请求结构以及 Router 返回的响应。"
+sidebarTitle: "Muse Video 2.0"
+translationSourceHash: 626e356d
+translationFrom: development/comfy-router/models/meta/muse-video-2-0/code.mdx
+translationBlockHashes:
+  "_intro": 673c4793
+  "Quick start": 6be07018
+  "Schema": 80673def
+  "Examples": 48455a20
+---
+
+{/* 已生成文件。由 `pnpm code-pages:gen` 从 router-schemas/meta/muse-video-2.0.json 生成。 */}
+
+import RouterCodeFooter from "/snippets/zh/comfy-router/model-code-footer.mdx";
+
+`meta/muse-video-2.0` 的 API 参考，由 Comfy Router 提供，模型来自 Meta。
+
+**输入：** 文本, 图像, 视频, 音频 · **输出：** 视频 + 音频
+
+<Warning>
+此模型仅支持排队。 请将请求提交到 `POST https://api.comfy.org/v2/models/meta/muse-video-2.0/requests` 并轮询获取结果，如下方代码片段所示。同步路由（`POST /v2/models/meta/muse-video-2.0`）会返回 `403` / `not_enabled`。[队列投递](/zh/development/comfy-router/queue) 介绍了状态、取消和结果收集。
+</Warning>
+
+## 快速开始
+
+在 [你的 Comfy 工作区](https://platform.comfy.org/profile/api-keys?onboarding=router) 中创建密钥，并将其导出为 `COMFY_API_KEY`。Python 和 TypeScript 代码片段使用 Comfy SDK（`pip install comfy-sdk` 和 `npm install @comfyorg/sdk`）；cURL 代码片段是通过原始 HTTP 完成的相同调用。
+
+**模型 ID：** `meta/muse-video-2.0`
+
+**端点：** `POST https://api.comfy.org/v2/models/meta/muse-video-2.0/requests`
+
+只要运行被接纳，Router 就会立即返回 `201` 和 `request_id`；结果准备就绪后即可收集，无论在当前进程还是其他进程。
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# 从环境变量中读取 COMFY_API_KEY。
+# 每次 submit() 调用都会生成自己的 Idempotency-Key，并在自动重试时复用它。
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "meta/muse-video-2.0",
+            {
+                "duration": 4,
+                "prompt": "A paper boat drifts down a rain-filled street, close-up, soft light",
+            },
+        )
+        print("request_id:", handle.request_id)  # 加上模型 ID，就是另一个进程所需的全部信息
+
+        # 轮询直到请求完成，按服务器指定的 Retry-After 等待。
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # 提供商自身的响应载荷，与 models.run() 返回的值相同。
+        # 失败或已取消的请求会在这里抛出类型化的 Router 错误。
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 从环境变量中读取 COMFY_API_KEY。
+// 每次 submit() 调用都会生成自己的 Idempotency-Key，并在自动重试时复用它。
+const handle = await comfy.models.submit("meta/muse-video-2.0", {
+  duration: 4,
+  prompt: "A paper boat drifts down a rain-filled street, close-up, soft light",
+});
+console.log("requestId:", handle.requestId); // 加上模型 ID，就是另一个进程所需的全部信息
+
+// 轮询直到请求完成，按服务器指定的 Retry-After 等待。
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// 与 models.run() 返回的结果相同。失败或已取消的请求会在这里被拒绝。
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. 提交。Router 返回 201，以及 request_id、status_url、response_url 和 cancel_url。
+curl https://api.comfy.org/v2/models/meta/muse-video-2.0/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"duration\": 4, \"prompt\": \"A paper boat drifts down a rain-filled street, close-up, soft light\"}"
+
+# 2. 轮询直到状态为 COMPLETED，每个响应指定的 Retry-After 秒数都需要等待。
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/meta/muse-video-2.0/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 收集。模型仍在运行时返回 202 和状态响应体，完成后返回 200 和模型的原始输出。
+curl https://api.comfy.org/v2/models/meta/muse-video-2.0/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+
+## Schema
+
+### 输入
+
+<ParamField body="duration" type="integer">
+  输出时长（整数秒），4 至 30。默认为 10
+</ParamField>
+
+<ParamField body="model" type="string">
+  模型 ID，muse-video-2.0。在 Comfy Router 路由上，该值由路径提供，可以省略
+</ParamField>
+
+<ParamField body="previous_video" type="object">
+  一个输入视频。video_url 和 video_id 必须且只能设置其中一个
+</ParamField>
+
+<ParamField body="previous_video.video_id" type="string">
+  你之前创建的视频的 id
+</ParamField>
+
+<ParamField body="previous_video.video_url" type="string">
+  MP4 或 MOV 输入视频的 URL
+</ParamField>
+
+<ParamField body="prompt" type="string" required>
+  视频的文本描述。以 @Image1、@Video1 和 @Audio1 的形式引用参考素材
+</ParamField>
+
+<ParamField body="ratio" type="string">
+  宽高比，16:9、9:16、4:3、3:4、1:1 或 21:9。默认为 16:9
+</ParamField>
+
+<ParamField body="reference_audios" type="object[]">
+  参考音频片段，最多 5 个。每个条目包含 audio_url
+</ParamField>
+
+<ParamField body="reference_audios[].audio_url" type="string">
+  输入音频片段的 URL 或 base64 数据 URL
+</ParamField>
+
+<ParamField body="reference_images" type="object[]">
+  参考图像，最多 20 张。每个条目包含 image_url
+</ParamField>
+
+<ParamField body="reference_images[].image_url" type="string">
+  输入图像的 URL 或 base64 数据 URL
+</ParamField>
+
+<ParamField body="reference_videos" type="object[]">
+  要编辑或遵循的参考视频，最多 5 个。每个条目包含 video_url，或之前视频的 video_id。按输入视频的秒数计费
+</ParamField>
+
+<ParamField body="reference_videos[].video_id" type="string">
+  你之前创建的视频的 id
+</ParamField>
+
+<ParamField body="reference_videos[].video_url" type="string">
+  MP4 或 MOV 输入视频的 URL
+</ParamField>
+
+<ParamField body="resolution" type="string">
+  输出分辨率。仅支持 720p
+</ParamField>
+
+<ParamField body="safety_identifier" type="string">
+  一个稳定的终端用户标识符，用于帮助检测和减少滥用
+</ParamField>
+
+根据 Router 在 `GET /v2/models/meta/muse-video-2.0/openapi.json` 提供的 Schema 生成；Router 在请求到达提供商之前，也会依据这同一份文档来验证调用。
+
+### 输出
+
+<ResponseField name="completed_at" type="integer">
+  任务完成时间的 Unix 时间戳（秒）
+</ResponseField>
+
+<ResponseField name="created_at" type="integer">
+  任务创建时间的 Unix 时间戳（秒）
+</ResponseField>
+
+<ResponseField name="error" type="object">
+  当状态为失败时显示
+</ResponseField>
+
+<ResponseField name="error.code" type="string">
+  错误代码，例如 content_policy_violation 或 service_overloaded
+</ResponseField>
+
+<ResponseField name="error.message" type="string">
+  报错信息
+</ResponseField>
+
+<ResponseField name="error.retryable" type="boolean">
+  再次发送该请求是否可能成功
+</ResponseField>
+
+<ResponseField name="id" type="string">
+  视频的 id
+</ResponseField>
+
+<ResponseField name="model" type="string">
+  生成该视频的模型
+</ResponseField>
+
+<ResponseField name="object" type="string">
+  始终为 video
+</ResponseField>
+
+<ResponseField name="progress" type="integer">
+  任务完成前为 0，完成后为 100
+</ResponseField>
+
+<ResponseField name="prompt" type="string">
+  用于该视频的提示词
+</ResponseField>
+
+<ResponseField name="seconds" type="string">
+  输出时长（秒）
+</ResponseField>
+
+<ResponseField name="size" type="string">
+  输出尺寸，格式为 width x height
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  queued、in_progress、completed 或 failed
+</ResponseField>
+
+<ResponseField name="url" type="string">
+  已完成 MP4 的签名 URL，在 status 为 completed 时由 Comfy 添加。12 小时后过期
+</ResponseField>
+
+<ResponseField name="usage" type="object">
+  已完成视频的计费数量
+</ResponseField>
+
+<ResponseField name="usage.input_images" type="integer">
+  输入图像的数量
+</ResponseField>
+
+<ResponseField name="usage.input_video_seconds" type="number">
+  来自 reference_videos 和 previous_video 的输入视频秒数
+
+  格式： `double`
+</ResponseField>
+
+<ResponseField name="usage.output_video_seconds" type="number">
+  生成视频的秒数
+
+  格式： `double`
+</ResponseField>
+
+## 示例
+
+### 输入
+
+```json
+{
+  "duration": 4,
+  "prompt": "A paper boat drifts down a rain-filled street, close-up, soft light"
+}
+```
+
+### 输出
+
+```json
+{
+  "completed_at": 1797465655,
+  "created_at": 1797465600,
+  "id": "video_abc123",
+  "model": "muse-video-2.0",
+  "object": "video",
+  "progress": 100,
+  "seconds": "4",
+  "size": "1280x720",
+  "status": "completed",
+  "url": "https://storage.googleapis.com/partner-nodes-assets/meta/user-video_abc123.mp4",
+  "usage": {
+    "input_images": 0,
+    "input_video_seconds": 0,
+    "output_video_seconds": 4
+  }
+}
+```
+
+
+<RouterCodeFooter />

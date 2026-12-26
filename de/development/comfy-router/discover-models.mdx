@@ -1,0 +1,257 @@
+---
+title: "Modelle des Comfy Router entdecken"
+sidebarTitle: "Modelle entdecken"
+description: "Katalog des Comfy Router auflisten, durchblättern, Modelle nach Anbieter filtern und Eingänge sowie Ausgänge eines Modells prüfen."
+translationSourceHash: 7bfbcee8
+translationFrom: development/comfy-router/discover-models.mdx
+translationBlockHashes:
+  "_intro": e7150a1f
+  "List the catalog": ece562d0
+  "Page through the catalog": a28abf69
+  "Filter by provider": 41e7bbfe
+  "Find models by input and output": 332c5554
+  "Read one model": 5bb0fa16
+  "Next": e30e7487
+---
+Comfy Router führt jedes Modell unter seiner eigenen ID aus, etwa `bfl/flux-2-pro` für FLUX 2 Pro, und `GET /v2/models` listet die Modelle auf, die Sie ausführen können. Jeder Katalogeintrag enthält die ID des Modells und Angaben zur Abrechnung, aber nicht seine Preise oder die Medien, die es entgegennimmt und zurückgibt. Sie listen den Katalog auf, um eine ID zu finden, filtern die Einträge selbst und lesen die Eingänge und Ausgänge eines Modells aus seinem Schema.
+
+## Katalog auflisten
+
+Sie benötigen die ID eines Modells, bevor Sie es mit `POST /v2/models/{provider}/{model}` aufrufen können. Das Auflisten des Katalogs ruft kein Modell auf und verbraucht keine Credits.
+
+Diese Beispiele senden Ihren Comfy API-Schlüssel im Header `X-API-Key`; der Schlüssel wird aus der Umgebungsvariable `COMFY_API_KEY` gelesen. Der [Schnellstart für Comfy Router](/de/development/comfy-router/quickstart) zeigt, wie Sie den Schlüssel erstellen und die Variable setzen. Die Variable ist nur für die aktuelle Terminalsitzung gültig.
+
+- Führen Sie diesen Befehl aus, um die ersten 50 Modelle aufzulisten:
+
+  ```bash
+  curl -H "X-API-Key: $COMFY_API_KEY" \
+    "https://api.comfy.org/v2/models?limit=50"
+  ```
+
+Eine Antwort mit `200` liefert eine Seite des Katalogs. Dieses Beispiel zeigt einen Eintrag:
+
+```json
+{
+  "data": [
+    {
+      "id": "bfl/flux-2-pro",
+      "provider": "bfl",
+      "model": "flux-2-pro",
+      "billing": { "charges_on_policy_rejection": "no" }
+    }
+  ],
+  "has_more": true,
+  "next_cursor": "example-cursor",
+  "limit": 50
+}
+```
+
+Eine Antwort mit `401` und `unauthorized` im Header `X-Comfy-Error-Type` bedeutet, dass Router den Schlüssel nicht akzeptiert. Prüfen Sie, ob `COMFY_API_KEY` den vollständigen Schlüssel enthält.
+
+Jeder Eintrag enthält diese Felder:
+
+- **`id`**: Die Modell-ID, bei der `provider` und `model` durch `/` verbunden sind. Verwenden Sie sie im Pfad von `POST /v2/models/{provider}/{model}`.
+- **`provider`** und **`model`**: Die beiden Pfadsegmente der ID, sodass Sie den Pfad aufbauen können, ohne `id` aufzuteilen.
+- **`billing`**: Abrechnungsangaben, die Sie prüfen können, bevor Sie das Modell aufrufen, kein Preis. Das Feld `charges_on_policy_rejection` ist `yes`, `no` oder `unknown`. Es gibt an, ob Router einen Aufruf berechnet, den das Modell aus Gründen der Inhaltsrichtlinie ablehnt.
+  - [Prüfen, ob eine Richtlinienablehnung berechnet wird](/de/development/comfy-router/billing#prüfen-ob-eine-ablehnung-aus-richtliniengründen-abgerechnet-wird) erklärt jeden Wert.
+  - Preise pro Modell finden Sie unter [router.comfy.org/pricing](https://router.comfy.org/pricing/).
+- **`schema_etag`**: Der aktuelle `ETag` des Schema-Dokuments des Modells. Vergleichen Sie ihn mit dem Wert, den Sie zuletzt gesehen haben, um zu erkennen, welche Modellschemas sich geändert haben, ohne jedes Schema abzurufen. Wenn es fehlt, rufen Sie das Schema des Modells ab, um dessen aktuelles Tag zu erhalten.
+- **`realtime`**: Nur bei einem Echtzeitmodell vorhanden. `POST /v2/models/{provider}/{model}` führt kein Echtzeitmodell aus und antwortet mit `model_not_found`. Öffnen Sie stattdessen eine Sitzung unter der `connect_url` im Feld `realtime`.
+
+## Durch den Katalog blättern
+
+Eine Seite enthält höchstens 100 Modelle. Um den gesamten Katalog zu sehen, rufen Sie Seiten ab, bis Router meldet, dass keine weitere Seite vorhanden ist. Jede Seite teilt Ihnen mit, ob eine weitere Seite folgt und wie Sie diese abrufen:
+
+- **`limit`**: Standardwert ist `20`. Router liefert einen Wert über `100` als `100` und verwendet den Standardwert für `0` oder einen negativen Wert. Das `limit` der Antwort ist die Seitengröße, die Router geliefert hat; blättern Sie daher mit dieser Zahl.
+- **`has_more`**: Rufen Sie weiter Seiten ab, solange er `true` ist. Beenden Sie das Abrufen, wenn er `false` ist, selbst wenn eine frühere Seite weniger Modelle als `limit` enthielt.
+- **`next_cursor`**: Vorhanden nur, wenn `has_more` `true` ist. Geben Sie ihn unverändert als Query-Parameter `cursor` zurück. Er ist kein Offset und keine Modell-ID; erstellen oder bearbeiten Sie ihn daher nicht.
+
+Jeder Tab unten ist eine vollständige Schleife, die den Katalog in Schritten von 100 Modellen durchläuft und jeden Eintrag sammelt. Wählen Sie die Sprache, die Sie verwenden. Der Tab cURL ist ein Bash-Skript, das `jq` benötigt. So führen Sie es aus:
+
+1. Speichern Sie das Skript als `list-models.sh`.
+2. Führen Sie `bash list-models.sh` aus.
+
+Das Skript schreibt einen Eintrag pro Zeile in `models.jsonl`.
+
+<CodeGroup>
+```python Python
+import json
+import os
+import urllib.parse
+import urllib.request
+
+BASE_URL = "https://api.comfy.org/v2/models"
+API_KEY = os.environ["COMFY_API_KEY"]
+
+
+def list_models():
+    models = []
+    cursor = None
+    while True:
+        params = {"limit": 100}
+        if cursor is not None:
+            params["cursor"] = cursor
+        request = urllib.request.Request(
+            f"{BASE_URL}?{urllib.parse.urlencode(params)}",
+            headers={"X-API-Key": API_KEY},
+        )
+        with urllib.request.urlopen(request) as response:
+            page = json.load(response)
+        models.extend(page["data"])
+        if not page["has_more"]:
+            return models
+        cursor = page["next_cursor"]
+
+
+models = list_models()
+for entry in models:
+    print(entry["id"])
+print(f"{len(models)} models")
+```
+
+```typescript TypeScript
+const BASE_URL = "https://api.comfy.org/v2/models";
+const apiKey = process.env.COMFY_API_KEY;
+if (!apiKey) throw new Error("Set COMFY_API_KEY first.");
+
+interface ModelEntry {
+  id: string;
+  provider: string;
+  model: string;
+  billing: { charges_on_policy_rejection: string };
+  schema_etag?: string;
+  realtime?: { connect_url: string; method: string };
+}
+
+interface ModelPage {
+  data: ModelEntry[];
+  has_more: boolean;
+  next_cursor?: string;
+  limit: number;
+}
+
+async function listModels(): Promise<ModelEntry[]> {
+  const models: ModelEntry[] = [];
+  let cursor: string | undefined;
+  while (true) {
+    const url = new URL(BASE_URL);
+    url.searchParams.set("limit", "100");
+    if (cursor) url.searchParams.set("cursor", cursor);
+    const response = await fetch(url, { headers: { "X-API-Key": apiKey! } });
+    if (!response.ok) {
+      throw new Error(
+        `GET /v2/models: ${response.status} ${response.headers.get("X-Comfy-Error-Type")}`,
+      );
+    }
+    const page = (await response.json()) as ModelPage;
+    models.push(...page.data);
+    if (!page.has_more) return models;
+    cursor = page.next_cursor;
+  }
+}
+
+listModels().then((models) => {
+  for (const entry of models) console.log(entry.id);
+  console.log(`${models.length} models`);
+});
+```
+
+```bash cURL
+#!/usr/bin/env bash
+cursor=""
+: > models.jsonl
+while true; do
+  args=(--get --data-urlencode "limit=100")
+  if [ -n "$cursor" ]; then
+    args+=(--data-urlencode "cursor=$cursor")
+  fi
+  page=$(curl -sS --fail-with-body -H "X-API-Key: $COMFY_API_KEY" \
+    "${args[@]}" https://api.comfy.org/v2/models) || { echo "$page" >&2; exit 1; }
+  jq -c '.data[]' <<< "$page" >> models.jsonl
+  if [ "$(jq -r '.has_more' <<< "$page")" != "true" ]; then
+    break
+  fi
+  cursor=$(jq -r '.next_cursor' <<< "$page")
+done
+wc -l < models.jsonl
+```
+</CodeGroup>
+
+Wenn die Schleife funktioniert, gibt sie jede Modell-ID und dann die Anzahl der gesammelten Modelle aus. Wenn eine Anfrage fehlschlägt, wird die Schleife beendet und der Status angezeigt. Behandeln Sie diese Antworten:
+
+- **`400` mit `invalid_input`**: Router kann den Cursor nicht verwenden. Starten Sie den Durchlauf ohne Cursor neu. Router startet die Liste nie von selbst neu.
+- **`429` mit `rate_limited`**: Sie haben zu viele Anfragen gesendet. Warten Sie die Anzahl der Sekunden im Header `Retry-After` ab und senden Sie dann dieselbe Anfrage erneut.
+- **`503` mit `service_unavailable`**: Router kann im Moment nicht antworten. Versuchen Sie dieselbe Anfrage nach kurzer Wartezeit erneut und behandeln Sie die Antwort nicht als leeren Katalog.
+
+Ein Durchlauf ist keine Momentaufnahme des Katalogs. Ein Cursor bleibt gültig, wenn sich der Katalog ändert, aber ein Modell, das vor Ihrer Position im Durchlauf hinzugefügt wurde, erscheint erst beim nächsten Durchlauf.
+
+<Tip>
+  Jede Seite trägt einen `ETag`-Header. Um eine Seite, die Sie bereits haben, erneut zu lesen, senden Sie diesen Wert in `If-None-Match`. Router antwortet mit `304` ohne Antwortinhalt, solange die Seite unverändert ist.
+</Tip>
+
+## Filtern nach Anbieter
+
+`GET /v2/models` akzeptiert nur `cursor` und `limit`: Es gibt keinen Parameter, der nach Anbieter, Eingabe oder Ausgabe filtert. Um die Modelle eines Anbieters aufzulisten, sammeln Sie den Katalog mit der obigen Schleife und behalten Sie die Einträge, deren `provider` übereinstimmt. Jede Registerkarte unten listet die `bfl`-Modelle aus den Einträgen, die die passende Schleife gesammelt hat. Wählen Sie die Sprache, die Sie für die Schleife verwendet haben.
+
+<CodeGroup>
+```python Python
+bfl_models = [entry["id"] for entry in models if entry["provider"] == "bfl"]
+print(bfl_models)
+```
+
+```typescript TypeScript
+listModels().then((models) => {
+  const bflModels = models.filter((entry) => entry.provider === "bfl").map((entry) => entry.id);
+  console.log(bflModels);
+});
+```
+
+```bash cURL
+jq -r 'select(.provider == "bfl") | .id' models.jsonl
+```
+</CodeGroup>
+
+## Modelle nach Eingabe und Ausgabe finden
+
+Der Katalog gibt nicht an, welche Medien ein Modell entgegennimmt oder zurückgibt. Das Schema-Dokument jedes Modells enthält diese Angaben an der Wurzel:
+
+- **`x-comfy-router-input-modalities`**: Die Medienarten, die das Modell akzeptiert, etwa `["text", "image"]`. Lesen Sie diese Liste und nicht das Request-Schema, um zu erfahren, was das Modell akzeptiert: Das Request-Schema kann mit Schwestermodellen geteilt werden und Medien zulassen, die dieses Modell ignoriert.
+- **`x-comfy-router-output-modalities`**: Die Medienarten, die das Modell zurückgibt. Der erste Wert ist die Hauptausgabe, jeder weitere ein sekundärer, etwa der Soundtrack eines Videomodells (`["video", "audio"]`).
+
+Jeder Wert ist `text`, `image`, `video`, `audio` oder `3d`.
+
+- Führen Sie diesen Befehl aus, um die Eingänge und Ausgänge von FLUX 2 Pro zu lesen:
+
+  ```bash
+  curl -s -H "X-API-Key: $COMFY_API_KEY" \
+    https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json \
+    | jq -c '{input: ."x-comfy-router-input-modalities", output: ."x-comfy-router-output-modalities"}'
+  ```
+
+Der Befehl gibt die beiden Listen aus:
+
+```json
+{"input":["text","image"],"output":["image"]}
+```
+
+Um jedes Modell zu finden, das Video erzeugt, ohne das Schema jedes Modells abzurufen, öffnen Sie **Find by output** auf der Seite [Comfy Router-Modelle](/de/development/comfy-router/models#nach-ausgabe-suchen). Die Tabellen der Anbieter listen Eingabe und Ausgabe jedes Modells auf. [Schemas und Ergebnisse der Comfy Router-Modelle](/de/development/comfy-router/schemas) erklärt den Rest des Schema-Dokuments.
+
+## Ein Modell lesen
+
+Wenn Sie die ID eines Modells bereits kennen, rufen Sie seinen Eintrag ab, ohne den Katalog zu durchsuchen. Die Antwort enthält dieselben Felder wie der Katalogeintrag des Modells.
+
+- Führen Sie diesen Befehl aus, um den Eintrag für FLUX 2 Pro zu lesen:
+
+  ```bash
+  curl -H "X-API-Key: $COMFY_API_KEY" \
+    https://api.comfy.org/v2/models/bfl/flux-2-pro
+  ```
+
+Eine ID, die der ID Router nicht kennt, gibt `404` mit `error_type: model_not_found` zurück, und sein `detail` kann Modell-IDs vorschlagen, die der von Ihnen gesendeten nahekommen.
+
+## Nächste Schritte
+
+Nachdem Sie eine Modell-ID gefunden haben, lesen Sie deren Schema und durchsuchen Sie den Rest des Katalogs:
+
+- [Comfy Router Modellschemas und Ergebnisse](/de/development/comfy-router/schemas): Lesen Sie das Eingabe- und Ausgabeschema eines Modells, bevor Sie es aufrufen.
+- [Comfy Router Modelle](/de/development/comfy-router/models): Durchsuchen Sie alle Modelle nach Ausgabe und nach Anbieter, jeweils mit einer funktionierenden Anfrage.

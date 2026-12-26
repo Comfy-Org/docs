@@ -1,49 +1,231 @@
 ---
-title: "Comfy Router API の概要"
-sidebarTitle: "概要"
-description: "Comfy Router API の仕組み: モデル ID ごとに 1 つのルート。検出、スキーマ、キュー中のリクエスト、エラー、課金に関するガイドを用意しています。"
-translationSourceHash: cb493feb
+title: "Comfy Router の仕組み"
+sidebarTitle: "Router の仕組み"
+description: "Comfy Router でホスト型モデルを呼び出す: モデル ID、ネイティブのリクエストボディ、同期およびキュー配信、認証、プロバイダーフォールバック、課金。"
+translationSourceHash: 86369627
 translationFrom: development/comfy-router/api.mdx
+translationBlockHashes:
+  "_intro": d29cca9a
+  "Call a model by its model ID": fd1ffe45
+  "Send the model's native request body": c7f7a20f
+  "Authenticate with an API key": 622f8a83
+  "Choose synchronous or queued delivery": 11acd143
+  "Know what happens when a provider fails": fc0e1929
+  "Pin a request to one provider": c14a34a1
+  "Pay for runs with Comfy Credits": 430b0e99
+  "Recover from a failed call": 13f00312
+  "Explore the Router guides": 359e5e67
 ---
+Comfy Router を使うと、独自のコードからホストされた画像、ビデオ、オーディオ、3D、テキストのモデルを呼び出せます。たとえば `bfl/flux-2-pro` で画像を生成したり、Seedance モデルでビデオを生成したりできます。各モデルはそれぞれ独自のリクエスト形式を維持しています。モデルは Comfy のプロバイダー上で実行されるため、ComfyUI Instance や GPU は不要です。モデル、ランキング、価格は [router.comfy.org](https://router.comfy.org/) でブラウズできます。このページでは、Router リクエストの構成、認証方法、使用する配信モード、失敗したプロバイダーへの Router の対処方法、および実行の課金方法について説明します。
 
-モデルを選択し、そのスキーマを確認して、`POST /v2/models/{provider}/{model}` を呼び出します。ルートと認証はモデル間で変わりません。各モデルは独自のネイティブなリクエストボディを受け取り、独自のネイティブな結果を返します。
+## モデル ID でモデルを呼び出す
 
-## ガイド
+すべての Router モデルには、`{provider}/{model}` の形式のモデル ID があります。たとえば `bfl/flux-2-pro` です。どちらの部分も小文字です。プロバイダーの部分はそのモデルを提供する企業名を示すため、ドキュメントページの URL にあるプロバイダー名と異なる場合があります。`bfl/flux-2-pro` のドキュメントページは `black-forest-labs` の下にあります。
+
+モデル ID がルートです。モデルを実行するには、次の宛先にリクエストを送信します:
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}
+```
+
+たとえば、`POST https://api.comfy.org/v2/models/bfl/flux-2-pro` を実行すると `bfl/flux-2-pro` が実行されます。モデル ID は、カタログ（`GET /v2/models`）の `id` フィールドから、または [モデル](/ja/development/comfy-router/models) のモデルページからコピーします。リアルタイムモデルは例外で、`realtime` ブロックを含むカタログエントリは代わりにライブセッションを開きます。詳細は [リアルタイム](/ja/development/comfy-router/realtime) で説明しています。
+
+これで、すべてのモデル呼び出しの送信先がわかりました。ホストは 1 つで、モデル ID ごとにルートが 1 つです。
+
+## モデルのネイティブリクエストボディを送信する
+
+Routerはモデルを共通のフォーマットでラップしません。リクエストボディはモデル自身のプロバイダーが受け取るJSONであり、成功レスポンスはそのプロバイダー自身の結果です。2つのモデルは出力を異なる場所で返すことがあるため、パースする前に各モデルの結果の形状を確認してください。
+
+各モデルは入力スキーマと出力スキーマをOpenAPIドキュメントとして公開しています。取得するには、モデルのルートに `/openapi.json` を追加します（例: `GET https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json`）。Routerはプロバイダーを呼び出す前に、同じ入力スキーマに照らしてリクエストボディをチェックします。
+
+ほとんどのモデルはJSONで応答します。プロバイダーがファイルで応答するモデル（例えば、`audio/mpeg` を返すオーディオモデル）は、そのバイト列とプロバイダー自身の `Content-Type` で応答します。ボディをJSONとしてデコードする前に、レスポンスの `Content-Type` を確認してください。
+
+プロバイダーのAPIがリクエストボディでモデルを指定する場合、Routerはそのフィールドをルート内のモデルに設定します。別のモデルを指定するボディは `invalid_input` で拒否されます。
+
+これで、何を送信し、何が返ってくるかがわかりました。[スキーマと結果](/ja/development/comfy-router/schemas) では、スキーマと結果の読み方を示しています。
+
+## APIキーで認証する
+
+Routerはすべてのリクエストを、ComfyワークスペースのComfy APIキーで認証します。クイックスタートで示すとおりに[APIキーを作成](/ja/development/comfy-router/quickstart#apiキーを作成する)してください。キーは`comfyui-`で始まります。`X-API-Key`ヘッダーで送信します:
+
+```text
+X-API-Key: comfyui-...
+```
+
+Routerは`Authorization: Bearer comfyui-...`としてもキーを受け付けます。リクエストが両方のヘッダーを送信した場合、Routerは`X-API-Key`を使用します。
+
+クレジットを消費する前にキーが機能するか確認するには、[キーの確認](/ja/development/comfy-router/quickstart#キーを確認する)の無料呼び出しを実行してください。
+
+## 同期配信とキュー配信の選択
+
+すべてのモデルは、2つのルートで同じモデル ID とリクエスト本文を受け付けます。選択の基準は、コードが結果を待つ時間です。
+
+| | 同期 | キュー配信 |
+| --- | --- | --- |
+| ルート | `POST /v2/models/{provider}/{model}` | `POST /v2/models/{provider}/{model}/requests` |
+| 応答 | 同じ接続上でモデルの結果を返す | `201` と `request_id`、および実行をポーリング、収集、キャンセルするための URL |
+| 応答するタイミング | 実行が終了したとき、または既定では10分後に `504` と `deadline_exceeded` | Router が実行を受け入れたらすぐ |
+
+実行が制限時間内に終了し、コードが接続を待機できる場合は、モデルを同期的に実行します。Router がモデルを実行し、その結果を返します。
+
+次の場合はリクエストをキューに入れます。
+
+- 実行が同期ルートの接続保持時間を超える可能性がある。
+- コードが接続を待機できない。
+- あるプロセスが実行を送信し、別のプロセスがそれを収集する。
+
+一部のモデルはキュー配信ルートでのみ実行されます。そのようなモデルへの同期呼び出しは `403` と `not_enabled` で拒否され、エラーの `detail` には、同じ本文を送信するキュー配信ルートが記載されます。
+
+<Note>
+  キュー配信ルートには、Comfy ワークスペースに属する APIキーが必要です。ワークスペースごとに独自のキューがあるためです。ワークスペースのないキーは、キュー配信ルートで `403` と `not_enabled` を受け取ります。
+</Note>
+
+両方のルートで、UUID など自分で生成した値を `Idempotency-Key` ヘッダーに指定して送信します。24時間以内に同じキーで再試行しても、再度課金されることはありません。Router は最初の呼び出しの記録から応答し、再生された応答には `Idempotent-Replayed: true` が付きます。
+
+これで、呼び出しに適したルートを把握できました。[キューリクエスト](/ja/development/comfy-router/queue) では、キューに入った実行を送信、ポーリング、収集、キャンセルする方法を説明します。
+
+## プロバイダーが失敗したときの動作
+
+一部のモデルは複数のプロバイダーから提供できます。プロバイダーを指定しない場合、Router が呼び出しを処理するプロバイダーを選択します。同期ルートでは、Router はデフォルトで、失敗した呼び出しを別のプロバイダーで再試行します。この再試行はプロバイダーフォールバックと呼ばれます。
+
+Router が呼び出しを再試行するのは最大 1 回で、一部の失敗のみです:
+
+- **再試行される**: プロバイダーエラー、プロバイダーのタイムアウト、プロバイダー自身のレート制限など、プロバイダー側または Router 側の失敗。
+- **再試行されない**: `invalid_input`、`content_policy_violation`、`insufficient_credits` など、リクエストまたはアカウントに起因する失敗、およびすでにプロバイダーに到達した可能性がある生成。
+
+成功した同期呼び出しをどのプロバイダーが処理したかを確認するには、次のレスポンスヘッダーを読み取ります:
+
+- **`X-Comfy-Router-Provider`**: 呼び出しを処理したプロバイダーです。プロバイダーを指定しなかった場合、この値は `comfy` になることがあり、Router がプロバイダーを選択したことを意味します。
+- **`X-Comfy-Router-Fallback-Provider`**: フォールバック再試行が呼び出しを処理した場合にのみ存在します。処理したプロバイダーを示します。
+
+次の場合、プロバイダーフォールバックは無効です:
+
+- `fallback_provider=false` をクエリパラメータとして送信する。
+- 呼び出しが独自のプロバイダーキーで実行される。
+- リクエスト本文が、入力画像などのメディアを含む編集である。
+- `strict_mode=true` を送信する。
+- キュー中のルートを使用する。
+
+フォールバックが無効な場合、失敗した呼び出しは最初の試行のエラーをそのまま返します。
+
+## リクエストを1つのプロバイダーにピンする
+
+どのプロバイダーが呼び出しを処理するかを選ぶには、`model_provider` クエリパラメーターを追加します。これは同期ルートとキュー中のルートの両方で機能します。ルート内のモデル ID は変わらず、ボディはデフォルトでモデルのネイティブなボディのままです。
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}?model_provider={provider_name}
+```
+
+[提供プロバイダー](/ja/development/comfy-router/providers)には、各モデルを処理するプロバイダーが一覧で示されています。そのモデルを処理しない `model_provider` の値は、`400` と `invalid_input` で拒否されます。`default`、`comfy`、`comfyui` という値は、モデル自身のプロバイダーを要求します。
+
+`model_provider` は最初の試行のプロバイダーを設定します。同期ルートでは、失敗した試行が別のプロバイダーにフォールバックする場合があります。呼び出しを1つのプロバイダーに留めるには、`fallback_provider=false` も送信します：
+
+```text
+POST https://api.comfy.org/v2/models/{provider}/{model}?model_provider={provider_name}&fallback_provider=false
+```
+
+`strict_mode` クエリパラメーターは、指定したプロバイダーがどのボディを受け取るかを決めます：
+
+- **`strict_mode=false`（デフォルト）**：モデルのネイティブなボディを送信します。Router はそれをそのプロバイダーのフォーマットに変換し、可能であれば結果をモデルのネイティブな形状に変換し直します。フィールドを正確に変換できない場合、Router はそのフィールドを破棄し、`X-Comfy-Router-Dropped-Params` レスポンスヘッダーでその名前を示します。
+- **`strict_mode=true`**：そのプロバイダー自身のフォーマットでボディを送信します。Router はそれを変更せずに転送し、プロバイダーのレスポンスを変更せずに返します。
+
+<Note>
+  `model_provider` またはフォールバックの再試行によって別のプロバイダーが処理した呼び出しは、そのプロバイダー自身の料金で課金される場合があり、そのプロバイダーの結果形状とファイル URL を返す場合があります。
+</Note>
+
+これで、Router にプロバイダーを選ばせる方法、プロバイダーを指定する方法、呼び出しをそのプロバイダーに留める方法がわかりました。
+
+## Comfy Credits で実行の支払いをする
+
+Router は各実行を、APIキーが属するワークスペースから、モデルの価格で Comfy Credits により課金します。Comfy のサブスクリプションは不要です。クレジットを追加すれば、実行した分だけ支払います。ワークスペースにサブスクリプションがある場合、その月間クレジットは Router の実行にも適用されます。
+
+実行の支払いを行えないワークスペースは `402` と `insufficient_credits` を受け取り、何も実行されません。クレジットを追加するには、[**請求**ページ](https://platform.comfy.org/settings/billing)を開き、**クレジットを追加**の下で金額を選び、**Stripe に進む**をクリックします。クレジットを追加できるのはワークスペースのオーナーだけです。自分のプロバイダーキーで実行される呼び出しは、クレジットのチェックを省略します。
+
+<Card title="クレジットを追加" icon="coins" href="https://platform.comfy.org/settings/billing" horizontal>
+  請求ページでワークスペースのクレジットをチャージします。
+</Card>
+
+[Comfy Router の課金](/ja/development/comfy-router/billing)では、どの失敗した呼び出しに課金されるか、送信前に実行をどう見積もるか、実行のコストをどう確認するかを説明しています。モデルごとの価格は [router.comfy.org/pricing](https://router.comfy.org/pricing/) に掲載されています。
+
+## 失敗した呼び出しから復旧する
+
+すべての Router レスポンスは `X-Comfy-Request-Id` ヘッダーにリクエスト ID を含み、すべてのエラーレスポンスは `X-Comfy-Error-Type` ヘッダーにエラーバケットを含みます。再試行するかどうかを判断する前に、両方と、送信した `Idempotency-Key` を保持してください。[エラーと再試行](/ja/development/comfy-router/errors)では、各バケットと、二重請求なしで再試行する方法について説明しています。
+
+## Router ガイドを確認する
+
+まずクイックスタートから始め、Router を使った作業の各項目についてこれらのページを参照してください。
+
+<Card title="クイックスタート" icon="rocket" href="/ja/development/comfy-router/quickstart" horizontal>
+  APIキーを作成し、無料で確認して、最初の画像およびビデオの呼び出しを行います。
+</Card>
+
+### ガイド
 
 <CardGroup cols={2}>
-  <Card title="モデルの検出" icon="magnifying-glass" href="/ja/development/comfy-router/discover-models">
-    カタログを一覧表示し、ページをめくり、1 つのモデルのエントリを読み取ります。
+  <Card title="モデルを見つける" icon="magnifying-glass" href="/ja/development/comfy-router/discover-models">
+    カタログを一覧表示してフィルタし、モデルが受け付ける入力と出力を確認します。
   </Card>
   <Card title="スキーマと結果" icon="brackets-curly" href="/ja/development/comfy-router/schemas">
-    モデルの入力スキーマと出力スキーマを取得し、その結果を読み取ります。
+    モデルの入力スキーマと出力スキーマを取得し、URL、base64、またはバイナリの結果を読み取ります。
   </Card>
   <Card title="キュー中のリクエスト" icon="list-check" href="/ja/development/comfy-router/queue">
-    今すぐ実行を送信し、後でポーリング、収集、またはキャンセルします。
+    実行を送信し、そのステータスをポーリングして、結果を取得するか、キャンセルします。
+  </Card>
+  <Card title="出力を保存する" icon="floppy-disk" href="/ja/development/comfy-router/save-outputs">
+    キュー中の実行のファイルをワークスペースに保持し、結果 URL の有効期間を確認します。
   </Card>
   <Card title="エラーとリトライ" icon="rotate" href="/ja/development/comfy-router/errors">
-    エラーレスポンスを読み取り、二重課金なしでリトライします。
-  </Card>
-  <Card title="課金" icon="receipt" href="/ja/development/comfy-router/billing">
-    何が課金されるか、ポリシー拒否時の課金、使用量の突き合わせについて説明します。
+    再試行すべきエラーを確認し、同じ `Idempotency-Key` で追加の課金なしに再試行します。
   </Card>
 </CardGroup>
 
-## モデル別の例
+### 請求と支出
 
-- [Google Gemini](/ja/development/comfy-router/models/google/gemini/code)
-- [Nano Banana 2](/ja/development/comfy-router/models/google/nano-banana-2/code)
-- [Nano Banana 2 Lite](/ja/development/comfy-router/models/google/nano-banana-2-lite/code)
-- [Nano Banana Pro](/ja/development/comfy-router/models/google/nano-banana-pro/code)
-- [FLUX 1.1 Pro Ultra](/ja/development/comfy-router/models/black-forest-labs/flux-1-1-pro-ultra-image/code)
-- [FLUX Kontext](/ja/development/comfy-router/models/black-forest-labs/flux-1-kontext/code)
-- [FLUX Video Upscale](/ja/development/comfy-router/models/black-forest-labs/flux-video-upscale/code)
-- [FLUX 3 Video](/ja/development/comfy-router/models/black-forest-labs/flux-3-video/code)
-- [Ideogram 4](/ja/development/comfy-router/models/ideogram/ideogram-v4/code)
+<CardGroup cols={2}>
+  <Card title="請求" icon="receipt" href="/ja/development/comfy-router/billing">
+    実行がいつ課金されるかを確認し、実行を見積もり、実行にかかった費用を確認します。
+  </Card>
+  <Card title="LiteLLM" icon="chart-line" href="/ja/development/comfy-router/litellm">
+    LiteLLM Proxy の背後に Router を配置し、各実行の USD コストを記録します。
+  </Card>
+  <Card title="料金" icon="tag" href="https://router.comfy.org/pricing/">
+    すべてのモデルの料金を router.comfy.org で確認できます。
+  </Card>
+</CardGroup>
 
-## 次へ
+### モデル
 
-- [クイックスタート](/ja/development/comfy-router/quickstart): インストール、呼び出し、画像の保存。
-- [モデル](/ja/development/comfy-router/models): カタログをブラウズし、モデル固有のリクエスト例を確認します。
-- [ヘッダー](/ja/development/comfy-router/headers): 認証、冪等性、リクエスト ID、リトライのペース配分。
-- [API リファレンス](/ja/development/comfy-router/reference): エンドポイントのパラメータ、スキーマ、レスポンスコード。
-- [リアルタイム音声](/ja/development/comfy-router/realtime): Grok Voice の WebSocket セッションを開き、秒単位で課金されます。
+<CardGroup cols={2}>
+  <Card title="すべてのモデル" icon="grid-2" href="/ja/development/comfy-router/models">
+    すべてのモデルの ID と、各モデルで動作するリクエストを見つけます。
+  </Card>
+  <Card title="提供プロバイダー" icon="server" href="/ja/development/comfy-router/providers">
+    各モデルを提供しているプロバイダーを確認します。
+  </Card>
+  <Card title="Seedance ビデオ入力" icon="film" href="/ja/development/comfy-router/seedance-video-inputs">
+    先頭フレーム、参照画像、ビデオ、オーディオを Seedance 2.0 と 2.5 に送信します。
+  </Card>
+  <Card title="Kling 4.0 の要素とボイス" icon="user" href="/ja/development/comfy-router/kling-4-0-elements-voices">
+    `kling/kling-4.0` リクエストで要素とボイスの項目を送信します。
+  </Card>
+  <Card title="リアルタイムモデル" icon="microphone" href="/ja/development/comfy-router/realtime">
+    WebSocket または WebRTC 経由でリアルタイムモデルとのライブセッションを開きます。
+  </Card>
+  <Card title="Stability API から移行する" icon="arrow-right-arrow-left" href="/ja/development/comfy-router/stability-migration">
+    互換サービスまたは Router を介して、Stability API 呼び出しを Comfy に移行します。
+  </Card>
+</CardGroup>
+
+### リファレンス
+
+<CardGroup cols={2}>
+  <Card title="API リファレンス" icon="book" href="/ja/development/comfy-router/reference">
+    すべてのエンドポイント、パラメーター、レスポンスボディ、エラー分類。
+  </Card>
+  <Card title="ヘッダー" icon="heading" href="/ja/development/comfy-router/headers">
+    すべての Router モデルに共通するリクエストヘッダーとレスポンスヘッダーを確認します。
+  </Card>
+  <Card title="機能と制限" icon="gauge" href="/ja/development/comfy-router/limitations">
+    実装する前に、時間の上限、リクエストサイズ、レート制限を確認してください。
+  </Card>
+</CardGroup>

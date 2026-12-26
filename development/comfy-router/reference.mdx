@@ -92,6 +92,76 @@ List available model IDs and billing facts. Use `next_cursor` while `has_more` i
   Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
 </ResponseField>
 
+### `GET /v2/models/requests`
+
+**List your requests.**
+
+One page of the caller's own requests, newest first, in the workspace the caller is acting in. `scope` chooses which. `saved`, the default, lists the requests sent with `persist_outputs: true`: queued requests and, where saving on synchronous calls is turned on, synchronous runs. `all` lists every queued request, whether or not it was sent with `persist_outputs: true`, plus those same synchronous runs. A synchronous run sent without `persist_outputs: true` is never listed. A synchronous run's `request_id` is the `X-Comfy-Router-Request-Id` its `200` carried; it is always `COMPLETED`, and there is no result to collect or cancel for it. Each entry carries the request's identity, its queue state, the three URLs that address it, and where the save of its outputs stands, including the ids of the assets it saved. A request whose save is still `pending` or `saving`, or whose save `failed`, is listed too. With `scope=all`, a request submitted without `persist_outputs: true` carries `persist_outputs: false` and an `asset_save_status` of `not_applicable`. No entry carries a request's input or its generated output. The history outlives the stored result: a request's generated output is held for 24 hours after it completes, after which the result read answers `410 result_expired`, but the request stays listed with its `asset_save_status`, `asset_outputs` and `assets`, so this list is how a caller finds a saved request's `request_id` and asset ids again. While saving outputs is not enabled on either route, the default scope answers `403` with `error_type: not_enabled`. `scope=all` does not depend on saving, and answers the same `403` while listing every request is not enabled.
+
+**Parameters**
+
+<ParamField query="cursor" type="RouterPageCursor">
+  Opaque pagination cursor.
+
+  Type: [`RouterPageCursor`](#routerpagecursor) -- Opaque cursor returned as `next_cursor`, 1–512 characters
+</ParamField>
+
+<ParamField query="limit" type="integer">
+  Number of requests to return in one page, from 1 to 100; 20 when omitted.
+
+  1–100, Default: 20
+</ParamField>
+
+<ParamField query="scope" type="string">
+  Which requests to list.
+
+  Default: saved
+</ParamField>
+
+**Responses**
+
+<ResponseField name="200" type="RouterQueueRequestList">
+  OK - one page of the caller's requests in the chosen `scope`, newest first.
+
+  Body: [`RouterQueueRequestList`](#routerqueuerequestlist) -- Headers: `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="400" type="RouterErrorResponse">
+  Invalid request. Check the error type and request body.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="401" type="RouterErrorResponse">
+  Missing or invalid credentials.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="403" type="RouterErrorResponse">
+  The request is not allowed for this caller or model.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="429" type="RouterErrorResponse">
+  `rate_limited`: the per-caller request allowance is spent. Wait for `Retry-After` before sending the next request.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After`
+</ResponseField>
+
+<ResponseField name="503" type="RouterErrorResponse">
+  Router is temporarily unavailable. Retry with backoff.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="default" type="RouterErrorResponse">
+  A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
 ### `GET /v2/models/{provider}/{model}`
 
 **Read one partner model's catalog entry by canonical model ID.**
@@ -206,6 +276,12 @@ Run a model and receive its finished result in the same response.
   Default: False
 </ParamField>
 
+<ParamField query="persist_outputs" type="boolean">
+  Asks Comfy to save this run's outputs to your Comfy Cloud workspace assets in the background, where saving on synchronous calls is turned on; where it is not, send `persist_outputs=true` on the queued submit, `POST /v2/models/{provider}/{model}/requests`, instead.
+
+  Default: False
+</ParamField>
+
 **Request body**
 
 `application/json` -- [`RouterModelInput`](#routermodelinput) (required)
@@ -217,7 +293,7 @@ The partner model's native JSON input. Without `model_provider` this body is the
 <ResponseField name="200" type="RouterModelOutput">
   OK - without `model_provider`, or with `model_provider` and `strict_mode=false` (the default, translated back into this model's native contract when possible, falling back to the alternate provider's own raw response on a translation failure - logged, never silent), the shape is this model's own native output; with `strict_mode=true` it is the alternate provider's response returned unchanged. For a model whose partner answers a generation directly as bytes, the body is those bytes under the partner's own `Content-Type` rather than `application/json`; branch on the response `Content-Type` and do not assume a JSON document.
 
-  Body: [`RouterModelOutput`](#routermodeloutput) or raw bytes (`*/*`) -- Headers: `X-Comfy-Request-Id`, `X-Content-Type-Options`, `X-Comfy-Router-Fallback-Provider`, `X-Comfy-Router-Provider`, `X-Comfy-Router-Dropped-Params`, `X-Comfy-Credits-Used`, `Idempotent-Replayed`, `X-Committed-Spend-Limit`, `X-Committed-Spend-Current`, `X-Committed-Spend-Remaining`
+  Body: [`RouterModelOutput`](#routermodeloutput) or raw bytes (`*/*`) -- Headers: `X-Comfy-Request-Id`, `X-Content-Type-Options`, `X-Comfy-Router-Fallback-Provider`, `X-Comfy-Router-Provider`, `X-Comfy-Router-Dropped-Params`, `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Asset-Save-Status`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`, `X-Comfy-Credits-Used`, `Idempotent-Replayed`, `X-Committed-Spend-Limit`, `X-Committed-Spend-Current`, `X-Committed-Spend-Remaining`
 </ResponseField>
 
 <ResponseField name="202" type="RouterQueueSubmitResponse">
@@ -229,7 +305,7 @@ The partner model's native JSON input. Without `model_provider` this body is the
 <ResponseField name="400" type="RouterErrorResponse">
   Invalid request. Check the error type and request body.
 
-  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `X-Comfy-Upstream-Status`, `X-Comfy-Upstream-Detail`, `X-Comfy-Refusal-Subject`, `X-Comfy-Credits-Used`, `Idempotent-Replayed`
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `X-Comfy-Upstream-Status`, `X-Comfy-Upstream-Detail`, `X-Comfy-Refusal-Subject`, `X-Comfy-Refusal-Category`, `X-Comfy-Credits-Used`, `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`, `Idempotent-Replayed`
 </ResponseField>
 
 <ResponseField name="401" type="RouterErrorResponse">
@@ -239,27 +315,27 @@ The partner model's native JSON input. Without `model_provider` this body is the
 </ResponseField>
 
 <ResponseField name="402" type="RouterErrorResponse">
-  A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report.
+  A Router request-level refusal of a synchronous run.
 
-  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`
 </ResponseField>
 
 <ResponseField name="403" type="RouterErrorResponse">
   The request is not allowed for this caller or model.
 
-  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`
 </ResponseField>
 
 <ResponseField name="404" type="RouterErrorResponse">
   The model ID was not found.
 
-  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`
 </ResponseField>
 
 <ResponseField name="409" type="RouterErrorResponse">
   Inspect `X-Comfy-Error-Type`: `concurrency_limit_exceeded` means the original call is still running, so wait for `Retry-After` and reuse the same key; `invalid_input` requires a new key. Two `invalid_input` conflicts on this route are not about the key at all and no new key clears either: `model_provider` naming an alternate provider is refused when the request body selects a multipart operation (an edit) that provider's translator for this model cannot serve, whose `detail` begins "this request's `image` selects the edit operation"; and, checked after that, when the request has already resolved a bring-your-own-key credential for the provider in the path, whose `detail` begins `this request resolved a BYOK credential`. Drop `model_provider`, or send the request without the BYOK credential and (for the multipart case) without the edit.
 
-  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After` (when `concurrency_limit_exceeded`)
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After` (when `concurrency_limit_exceeded`), `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`
 </ResponseField>
 
 <ResponseField name="413" type="RouterErrorResponse">
@@ -271,31 +347,31 @@ The partner model's native JSON input. Without `model_provider` this body is the
 <ResponseField name="422" type="RouterValidationErrorResponse">
   The request's contents were rejected against the model's schema.
 
-  Body: [`RouterValidationErrorResponse`](#routervalidationerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Idempotent-Replayed`
+  Body: [`RouterValidationErrorResponse`](#routervalidationerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Idempotent-Replayed`, `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`
 </ResponseField>
 
 <ResponseField name="429" type="RouterErrorResponse">
   Inspect `X-Comfy-Error-Type`: `concurrency_limit_exceeded` means reduce in-flight calls; `rate_limited` means wait for `Retry-After`, which on a provider's limit (`X-Comfy-Upstream-Status` is `429`) is the provider's own wait and is sent only when the provider sent one.
 
-  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `X-Committed-Spend-Limit`, `X-Committed-Spend-Current`, `X-Committed-Spend-Remaining`, `X-Model-Concurrency-Limit`, `X-Model-Concurrency-Current`, `X-Model-Concurrency-Remaining`, `Retry-After` (when `rate_limited`)
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `X-Committed-Spend-Limit`, `X-Committed-Spend-Current`, `X-Committed-Spend-Remaining`, `X-Model-Concurrency-Limit`, `X-Model-Concurrency-Current`, `X-Model-Concurrency-Remaining`, `Retry-After` (when `rate_limited`), `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`
 </ResponseField>
 
 <ResponseField name="502" type="RouterErrorResponse">
-  The provider's own response could not be turned into a result (`provider_error`).
+  For `no_output` (the image model returned no image), use a new `Idempotency-Key` unless `detail` says retrying with the same key runs it again, and for `provider_error` with `Retry-After` reuse the original key to collect the running generation.
 
-  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `X-Comfy-Upstream-Status`, `Retry-After` (when the poll leg left the generation unresolved)
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `X-Comfy-Upstream-Status`, `Retry-After` (when the poll leg left the generation unresolved), `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`
 </ResponseField>
 
 <ResponseField name="503" type="RouterErrorResponse">
   Router is temporarily unavailable. Retry with backoff.
 
-  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After` (capacity refusals only)
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After` (capacity refusals only), `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`
 </ResponseField>
 
 <ResponseField name="504" type="RouterErrorResponse">
   The request exceeded a deadline. Check the error type before retrying.
 
-  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `X-Comfy-Upstream-Status`, `Retry-After`
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `X-Comfy-Upstream-Status`, `Retry-After`, `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`
 </ResponseField>
 
 ### `POST /v2/models/{provider}/{model}/estimate`
@@ -381,7 +457,7 @@ The partner model's native JSON input, identical to the body the synchronous rou
 <ResponseField name="503" type="RouterErrorResponse">
   Router is temporarily unavailable. Retry with backoff.
 
-  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After` (capacity refusals only)
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After` (capacity refusals only), `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`
 </ResponseField>
 
 <ResponseField name="504" type="RouterErrorResponse">
@@ -506,6 +582,12 @@ Comfy Router's queued delivery mode. The request body is the same partner-native
   Default: False
 </ParamField>
 
+<ParamField query="persist_outputs" type="boolean">
+  Asks Comfy to save this request's finished output into your Comfy Cloud workspace, where it is kept like any other workspace asset instead of expiring with the result's links.
+
+  Default: False
+</ParamField>
+
 **Request body**
 
 `application/json` -- [`RouterModelInput`](#routermodelinput) (required)
@@ -559,13 +641,13 @@ The partner model's native JSON input, identical to the body the synchronous rou
 <ResponseField name="409" type="RouterErrorResponse">
   Inspect `X-Comfy-Error-Type`: `concurrency_limit_exceeded` means the original call is still running, so wait for `Retry-After` and reuse the same key; `invalid_input` requires a new key. Two `invalid_input` conflicts on this route are not about the key at all and no new key clears either: `model_provider` naming an alternate provider is refused when the request body selects a multipart operation (an edit) that provider's translator for this model cannot serve, whose `detail` begins "this request's `image` selects the edit operation"; and, checked after that, when the request has already resolved a bring-your-own-key credential for the provider in the path, whose `detail` begins `this request resolved a BYOK credential`. Drop `model_provider`, or send the request without the BYOK credential and (for the multipart case) without the edit.
 
-  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After` (when `concurrency_limit_exceeded`)
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After` (when `concurrency_limit_exceeded`), `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`
 </ResponseField>
 
 <ResponseField name="422" type="RouterValidationErrorResponse">
   The request's contents were rejected against the model's schema.
 
-  Body: [`RouterValidationErrorResponse`](#routervalidationerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Idempotent-Replayed`
+  Body: [`RouterValidationErrorResponse`](#routervalidationerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Idempotent-Replayed`, `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`
 </ResponseField>
 
 <ResponseField name="429" type="RouterErrorResponse">
@@ -577,7 +659,7 @@ The partner model's native JSON input, identical to the body the synchronous rou
 <ResponseField name="503" type="RouterErrorResponse">
   Router is temporarily unavailable. Retry with backoff.
 
-  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After` (capacity refusals only)
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After` (capacity refusals only), `X-Comfy-Router-Request-Id`, `X-Comfy-Router-Completion-Outcome`, `X-Comfy-Router-Charge-State`, `X-Comfy-Router-Retry-Submit`, `X-Comfy-Router-Retry-Same-Key-Billable`, `X-Comfy-Router-Retry-New-Key-Billable`
 </ResponseField>
 
 <ResponseField name="504" type="RouterErrorResponse">
@@ -590,7 +672,7 @@ The partner model's native JSON input, identical to the body the synchronous rou
 
 **Collect the result of one submitted request.**
 
-The collect endpoint. On a request that has finished successfully it returns the partner model's own native output, byte for byte what the synchronous route's `200` carries for the same model and the same input - so the two delivery modes produce one result shape and a caller can move between them without a second parser.
+The collect endpoint. On a request that has finished successfully it returns the partner model's own native output, byte for byte what the synchronous route's `200` carries for the same model and the same input - so the two delivery modes produce one result shape and a caller can move between them without a second parser. On a request admitted with `persist_outputs: true` that `200` carries no Router field for the output save, for the same reason: the body is never re-enveloped, not even to report it. Read the save's outcome from `X-Comfy-Asset-Save-Status`/`X-Comfy-Asset-Outputs`/`X-Comfy-Assets` on this same `200`, or from `asset_save_status`/`asset_outputs`/`assets` on the status read, which carries them in its own body and stays readable once this route answers a settled request `410 result_expired`.
 
 **Parameters**
 
@@ -617,7 +699,7 @@ The collect endpoint. On a request that has finished successfully it returns the
 <ResponseField name="200" type="RouterModelOutput">
   OK - the result stored for a request that produced one - a request that completed successfully, or a terminal one that carries both a recorded charge and a stored result - returned unchanged under the partner's own media type, exactly as the synchronous route's `200` returns it, and under the same provider-selection contract the submit accepted: without `model_provider`, or with `model_provider` and `strict_mode=false` (the default, translated back into this model's native contract when possible, falling back to the alternate provider's own raw response on a translation failure - logged, never silent), the shape is this model's own native output; with `strict_mode=true` it is the alternate provider's response returned unchanged. For a model whose partner answers a generation directly as bytes, the body is those bytes under the partner's own `Content-Type` rather than `application/json`; branch on the response `Content-Type` and do not assume a JSON document.
 
-  Body: [`RouterModelOutput`](#routermodeloutput) or raw bytes (`*/*`) -- Headers: `X-Comfy-Request-Id`, `X-Content-Type-Options`, `X-Comfy-Credits-Used`
+  Body: [`RouterModelOutput`](#routermodeloutput) or raw bytes (`*/*`) -- Headers: `X-Comfy-Request-Id`, `X-Content-Type-Options`, `X-Comfy-Credits-Used`, `X-Comfy-Asset-Save-Status`, `X-Comfy-Asset-Outputs`, `X-Comfy-Assets`
 </ResponseField>
 
 <ResponseField name="202" type="RouterQueueStatusResponse">
@@ -659,7 +741,7 @@ The collect endpoint. On a request that has finished successfully it returns the
 <ResponseField name="503" type="RouterErrorResponse">
   Router is temporarily unavailable. Retry with backoff.
 
-  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After` (busy read refusals only)
 </ResponseField>
 
 <ResponseField name="409" type="RouterErrorResponse">
@@ -675,16 +757,16 @@ The collect endpoint. On a request that has finished successfully it returns the
 </ResponseField>
 
 <ResponseField name="default" type="RouterErrorResponse">
-  A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report.
+  A Router request-level failure, or the stored terminal failure of a queued request.
 
-  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `X-Comfy-Refusal-Subject`, `X-Comfy-Refusal-Category`
 </ResponseField>
 
 ### `PUT /v2/models/{provider}/{model}/requests/{request_id}/cancel`
 
 **Ask for one submitted request to be cancelled.**
 
-Asks Comfy to stop a request that has not finished. It is a request, not a guarantee, and the `202` says exactly that: `CANCELLATION_REQUESTED` means the ask was accepted, not that the run has stopped. A run already on the wire at a partner may complete anyway - and a partner generation that completes is charged, whether or not anyone collected it - so a caller who needs to know what actually happened reads the status endpoint afterwards, where a cancellation that took effect is `COMPLETED` carrying an `error_type` like every other terminal outcome.
+Asks Comfy to stop a submitted request. A `202 CANCELLATION_REQUESTED` acknowledges the ask. Poll the request status to learn whether it stopped.
 
 **Parameters**
 
@@ -715,15 +797,91 @@ Asks Comfy to stop a request that has not finished. It is a request, not a guara
 </ResponseField>
 
 <ResponseField name="409" type="RouterQueueCancelResponse">
-  Conflict - `ALREADY_COMPLETED`.
+  Conflict.
 
   Body: [`RouterQueueCancelResponse`](#routerqueuecancelresponse) -- Headers: `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="422" type="RouterQueueCancelInFlightResponse">
+  `IN_FLIGHT`.
+
+  Body: [`RouterQueueCancelInFlightResponse`](#routerqueuecancelinflightresponse) -- Headers: `X-Comfy-Request-Id`
 </ResponseField>
 
 <ResponseField name="400" type="RouterErrorResponse">
   Invalid request. Check the error type and request body.
 
   Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="401" type="RouterErrorResponse">
+  Missing or invalid credentials.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="403" type="RouterErrorResponse">
+  The request is not allowed for this caller or model.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="404" type="RouterErrorResponse">
+  The model ID was not found.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="429" type="RouterErrorResponse">
+  `rate_limited`: the per-caller request allowance is spent. Wait for `Retry-After` before sending the next request.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`, `Retry-After`
+</ResponseField>
+
+<ResponseField name="503" type="RouterErrorResponse">
+  Router is temporarily unavailable. Retry with backoff.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="default" type="RouterErrorResponse">
+  A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+### `GET /v2/models/{provider}/{model}/requests/{request_id}/recovery`
+
+**Find where a finished request's result can be fetched now.**
+
+Tells you whether the result of a request you already submitted can still be fetched, and where. It only reads: it never runs the model again, never charges you and never restarts anything. `recovery` is the answer, `result` points at the stored result while it can be collected, and `assets` lists the outputs that were saved to your workspace, which stay available after the stored result is gone.
+
+**Parameters**
+
+<ParamField path="provider" type="RouterProviderSegment" required>
+  Lowercase provider segment of the canonical `{provider}/{model}` model ID - the partner whose model is being run.
+
+  Type: [`RouterProviderSegment`](#routerprovidersegment) -- Alphanumeric slug, e.g. `anthropic`, Up to 64 characters
+</ParamField>
+
+<ParamField path="model" type="RouterModelSegment" required>
+  Lowercase model segment of the canonical `{provider}/{model}` model ID - the model to run within that provider.
+
+  Type: [`RouterModelSegment`](#routermodelsegment) -- Alphanumeric slug, e.g. `claude-opus-4-6`, Up to 128 characters
+</ParamField>
+
+<ParamField path="request_id" type="RouterQueueRequestId" required>
+  The queued request to address - the `request_id` the submission returned in its body.
+
+  Type: [`RouterQueueRequestId`](#routerqueuerequestid) -- `pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, uuid, Up to 36 characters
+</ParamField>
+
+**Responses**
+
+<ResponseField name="200" type="RouterQueueRecoveryResponse">
+  OK - what can be recovered for the request now.
+
+  Body: [`RouterQueueRecoveryResponse`](#routerqueuerecoveryresponse) -- Headers: `X-Comfy-Request-Id`
 </ResponseField>
 
 <ResponseField name="401" type="RouterErrorResponse">
@@ -838,6 +996,554 @@ The poll endpoint. It answers with the request's current state and never with th
   Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
 </ResponseField>
 
+### `POST /v2/native/kling/image-to-video/kling-4.0`
+
+**Submit a Kling 4.0 image-to-video task in Kling's native shape.**
+
+Optional provider-native alternative to `/v2/models/kling/kling-4.0`: the body is Kling's own image-to-video request and the answer is Kling's own task response shape. Poll the task on `GET /v2/native/kling/tasks`. Admission, limits and billing are the same as for the text-to-video submit, at the Kling 4.0 Router list price. `callback_url` and `external_task_id` are never forwarded to Kling, so poll by the task id the submit returns (`data.id`). Only `application/json` bodies are accepted. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.
+
+**Request body**
+
+`application/json` -- object (required)
+
+Kling's native Kling 4.0 image-to-video request.
+
+**Responses**
+
+<ResponseField name="200" type="object">
+  OK - the task-creation response, in Kling's own shape.
+
+  Headers: `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="400" type="RouterNativeErrorResponse">
+  Invalid request. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="401" type="RouterNativeErrorResponse">
+  Missing or invalid credentials. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="403" type="RouterNativeErrorResponse">
+  The request is not allowed for this caller or model. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="404" type="RouterNativeErrorResponse">
+  The operation is not served, the pass-through is not enabled for this workspace, or the polled task was not submitted by this account. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="413" type="RouterErrorResponse">
+  The request body is too large.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="415" type="RouterErrorResponse">
+  A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="429" type="RouterNativeErrorResponse">
+  Too many requests: a caller limit, or Kling's own rate limit. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="500" type="RouterNativeErrorResponse">
+  The request could not be completed. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="503" type="RouterNativeErrorResponse">
+  Temporarily unavailable. Retry with backoff. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="default" type="RouterNativeErrorResponse">
+  An error. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+### `POST /v2/native/kling/image-to-video/kling-4.0-flash`
+
+**Submit a Kling 4.0 Flash image-to-video task in Kling's native shape.**
+
+Optional provider-native alternative to `/v2/models/kling/kling-4.0-flash`: the body is Kling's own image-to-video request and the answer is Kling's own task response shape. Poll the task on `GET /v2/native/kling/tasks`. Admission, limits and billing are the same as for the text-to-video submit, at the Kling 4.0 Flash Router list price. `callback_url` and `external_task_id` are never forwarded to Kling, so poll by the task id the submit returns (`data.id`). Only `application/json` bodies are accepted. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.
+
+**Request body**
+
+`application/json` -- object (required)
+
+Kling's native Kling 4.0 Flash image-to-video request.
+
+**Responses**
+
+<ResponseField name="200" type="object">
+  OK - the task-creation response, in Kling's own shape.
+
+  Headers: `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="400" type="RouterNativeErrorResponse">
+  Invalid request. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="401" type="RouterNativeErrorResponse">
+  Missing or invalid credentials. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="403" type="RouterNativeErrorResponse">
+  The request is not allowed for this caller or model. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="404" type="RouterNativeErrorResponse">
+  The operation is not served, the pass-through is not enabled for this workspace, or the polled task was not submitted by this account. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="413" type="RouterErrorResponse">
+  The request body is too large.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="415" type="RouterErrorResponse">
+  A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="429" type="RouterNativeErrorResponse">
+  Too many requests: a caller limit, or Kling's own rate limit. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="500" type="RouterNativeErrorResponse">
+  The request could not be completed. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="503" type="RouterNativeErrorResponse">
+  Temporarily unavailable. Retry with backoff. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="default" type="RouterNativeErrorResponse">
+  An error. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+### `POST /v2/native/kling/omni-video/kling-4.0`
+
+**Submit a Kling 4.0 omni-video task in Kling's native shape.**
+
+Optional provider-native alternative to `/v2/models/kling/kling-4.0`: the body is Kling's own omni-video request and the answer is Kling's own task response shape. Poll the task on `GET /v2/native/kling/tasks`. Admission, limits and billing are the same as for the text-to-video submit, at the Kling 4.0 Router list price. `callback_url` and `external_task_id` are never forwarded to Kling, so poll by the task id the submit returns (`data.id`). Only `application/json` bodies are accepted. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.
+
+**Request body**
+
+`application/json` -- object (required)
+
+Kling's native Kling 4.0 omni-video request.
+
+**Responses**
+
+<ResponseField name="200" type="object">
+  OK - the task-creation response, in Kling's own shape.
+
+  Headers: `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="400" type="RouterNativeErrorResponse">
+  Invalid request. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="401" type="RouterNativeErrorResponse">
+  Missing or invalid credentials. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="403" type="RouterNativeErrorResponse">
+  The request is not allowed for this caller or model. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="404" type="RouterNativeErrorResponse">
+  The operation is not served, the pass-through is not enabled for this workspace, or the polled task was not submitted by this account. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="413" type="RouterErrorResponse">
+  The request body is too large.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="415" type="RouterErrorResponse">
+  A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="429" type="RouterNativeErrorResponse">
+  Too many requests: a caller limit, or Kling's own rate limit. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="500" type="RouterNativeErrorResponse">
+  The request could not be completed. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="503" type="RouterNativeErrorResponse">
+  Temporarily unavailable. Retry with backoff. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="default" type="RouterNativeErrorResponse">
+  An error. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+### `POST /v2/native/kling/omni-video/kling-4.0-flash`
+
+**Submit a Kling 4.0 Flash omni-video task in Kling's native shape.**
+
+Optional provider-native alternative to `/v2/models/kling/kling-4.0-flash`: the body is Kling's own omni-video request and the answer is Kling's own task response shape. Poll the task on `GET /v2/native/kling/tasks`. Admission, limits and billing are the same as for the text-to-video submit, at the Kling 4.0 Flash Router list price. `callback_url` and `external_task_id` are never forwarded to Kling, so poll by the task id the submit returns (`data.id`). Only `application/json` bodies are accepted. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.
+
+**Request body**
+
+`application/json` -- object (required)
+
+Kling's native Kling 4.0 Flash omni-video request.
+
+**Responses**
+
+<ResponseField name="200" type="object">
+  OK - the task-creation response, in Kling's own shape.
+
+  Headers: `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="400" type="RouterNativeErrorResponse">
+  Invalid request. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="401" type="RouterNativeErrorResponse">
+  Missing or invalid credentials. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="403" type="RouterNativeErrorResponse">
+  The request is not allowed for this caller or model. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="404" type="RouterNativeErrorResponse">
+  The operation is not served, the pass-through is not enabled for this workspace, or the polled task was not submitted by this account. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="413" type="RouterErrorResponse">
+  The request body is too large.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="415" type="RouterErrorResponse">
+  A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="429" type="RouterNativeErrorResponse">
+  Too many requests: a caller limit, or Kling's own rate limit. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="500" type="RouterNativeErrorResponse">
+  The request could not be completed. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="503" type="RouterNativeErrorResponse">
+  Temporarily unavailable. Retry with backoff. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="default" type="RouterNativeErrorResponse">
+  An error. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+### `GET /v2/native/kling/tasks`
+
+**Poll Kling tasks submitted on the native pass-through.**
+
+Polls tasks submitted on `/v2/native/kling/...` and answers in Kling's own query response shape. Pass the task ids the submits returned (`data.id`) in `task_ids`; a task can only be polled by the account that submitted it, and only here. `external_task_ids` is refused, because `external_task_id` is never forwarded on submit. When the poll returns a task finished, `X-Comfy-Credits-Used` carries the credits Comfy charges for it at the Router list price of the model that was submitted: a Kling 4.0 task at the Kling 4.0 Router list price, and a Kling 4.0 Flash task at the Kling 4.0 Flash Router list price. It is absent whenever no cost is reported (an unfinished task, for one), and absent means "not reported", not "free". Kling's own `billing` details (Kling's cost, not Comfy's price) are never returned. A finished poll of a Kling 4.0 task or a Kling 4.0 Flash task that carries the header also carries one entry in the finished task's `billing` array (`data[0].billing`): `{"charge_type": "cash", "cash_type": "balance", "currency": "USD", "list_price": "<n.nn>", "comfy_credits": "<n.nn>"}`. `comfy_credits` is the same figure as that response's `X-Comfy-Credits-Used`, written to two decimal places. `list_price` is the task's total at Kling's published rate, in USD, for display only; it is `""` when that total cannot be computed from the request alone. There is no `amount` or `package_type`. The entry is left off when the credits figure is not available. `X-Comfy-Credits-Used` remains the source of truth for the charge. A poll without the header has no `billing` array. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.
+
+**Parameters**
+
+<ParamField query="task_ids" type="string" required>
+  Task IDs (`data.id`) returned by the native submit, separated by ",".
+</ParamField>
+
+**Responses**
+
+<ResponseField name="200" type="object">
+  OK - the task query response, in Kling's own shape.
+
+  Headers: `X-Comfy-Request-Id`, `X-Comfy-Credits-Used`
+</ResponseField>
+
+<ResponseField name="400" type="RouterNativeErrorResponse">
+  Invalid request. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="401" type="RouterNativeErrorResponse">
+  Missing or invalid credentials. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="403" type="RouterNativeErrorResponse">
+  The request is not allowed for this caller or model. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="404" type="RouterNativeErrorResponse">
+  The operation is not served, the pass-through is not enabled for this workspace, or the polled task was not submitted by this account. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="429" type="RouterNativeErrorResponse">
+  Too many requests: a caller limit, or Kling's own rate limit. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="500" type="RouterNativeErrorResponse">
+  The request could not be completed. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="503" type="RouterNativeErrorResponse">
+  Temporarily unavailable. Retry with backoff. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="default" type="RouterNativeErrorResponse">
+  An error. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+### `POST /v2/native/kling/text-to-video/kling-4.0`
+
+**Submit a Kling 4.0 text-to-video task in Kling's native shape.**
+
+Optional provider-native alternative to `/v2/models/kling/kling-4.0`: the body is Kling's own text-to-video request and the answer is Kling's own task response shape. Poll the task on `GET /v2/native/kling/tasks`. The call is authenticated, admitted against the same caller limits and concurrency slots, and billed like a Router call to the same model, at the Kling 4.0 Router list price. `callback_url` and `external_task_id` are never forwarded to Kling, so no callback is ever sent: poll by the task id the submit returns (`data.id`). Only `application/json` bodies are accepted. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.
+
+**Request body**
+
+`application/json` -- object (required)
+
+Kling's native Kling 4.0 text-to-video request.
+
+**Responses**
+
+<ResponseField name="200" type="object">
+  OK - the task-creation response, in Kling's own shape.
+
+  Headers: `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="400" type="RouterNativeErrorResponse">
+  Invalid request. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="401" type="RouterNativeErrorResponse">
+  Missing or invalid credentials. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="403" type="RouterNativeErrorResponse">
+  The request is not allowed for this caller or model. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="404" type="RouterNativeErrorResponse">
+  The operation is not served, the pass-through is not enabled for this workspace, or the polled task was not submitted by this account. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="413" type="RouterErrorResponse">
+  The request body is too large.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="415" type="RouterErrorResponse">
+  A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="429" type="RouterNativeErrorResponse">
+  Too many requests: a caller limit, or Kling's own rate limit. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="500" type="RouterNativeErrorResponse">
+  The request could not be completed. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="503" type="RouterNativeErrorResponse">
+  Temporarily unavailable. Retry with backoff. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="default" type="RouterNativeErrorResponse">
+  An error. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+### `POST /v2/native/kling/text-to-video/kling-4.0-flash`
+
+**Submit a Kling 4.0 Flash text-to-video task in Kling's native shape.**
+
+Optional provider-native alternative to `/v2/models/kling/kling-4.0-flash`: the body is Kling's own text-to-video request and the answer is Kling's own task response shape. Poll the task on `GET /v2/native/kling/tasks`. The call is authenticated, admitted against the same caller limits and concurrency slots, and billed like a Router call to the same model, at the Kling 4.0 Flash Router list price. `callback_url` and `external_task_id` are never forwarded to Kling, so no callback is ever sent: poll by the task id the submit returns (`data.id`). Only `application/json` bodies are accepted. This pass-through is enabled per workspace; where it is not enabled the route answers `404`.
+
+**Request body**
+
+`application/json` -- object (required)
+
+Kling's native Kling 4.0 Flash text-to-video request.
+
+**Responses**
+
+<ResponseField name="200" type="object">
+  OK - the task-creation response, in Kling's own shape.
+
+  Headers: `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="400" type="RouterNativeErrorResponse">
+  Invalid request. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="401" type="RouterNativeErrorResponse">
+  Missing or invalid credentials. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="403" type="RouterNativeErrorResponse">
+  The request is not allowed for this caller or model. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="404" type="RouterNativeErrorResponse">
+  The operation is not served, the pass-through is not enabled for this workspace, or the polled task was not submitted by this account. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="413" type="RouterErrorResponse">
+  The request body is too large.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="415" type="RouterErrorResponse">
+  A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report.
+
+  Body: [`RouterErrorResponse`](#routererrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="429" type="RouterNativeErrorResponse">
+  Too many requests: a caller limit, or Kling's own rate limit. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="500" type="RouterNativeErrorResponse">
+  The request could not be completed. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="503" type="RouterNativeErrorResponse">
+  Temporarily unavailable. Retry with backoff. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
+<ResponseField name="default" type="RouterNativeErrorResponse">
+  An error. Without `X-Comfy-Error-Type`, a shared gateway check refused the request or Kling answered it, and the body is the generic gateway shape or Kling's own error body.
+
+  Body: [`RouterNativeErrorResponse`](#routernativeerrorresponse) -- Headers: `X-Comfy-Error-Type`, `X-Comfy-Request-Id`
+</ResponseField>
+
 Descriptions here are brief. Use [Using the Comfy Router API](/development/comfy-router/api) for model selection, validation, retries, and billing, and [Headers](/development/comfy-router/headers) for header behavior.
 
 ## Error buckets
@@ -859,6 +1565,8 @@ Raised for a request Router accepted and then could not complete.
 | `model_not_found` | The `{provider}/{model}` ID names no model Router can run: an unknown provider, an unenrolled id, one the catalog has retired past its sunset date, or a catalogued ID the provider does not currently serve for Comfy. |
 | `byok_credential_rejected` | The provider rejected the key supplied for this call. |
 | `no_output` | The model finished without producing the image it was asked for and named no content policy for it, so the request is retryable, and `detail` says whether a retry with the same `Idempotency-Key` runs it again. |
+| `persist_outputs_forbidden` | A request asked for `persist_outputs=true` from a workspace that has zero data retention enabled. |
+| `persist_outputs_save_failed` | A synchronous run sent with `persist_outputs=true` succeeded, but saving its outputs into the workspace did not finish. |
 
 ### Transport-level buckets
 
@@ -931,9 +1639,29 @@ Raised by Router itself, before or around the call to the model.
 </ResponseField>
 
 <ResponseField name="Retry-After" type="integer">
+  Seconds to wait before you read this result again.
+
+  Sent on: `503`
+</ResponseField>
+
+<ResponseField name="Retry-After" type="integer">
   Seconds to wait before retrying the same request with the same `Idempotency-Key`.
 
   Sent on: `409`, `502`, `504`
+</ResponseField>
+
+<ResponseField name="X-Comfy-Asset-Outputs" type="string">
+  One JSON-encoded string holding an array of `RouterAssetOutput` - decode it with a JSON parser rather than splitting it, as `X-Comfy-Router-Dropped-Params` is decoded.
+</ResponseField>
+
+<ResponseField name="X-Comfy-Asset-Save-Status" type="RouterAssetSaveStatus">
+  Mirrors `asset_save_status` on the queued status read, for the one response that cannot carry it in its own body: the collect route's `200`, whose body is the partner model's own native output - never re-enveloped with Router's own fields, even for a `persist_outputs` request.
+
+  Type: [`RouterAssetSaveStatus`](#routerassetsavestatus)
+</ResponseField>
+
+<ResponseField name="X-Comfy-Assets" type="string">
+  One JSON-encoded string holding an array of `RouterAsset`, mirroring `assets` on the queued status read for the same reason `X-Comfy-Asset-Outputs` exists.
 </ResponseField>
 
 <ResponseField name="X-Comfy-Credits-Used" type="string">
@@ -958,6 +1686,10 @@ Raised by Router itself, before or around the call to the model.
   Sent only on the status read while `status` is `IN_PROGRESS`: Router's estimate, in whole seconds, of the generation's whole run once the provider has accepted it (not the time remaining, and never time spent `IN_QUEUE`).
 </ResponseField>
 
+<ResponseField name="X-Comfy-Refusal-Category" type="string">
+  Why a content-policy refusal was raised, as a Router-level closed vocabulary: `real_person`, `copyright`, `sexual`, `violence`, `minor_safety`.
+</ResponseField>
+
 <ResponseField name="X-Comfy-Refusal-Subject" type="string">
   Which input or output a content-policy refusal was about, as a Router-level closed vocabulary: `input`, `output`, `input_text`, `input_image`, `input_video`, `input_audio`, `output_text`, `output_image`, `output_video`, `output_audio`.
 </ResponseField>
@@ -966,16 +1698,50 @@ Raised by Router itself, before or around the call to the model.
   Server-generated identifier for this call, present on every Router response - success, 4xx and 5xx alike, because an error response is exactly when a user needs an id to quote in a support request.
 </ResponseField>
 
+<ResponseField name="X-Comfy-Router-Asset-Save-Status" type="string">
+  Whether a synchronous run's background output save was started.
+</ResponseField>
+
+<ResponseField name="X-Comfy-Router-Charge-State" type="RouterGenerationChargeState">
+  Whether the run was charged, as far as billing had answered when this response was written.
+
+  Type: [`RouterGenerationChargeState`](#routergenerationchargestate)
+</ResponseField>
+
+<ResponseField name="X-Comfy-Router-Completion-Outcome" type="RouterGenerationCompletionOutcome">
+  How this synchronous run ended: `succeeded` or `failed`.
+
+  Type: [`RouterGenerationCompletionOutcome`](#routergenerationcompletionoutcome)
+</ResponseField>
+
 <ResponseField name="X-Comfy-Router-Dropped-Params" type="string">
-  One JSON-encoded string holding an array of strings - decode it with a JSON parser rather than splitting it on commas, because it is a single string on the wire, not a comma-separated OpenAPI array, and each entry is a sentence carrying commas of its own - present whenever a translation produced this call's request body and could not express one or more native fields exactly on the provider that served it, naming each dropped field and why, whether the caller asked for that translation with `model_provider` (`strict_mode=false`, the default) or an automatic `fallback_provider` retry ran it.
+  One JSON-encoded string holding an array of strings - decode it with a JSON parser rather than splitting it on commas, because it is a single string on the wire, not a comma-separated OpenAPI array, and each entry is a sentence carrying commas of its own - present whenever a translation produced this call's request body and could not express one or more native fields exactly on the provider that served it, naming each dropped field and why, when the caller asked for that translation with `model_provider` (`strict_mode=false`, the default); an automatic `fallback_provider` retry is made only onto a provider whose translation drops nothing, so it never adds an entry.
 </ResponseField>
 
 <ResponseField name="X-Comfy-Router-Fallback-Provider" type="string">
-  Present, naming the provider, only when `fallback_provider` actually retried this call against a second provider and that retry succeeded - the provider that ultimately served the call, never one that was attempted and also failed.
+  Present, naming the provider, only when `fallback_provider` actually retried this call against a second provider and that retry succeeded - the provider that ultimately served the call, never one that was attempted and also failed - or when a provider's own proxy-level cascade (the `vertexai` Gemini chain) served it from a fallback rung, named by that rung (for example `secondary-gcp`).
 </ResponseField>
 
 <ResponseField name="X-Comfy-Router-Provider" type="string">
-  The provider of the Router leg that served this call, present on every successful run response - the provider Comfy Router chose to serve a call that named no `model_provider` (the model's own, or another Comfy routed it to), the alternate provider `model_provider` named, or the provider a `fallback_provider` retry landed on (which `X-Comfy-Router-Fallback-Provider` also names, only in that case) - which is the leg Router dispatched to and not necessarily the vendor that produced the output, since a proxy-level cascade inside a native leg (the `vertexai` Gemini image chain, for one) can hand the call to a different vendor that no header names.
+  The provider of the Router leg that served this call, present on every successful run response - the provider Comfy Router chose to serve a call that named no `model_provider` (the model's own, or another Comfy routed it to), the alternate provider `model_provider` named, or the provider a `fallback_provider` retry landed on (which `X-Comfy-Router-Fallback-Provider` also names, only in that case) - which is the leg Router dispatched to and not necessarily the vendor that produced the output, since a proxy-level cascade inside a native leg (the `vertexai` Gemini image chain, for one) can hand the call to a different vendor, which `X-Comfy-Router-Fallback-Provider` then names.
+</ResponseField>
+
+<ResponseField name="X-Comfy-Router-Request-Id" type="string">
+  The id a synchronous run is recorded under.
+</ResponseField>
+
+<ResponseField name="X-Comfy-Router-Retry-New-Key-Billable" type="boolean">
+  Whether sending this request again with a different `Idempotency-Key` starts a new generation that is billed like any other.
+</ResponseField>
+
+<ResponseField name="X-Comfy-Router-Retry-Same-Key-Billable" type="boolean">
+  Whether sending this request again with the same `Idempotency-Key`, or again with none when none was sent, starts a new generation that is billed like any other.
+</ResponseField>
+
+<ResponseField name="X-Comfy-Router-Retry-Submit" type="RouterGenerationRetrySubmit">
+  What sending this request again does.
+
+  Type: [`RouterGenerationRetrySubmit`](#routergenerationretrysubmit)
 </ResponseField>
 
 <ResponseField name="X-Comfy-Upstream-Detail" type="string">
@@ -1044,11 +1810,11 @@ Where the estimate fails closed:
 
 Limits of the estimate. A `200` figure is not a promise that the run is accepted, or that it is charged exactly that:
 
-- `/estimate` takes no `strict_mode` or `reject_unknown_fields`, so it checks the model's native contract only: a body a `strict_mode=true` run accepts in the alternate provider's own schema can get a `422` here, and an undeclared top-level field a `reject_unknown_fields=true` run would refuse is priced here. An Anthropic Messages model is the exception: its schema allows undeclared fields, so a `reject_unknown_fields=true` run refuses none, and the estimate prices only the undeclared top-level fields `tools`, `tool_choice`, `temperature`, `top_p`, `top_k`, `stop_sequences`, `metadata`, `thinking` and an empty `mcp_servers`. Any other undeclared top-level field makes it answer `unknown` with `reason: not_quotable`.
+- `/estimate` takes no `strict_mode` or `reject_unknown_fields`, so it checks the model's native contract only: a body a `strict_mode=true` run accepts in the alternate provider's own schema can get a `422` here, and an undeclared top-level field a `reject_unknown_fields=true` run would refuse is priced here. An Anthropic Messages model is the exception: its schema allows undeclared fields, so a `reject_unknown_fields=true` run refuses none, and the estimate prices only the undeclared top-level fields `tools`, `tool_choice`, `temperature`, `top_p`, `top_k`, `stop_sequences`, `metadata`, `thinking`, an empty `mcp_servers` and an `output_config` whose only member is an effort level. Any other undeclared top-level field makes it answer `unknown` with `reason: not_quotable`.
 - `pricing_as_of` is when the rate card was fetched. An `estimated` quote taken from the vendor's published price list carries the date that list was read. An `exact` or `estimated` quote whose billed quantity is predicted from a published vendor schedule carries that schedule's read date when it is older than the card. When neither a card nor a schedule was read, it is when the estimate was answered. It is not a price lock: the run is charged at the rates in force when it is rated.
 - `/estimate` quotes the leg `model_provider` names, or the native provider. It takes no `fallback_provider` or `strict_mode` parameter. A synchronous run whose fallback retry lands on another provider is charged at that provider's rate, which the estimate did not quote; `X-Comfy-Router-Fallback-Provider` on the run's response says it happened. A queued submit has no fallback, so its `estimate` quotes the leg that runs.
 - `/estimate` always quotes the platform charge. A run on your own provider key is not billed by Comfy, but `/estimate` does not detect that and still returns a figure; only a queued submit answers `reason: byok`.
-- Dollars are rendered from unrounded cents, with up to 8 decimals, and a chargeable sub-cent `amount` is never shown as `0`. `credits` is `round(amount × 211, 2)`, the same conversion `X-Comfy-Credits-Used` applies to a charge, so `credits` can round to `0` for a very small non-zero price; budget on `amount` or `amount_cents`, not `credits`, when that matters. That header remains the post-hoc figure for a run; balances live on the Comfy platform.
+- Dollars are rendered from unrounded cents, with up to 8 decimals, and a chargeable sub-cent `amount` is never shown as `0`. `credits` is `round(amount × 211, 2)`, so `credits` can round to `0` for a very small non-zero price, whereas `X-Comfy-Credits-Used` keeps up to 6 decimals for a charge below 0.005 credits and never shows a charged run as `0`; budget on `amount` or `amount_cents`, not `credits`, when that matters. That header remains the post-hoc figure for a run; balances live on the Comfy platform.
 
 ## Result assets
 
@@ -1059,7 +1825,9 @@ A model can return asset URLs, inline bytes, or both. The providers below copy s
 | `bfl/*` | the finished asset, and the draft-cache asset when the result carries one | 24 hours |
 | `byteplus/*` video models (`seedance`, `dreamina-seedance`) | the finished video, and the last-frame image when the result carries one | 24 hours |
 | `fal/h3-max`, `fal/h3-max-turbo` | the finished video | 24 hours |
+| `meta/muse-video-2.0` | the finished video | 12 hours |
 | `minimax/*` | the finished video | 12 hours |
+| `mio/*` | the finished video | 24 hours |
 | `xai/*` | every generated image, and the finished video | 24 hours |
 
 These lifetimes start when the URL is signed, not when you open it. Cached or replayed URLs can have less time remaining; replay does not renew them. An `Idempotency-Key` record can outlive the URLs it holds, so from an hour before such a URL expires a same-key retry is answered `409 invalid_input` instead of the recorded response; a response that was already that close to expiry when it was served stays replayable for 5 minutes. Download the asset promptly. Only the assets named in each row are copied: `byteplus/seedream-*` and `byteplus/seededit-*` images are not covered by the BytePlus video row, and `fal/fal-*` models are not covered by the fal row.
@@ -1085,6 +1853,347 @@ Whether a result is Comfy-hosted also decides whether a completed call can still
 Read each model's fields from `GET /v2/models/{provider}/{model}/openapi.json`. That call needs an API key. The same document, for every model with an authored schema, is also published on this site without one, at `/router-schemas/{provider}/{model}.json`. That copy is a snapshot taken at the last docs update, so the endpoint is authoritative when they differ. The operation's `requestBody` describes input validation; its `200` response describes the output shape and media type when authored. When `x-comfy-input-schema-authored` is false, Router accepts any JSON object without model-specific prevalidation. Provider requirements still apply. The output schemas describe results; Router does not validate returned provider payloads against them. An unauthored output may use `*/*` rather than `application/json`; inspect the response content type before decoding it.
 
 ## Schemas
+
+### KlingV2CreateTaskResponse
+
+Response returned when a Kling 3.0 Turbo task is created.
+
+**Fields**
+
+<ResponseField name="code" type="integer">
+  Error code. 0 indicates success.
+</ResponseField>
+
+<ResponseField name="message" type="string">
+  Error message.
+</ResponseField>
+
+<ResponseField name="request_id" type="string">
+  Request ID generated by the system.
+</ResponseField>
+
+<ResponseField name="data" type="object">
+</ResponseField>
+
+### KlingV2Output
+
+A generated output. The fields present depend on `type` (video, image, audio, voice or element).
+
+**Fields**
+
+<ResponseField name="type" type="string">
+  Output content type. One of "video", "image", "audio", "voice" or "element".
+</ResponseField>
+
+<ResponseField name="id" type="string">
+  Output ID generated by the system.
+</ResponseField>
+
+<ResponseField name="url" type="string">
+  URL of the generated result (hotlink-protected). Cleared after 30 days.
+</ResponseField>
+
+<ResponseField name="watermark_url" type="string">
+  URL of the watermarked result (hotlink-protected).
+</ResponseField>
+
+<ResponseField name="duration" type="string">
+  Duration of the generated video in seconds.
+</ResponseField>
+
+<ResponseField name="group_id" type="string">
+  Grouping marker, present only for grouped images.
+</ResponseField>
+
+<ResponseField name="mp3_url" type="string">
+  MP3 URL of the generated audio (hotlink-protected).
+</ResponseField>
+
+<ResponseField name="wav_url" type="string">
+  WAV URL of the generated audio (hotlink-protected).
+</ResponseField>
+
+<ResponseField name="mp3_duration" type="string">
+  Duration of the generated MP3 audio in seconds.
+</ResponseField>
+
+<ResponseField name="wav_duration" type="string">
+  Duration of the generated WAV audio in seconds.
+</ResponseField>
+
+<ResponseField name="name" type="string">
+  Name of the generated material.
+</ResponseField>
+
+<ResponseField name="owned_by" type="string">
+  Source of the material. "kling" denotes the official library; numbers are creator IDs.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Status of the material. One of "succeeded" or "deleted".
+</ResponseField>
+
+### KlingV2QueryTaskResponse
+
+Response returned when querying Kling v2 tasks by ID.
+
+**Fields**
+
+<ResponseField name="code" type="integer">
+  Error code. 0 indicates success.
+</ResponseField>
+
+<ResponseField name="message" type="string">
+  Error message.
+</ResponseField>
+
+<ResponseField name="request_id" type="string">
+  Request ID generated by the system.
+</ResponseField>
+
+<ResponseField name="data" type="array of object">
+  Tasks matching the query.
+</ResponseField>
+
+### KlingV2Task
+
+A single Kling v2 task record.
+
+**Fields**
+
+<ResponseField name="id" type="string">
+  The task ID.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Task status. One of "submitted", "processing", "succeeded" or "failed".
+</ResponseField>
+
+<ResponseField name="message" type="string">
+  Task status information, displaying the failure reason when the task fails.
+</ResponseField>
+
+<ResponseField name="create_time" type="integer">
+  Task creation time. Unix timestamp in milliseconds.
+
+  int64
+</ResponseField>
+
+<ResponseField name="update_time" type="integer">
+  Task update time. Unix timestamp in milliseconds.
+
+  int64
+</ResponseField>
+
+<ResponseField name="external_id" type="string">
+  The custom task ID for this task, if any.
+</ResponseField>
+
+<ResponseField name="outputs" type="array of object">
+  Generated outputs for the task.
+</ResponseField>
+
+<ResponseField name="billing" type="array of object">
+  Billing details for the task.
+</ResponseField>
+
+### KlingV4Content
+
+One item of a Kling 4.0 `contents` array. The fields present depend on `type`: a "prompt" item carries `text`; a frame, "refer_image", "feature_video" or "base_video" item carries `url`; an "element" item carries `element_id` and a "voice" item carries `voice_id`, each with its own `id` so the prompt can refer to it.
+
+**Fields**
+
+<ResponseField name="type" type="string" required>
+  Input type. Image-to-video accepts only "prompt", "first_frame", "middle_frame" and "last_frame", and refuses any other type. Omni video also accepts "refer_image", "feature_video" (a reference video), "base_video" (the video to edit, at most one), "element" (a subject, named by `element_id`) and "voice" (a voice, named by `voice_id`). Kling 4.0 Flash, both on its /proxy image-to-video and omni-video routes and as the Comfy Router id kling/kling-4.0-flash, takes a narrower set than Kling 4.0: "prompt" and "first_frame" for image-to-video, and "prompt", "first_frame", "refer_image", "feature_video", "base_video" and "element" for omni video, with no "voice".
+</ResponseField>
+
+<ResponseField name="text" type="string">
+  Text prompt, when type is "prompt". Up to 26,000 English characters or 11,000 non-English characters; comfy-api enforces 1 to 26,000 characters, and Kling itself refuses longer non-English text. Refer to another item by writing @ followed by that item's `id`: with an element item whose `id` is "hero" and a voice item whose `id` is "narrator", write for example "@hero walks into the room and @narrator says hello".
+</ResponseField>
+
+<ResponseField name="url" type="string">
+  Image or video URL, when type is a frame, "refer_image", "feature_video" or "base_video". Images may also be Base64. Images are .jpg, .jpeg or .png up to 30MB, at least 300px per side, with an aspect ratio between 2:5 and 5:2. Videos are .mp4 or .mov up to 300MB and 3 to 30 seconds long.
+</ResponseField>
+
+<ResponseField name="id" type="string">
+  Reference ID for this input, chosen by the caller, that the prompt uses as @id. Must be unique within the task. Required for "element" and "voice".
+</ResponseField>
+
+<ResponseField name="element_id" type="string">
+  Kling element ID, when type is "element". An element is a subject (a character or an object) that already exists on Kling; this item names it and does not upload it. Kling scopes element IDs to the Kling account that created them, so an ID created on another Kling account does not resolve. Up to 7 elements per omni video request. A video character element bills at the video-input rate; the estimate uses the stored reference_type of the caller's own element to tell the two apart, so a body naming any other id gets no estimate. Kling 4.0 Flash (its /proxy routes and the Router id kling/kling-4.0-flash) does not resolve elements for the estimate, so a Flash body naming any element gets no estimate.
+</ResponseField>
+
+<ResponseField name="voice_id" type="string">
+  Kling voice ID, when type is "voice": a Kling preset voice or a custom voice. Kling scopes custom voice IDs to the Kling account that created them. Up to 3 voices per omni video request. Kling 4.0 Flash (its /proxy routes and the Router id kling/kling-4.0-flash) does not accept voice items.
+</ResponseField>
+
+### KlingV4FlashImage2VideoRequest
+
+Request body for a Kling 4.0 Flash image-to-video generation from a first frame image. The aspect ratio follows the image. `settings.duration` and `settings.resolution` are required so the request never falls back to Kling's own defaults.
+
+**Fields**
+
+<ResponseField name="contents" type="array of object" required>
+  The prompt and one first frame image. Each item's type is "prompt" or "first_frame".
+</ResponseField>
+
+<ResponseField name="settings" type="object" required>
+  Output configuration such as resolution and duration.
+</ResponseField>
+
+<ResponseField name="options" type="object">
+  General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.
+</ResponseField>
+
+### KlingV4FlashOmniVideoRequest
+
+Request body for a Kling 4.0 Flash omni video generation. Up to 15 inputs in total, with at most 10 images, 5 videos (at most 1 "base_video") and 7 elements. A request with a "feature_video", a "base_video" or a video character element bills at the video-input rate. `settings.resolution` is required, and so is `settings.duration` unless `contents` holds a "base_video", so the request never falls back to Kling's own defaults.
+
+**Fields**
+
+<ResponseField name="contents" type="array of object" required>
+  The prompt and the reference inputs, up to 15. Each item's type is one of "prompt", "first_frame", "refer_image", "feature_video", "base_video" or "element".
+</ResponseField>
+
+<ResponseField name="settings" type="object" required>
+  Output configuration such as resolution, aspect ratio and duration.
+</ResponseField>
+
+<ResponseField name="options" type="object">
+  General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.
+</ResponseField>
+
+### KlingV4FlashText2VideoRequest
+
+Request body for a Kling 4.0 Flash text-to-video generation. `settings.duration` and `settings.resolution` are required so the request never falls back to Kling's own defaults. Kling 4.0 Flash renders 720p only, for 3 to 20 seconds.
+
+**Fields**
+
+<ResponseField name="prompt" type="string" required>
+  Prompt that may include positive and negative descriptions. Up to 26,000 English characters or 11,000 non-English characters; comfy-api enforces 1 to 26,000 characters, and Kling itself refuses longer non-English text.
+
+  1–26000 characters
+</ResponseField>
+
+<ResponseField name="settings" type="object" required>
+  Output configuration such as resolution, aspect ratio and duration.
+</ResponseField>
+
+<ResponseField name="options" type="object">
+  General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.
+</ResponseField>
+
+### KlingV4Image2VideoRequest
+
+Request body for a Kling 4.0 image-to-video generation from first, middle and last frame images. The aspect ratio follows the images. The prompt is a `contents` item of type "prompt"; a top-level `prompt` is refused rather than ignored. `settings.duration` and `settings.resolution` are required so the request never falls back to Kling's own defaults, which are the most expensive configuration.
+
+**Fields**
+
+<ResponseField name="contents" type="array of object" required>
+  The prompt and up to 10 frame images. Each item's type is one of "prompt", "first_frame", "middle_frame" or "last_frame".
+</ResponseField>
+
+<ResponseField name="settings" type="object" required>
+  Output configuration such as resolution and duration.
+</ResponseField>
+
+<ResponseField name="options" type="object">
+  General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.
+</ResponseField>
+
+### KlingV4OmniVideoRequest
+
+Request body for a Kling 4.0 omni video generation. The prompt is a `contents` item of type "prompt"; a top-level `prompt` is refused rather than ignored. Up to 15 inputs in total, with at most 10 images, 5 videos, 7 elements and 3 voices. A request with a "feature_video", a "base_video" or a video character element bills at the video-input rate. `settings.resolution` is required, and so is `settings.duration` unless `contents` holds a "base_video", so the request never falls back to Kling's own defaults, which are the most expensive configuration.
+
+**Fields**
+
+<ResponseField name="contents" type="array of object" required>
+  The prompt and the reference inputs, up to 15.
+</ResponseField>
+
+<ResponseField name="settings" type="object" required>
+  Output configuration such as resolution, aspect ratio and duration.
+</ResponseField>
+
+<ResponseField name="options" type="object">
+  General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.
+</ResponseField>
+
+### KlingV4Text2VideoOptions
+
+General configuration such as watermark options. `callback_url` and `external_task_id` are not supported. `/v2/models` refuses a request that sets either inside `options`; `/v2/native` and `/proxy` remove both before the request reaches Kling.
+
+**Fields**
+
+<ResponseField name="watermark_info" type="object">
+  Whether to generate watermarked results simultaneously. Custom watermarks are not supported. An explicit null is treated as absent, as the /proxy Kling 4.0 check and Kling do.
+</ResponseField>
+
+### KlingV4Text2VideoRequest
+
+Request body for a Kling 4.0 text-to-video generation. `settings.duration` and `settings.resolution` are required so the request never falls back to Kling's own defaults, which are the most expensive configuration.
+
+**Fields**
+
+<ResponseField name="prompt" type="string" required>
+  Prompt that may include positive and negative descriptions. Up to 26,000 English characters or 11,000 non-English characters; comfy-api enforces 1 to 26,000 characters, and Kling itself refuses longer non-English text.
+
+  1–26000 characters
+</ResponseField>
+
+<ResponseField name="settings" type="object" required>
+  Output configuration such as resolution, aspect ratio and duration.
+</ResponseField>
+
+<ResponseField name="options" type="object">
+  General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent, as the /proxy Kling 4.0 check and Kling do.
+</ResponseField>
+
+### RouterAsset
+
+One saved output, named by the asset id it was imported as, on `RouterQueueStatusFields.assets`. A convenience over `asset_outputs`, carrying one entry for every output whose `RouterAssetOutput.status` is `saved`, in the same order.
+
+**Fields**
+
+<ResponseField name="asset_id" type="string" required>
+  The id of the asset in the Cloud asset library.
+</ResponseField>
+
+### RouterAssetOutput
+
+One generated output's own save outcome, on `RouterQueueStatusFields.asset_outputs`. Router-authored only - `reason` is never partner text, output content or a URL.
+
+**Fields**
+
+<ResponseField name="output_index" type="integer" required>
+  The output's position in the request's own output document, the same index that output is addressed by elsewhere in that document.
+</ResponseField>
+
+<ResponseField name="status" type="RouterAssetOutputStatus" required>
+  Whether one generated output was saved, on `RouterAssetOutput.status`. Always a final answer for that one output - never `pending` or `saving`, which describe the save as a whole (`RouterAssetSaveStatus`) rather than any one output's own outcome.
+
+  Type: [`RouterAssetOutputStatus`](#routerassetoutputstatus)
+</ResponseField>
+
+<ResponseField name="asset_id" type="string">
+  The id of the asset this output was saved as, in the Cloud asset library. Present only when `status` is `saved`.
+</ResponseField>
+
+<ResponseField name="reason" type="string">
+  A Router-authored reason this output was not saved. Present only when `status` is not `saved`.
+</ResponseField>
+
+### RouterAssetOutputStatus
+
+Whether one generated output was saved, on `RouterAssetOutput.status`. Always a final answer for that one output - never `pending` or `saving`, which describe the save as a whole (`RouterAssetSaveStatus`) rather than any one output's own outcome.
+
+Type: `string`
+
+### RouterAssetSaveStatus
+
+Where the save of a `persist_outputs` request's generated output stands, on `RouterQueueStatusFields.asset_save_status`. `pending` - admitted, the save has not started. `saving` - started, not finished. `saved` - every output was saved. `failed` - no output was saved. `partial` - some outputs were saved and some were not; see `asset_outputs` for which and why. `not_applicable` - there was nothing to save: the run failed or was cancelled, the workspace is under zero data retention, or, on an entry of `GET /v2/models/requests`, the request was sent without `persist_outputs: true`. A save that is `failed` or `partial` never changes the request's own `status` or `error_type`, the charge, or the stored result - a request that generated successfully stays `COMPLETED` with no `error_type` regardless of how its save ended.
+
+Type: `string`
 
 ### RouterBilledWorkspace
 
@@ -1155,7 +2264,7 @@ A pre-flight estimate of what this call will cost, in US dollars, priced before 
 </ResponseField>
 
 <ResponseField name="credits" type="number">
-  `amount` in Comfy credits using the platform conversion ($1 = 211 credits), rounded to 2 decimals - the figure `X-Comfy-Credits-Used` is expected to carry for an `exact` quote. That header is a rounded post-hoc figure, not a receipt; the settled charge in your workspace's usage and billing records is final.
+  `amount` in Comfy credits using the platform conversion ($1 = 211 credits), rounded to 2 decimals - the figure `X-Comfy-Credits-Used` is expected to carry for an `exact` quote of at least 0.005 credits (below that the header keeps up to 6 decimals, so it can carry a non-zero figure where this reads `0`). That header is a rounded post-hoc figure, not a receipt; the settled charge in your workspace's usage and billing records is final.
 
   double
 </ResponseField>
@@ -1180,6 +2289,12 @@ A pre-flight estimate of what this call will cost, in US dollars, priced before 
   Present only when `source` is `unknown`: `not_quotable` (Router cannot price this call before it runs - its price depends on what the provider reports back, or the body does not bound a billed quantity), `unpriced_model` (the rate card does not price this request), `byok` (queued submit only: the run uses your own provider key, so Comfy bills nothing for it), or `pricing_unavailable` (queued submit only: the rate card could not be read when the request was admitted; this is transient, and the run is still charged as usual). Read any other value as `not_quotable`.
 </ResponseField>
 
+<ResponseField name="warnings" type="array of RouterWarning">
+  Non-blocking notes about how the inputs of this request combine. Omitted when there are none, or when the check is off. Set on the estimate route's own response only; a queued submit returns them beside its `estimate`.
+
+  Type: array of [`RouterWarning`](#routerwarning)
+</ResponseField>
+
 ### RouterErrorResponse
 
 Error body for authentication, access, model lookup, quota, and provider transport failures.
@@ -1191,17 +2306,21 @@ Error body for authentication, access, model lookup, quota, and provider transpo
 </ResponseField>
 
 <ResponseField name="error_type" type="RouterErrorType" required>
-  Coarse, machine-readable bucket for a Router failure, mirrored on the `X-Comfy-Error-Type` response header so a caller can branch without parsing the body. The set is closed at twenty-four values: the seven request-level buckets `invalid_input`, `content_policy_violation`, `provider_error`, `provider_timeout`, `insufficient_credits`, `budget_exceeded` and `model_not_found`, plus the transport-level `unauthorized`, `forbidden`, `concurrency_limit_exceeded`, `client_disconnected`, `internal_error`, `deadline_exceeded`, `not_enabled`, `service_unavailable`, `budget_check_unavailable`, `rate_limited`, `cancelled`, `queue_timeout`, `request_not_found`, `queue_backlog_full` and `result_expired`, plus the request-level `byok_credential_rejected` and `no_output`. Closed describes the set as documented today, not a bound that holds forever: the set is expected to grow, which is why this is deliberately a plain string and not an `enum`, so a client must treat an unrecognised value as `internal_error` rather than switch exhaustively over the list above and break on the next addition.
+  Coarse, machine-readable bucket for a Router failure, mirrored on the `X-Comfy-Error-Type` response header so a caller can branch without parsing the body. The set is closed at twenty-six values: the seven request-level buckets `invalid_input`, `content_policy_violation`, `provider_error`, `provider_timeout`, `insufficient_credits`, `budget_exceeded` and `model_not_found`, plus the transport-level `unauthorized`, `forbidden`, `concurrency_limit_exceeded`, `client_disconnected`, `internal_error`, `deadline_exceeded`, `not_enabled`, `service_unavailable`, `budget_check_unavailable`, `rate_limited`, `cancelled`, `queue_timeout`, `request_not_found`, `queue_backlog_full` and `result_expired`, plus the request-level `byok_credential_rejected`, `no_output`, `persist_outputs_forbidden` and `persist_outputs_save_failed`. That last one is returned only when you look a request up, as `asset_save_error_type`, never on the response to the run itself. Closed describes the set as documented today, not a bound that holds forever: the set is expected to grow, which is why this is deliberately a plain string and not an `enum`, so a client must treat an unrecognised value as `internal_error` rather than switch exhaustively over the list above and break on the next addition.
 
   Type: [`RouterErrorType`](#routererrortype)
 </ResponseField>
 
 <ResponseField name="upstream_detail" type="string">
-  A bounded, sanitized reason for an `invalid_input` rejection, or the provider's moderation sentence for a `content_policy_violation`. On the synchronous route it is the reason the model provider gave, and it is present only when `X-Comfy-Upstream-Status` is a provider `4xx` or `2xx` and one of two things holds. Either `error_type` is `invalid_input` - i.e. the provider refused the request as malformed and said why - or `error_type` is `content_policy_violation` and the provider's refusal is one of a fixed set of moderation sentences Router recognizes, such as `Azure MAI blocked this request through content moderation.`; Router never forwards a refusal's free-form text. Usually that status is a `4xx`; it is a `2xx` for a provider that reports a rejected generation inside a success envelope (a BytePlus failed-task poll is HTTP `200` with the reason in its body). Router reads the reason of some providers only, so branch on its presence. It is absent on every other failure, including provider `5xx`, transport failures, other content-policy refusals and any refusal Router raised about itself, and it mirrors the `X-Comfy-Upstream-Detail` header. The queued collect (`GET /v2/models/{provider}/{model}/requests/{request_id}`) of a run that ended `invalid_input` or `content_policy_violation` carries the same reason in this field on its first collect, which then deletes it from the request: a later collect normally answers the same `error_type` and `detail` without it, so read it from the first collect. That read sends neither header. The queued collect also uses this field for Router's own reason when Router refused the request before sending it to the provider and can state why in one sentence, which the synchronous route answers in `detail`; a refusal that names individual fields carries none.
+  A bounded, sanitized reason for an `invalid_input` rejection, or the provider's moderation sentence for a `content_policy_violation`. On the synchronous route it is the reason the model provider gave, and it is present only when `X-Comfy-Upstream-Status` is a provider `4xx` or `2xx` and one of two things holds. Either `error_type` is `invalid_input` - i.e. the provider refused the request as malformed and said why - or `error_type` is `content_policy_violation` and the provider's refusal is one of a fixed set of moderation sentences Router recognizes, such as `Azure MAI blocked this request through content moderation.`. For Gemini, when Google's refusal text is not one Router recognizes, it is a label that names Google's reason, such as `Google finish reason: IMAGE_SAFETY.` or `Google block reason: PROHIBITED_CONTENT.`. Router never forwards a refusal's free-form text. Usually that status is a `4xx`; it is a `2xx` for a provider that reports a rejected generation inside a success envelope (a BytePlus failed-task poll is HTTP `200` with the reason in its body). Router reads the reason of some providers only, so branch on its presence. It is absent on every other failure, including provider `5xx`, transport failures, other content-policy refusals and any refusal Router raised about itself, and it mirrors the `X-Comfy-Upstream-Detail` header. The queued collect (`GET /v2/models/{provider}/{model}/requests/{request_id}`) of a run that ended `invalid_input` or `content_policy_violation` carries the same reason in this field on every collect while the request is retained, and the status read carries it as `RouterQueueStatusFields.upstream_detail`. A request from a zero-data-retention workspace is the exception: its first collect deletes the reason, so a later collect or status read answers the same `error_type` (and, on the collect, `detail`) without it. Those reads send neither header. The queued collect also uses this field for Router's own reason when Router refused the request before sending it to the provider and can state why in one sentence, which the synchronous route answers in `detail`; a refusal that names individual fields carries none.
 </ResponseField>
 
 <ResponseField name="refusal_subject" type="string">
-  Which input or output a content-policy refusal was about, as a Router-level closed vocabulary: `input`, `output`, `input_text`, `input_image`, `input_video`, `input_audio`, `output_text`, `output_image`, `output_video`, `output_audio`. The bare `input` / `output` values name the side when the provider did not name a modality. Present only when `error_type` is `content_policy_violation` and the provider named the refused subject with a machine-readable code; absent otherwise. Never provider text. Named today for BytePlus, Runway, BFL, Gemini, Veo, Vertex, xAI and Wan refusals, and for the MiniMax Router's Nano Banana legs' Gemini refusals; a provider whose refusal does not say which side it was about leaves it absent. It mirrors the `X-Comfy-Refusal-Subject` header.
+  Which input or output a content-policy refusal was about, as a Router-level closed vocabulary: `input`, `output`, `input_text`, `input_image`, `input_video`, `input_audio`, `output_text`, `output_image`, `output_video`, `output_audio`. The bare `input` / `output` values name the side when the provider did not name a modality. Present only when `error_type` is `content_policy_violation` and the provider named the refused subject with a machine-readable code; absent otherwise. Never provider text. Named today for BytePlus, Runway, BFL, Gemini, Veo, Vertex, xAI and Wan refusals, and for the MiniMax Router's Nano Banana legs' Gemini refusals; a provider whose refusal does not say which side it was about leaves it absent. A queued request's result read names it too, except for BytePlus, whose queued refusals leave it absent. It mirrors the `X-Comfy-Refusal-Subject` header.
+</ResponseField>
+
+<ResponseField name="refusal_category" type="string">
+  Why a content-policy refusal was raised, as a Router-level closed vocabulary: `real_person`, `copyright`, `sexual`, `violence`, `minor_safety`. Present only when `error_type` is `content_policy_violation` and the provider named the reason with a machine-readable code; absent otherwise, including for a generic refusal that names no reason. Never provider text. Named today for BytePlus (`.PrivacyInformation` is `real_person`, `.PolicyViolation` is `copyright`) and Wan (`FaceDetectionSuspect` is `real_person`, `IPInfringementSuspect` is `copyright`) refusals; `sexual`, `violence` and `minor_safety` are reserved for providers whose codes name them. Sent by the synchronous route and by a queued request's result read, and only where the deployment enables it. When present, `detail` usually ends with one sentence naming the reason, but a more specific Router sentence can replace it, so read the reason from this field rather than from `detail`. It mirrors the `X-Comfy-Refusal-Category` header.
 </ResponseField>
 
 <ResponseField name="budget" type="RouterSpendBudgetDetail">
@@ -1236,6 +2355,130 @@ Machine-readable Router error category, also sent in the `X-Comfy-Error-Type` he
 
 Type: `string`
 
+### RouterGenerationAnswers
+
+The questions a caller asks about one generation, answered as of this read.
+
+**Fields**
+
+<ResponseField name="still_running" type="boolean" required>
+  Answers "is it still going?". True until `status` is `COMPLETED`. False after a cancel, even if the provider had already started and still charges.
+</ResponseField>
+
+<ResponseField name="retrievable" type="boolean" required>
+  Answers "can I fetch the result now?". True when the result is stored and `response_url` would return it. False while the request runs, after a failure that left no result, once the result has expired or been erased (`response_url` then answers `410`), and on a synchronous run, whose result was its own response. It is read from the request's record, so in the rare case that a stored file has been lost, `response_url` can still answer `410` when this is true. `false` is not always final, even when `still_running` is false. In some cases a request that timed out, was cancelled or failed after the provider had charged for it receives its result late, within 24 hours of ending, and `false` can also be temporary while Comfy checks whether the result may be returned. This then turns true. Starting a new generation in the meantime can be charged a second time; `retry_submit` says whether submitting again would start one.
+</ResponseField>
+
+<ResponseField name="retry_submit" type="RouterGenerationRetrySubmit" required>
+  Answers "what happens if I submit again?". `same_key_replays` - sending the same request again with its original `Idempotency-Key` returns this generation; a different key, or none, starts a new one. `always_new_generation` - Comfy holds no key for this request, because none was sent or it has been released after the retention window, so any submission starts a new one. `not_recorded` - a synchronous run, whose record does not say whether it was sent with a key.
+
+  Type: [`RouterGenerationRetrySubmit`](#routergenerationretrysubmit)
+</ResponseField>
+
+<ResponseField name="retry_creates_billable_generation" type="RouterGenerationRetryBilling" required>
+  Answers "would submitting again cost me another generation?", for each way to do it. True means a new generation starts and is billed like any other.
+
+  Type: [`RouterGenerationRetryBilling`](#routergenerationretrybilling)
+</ResponseField>
+
+<ResponseField name="charge" type="RouterGenerationChargeState" required>
+  Answers "was I charged?". Always present. `pending` on any request that is still running and not already `charged` or `unknown`; `unknown` on a finished one with no billing record.
+
+  Type: [`RouterGenerationChargeState`](#routergenerationchargestate)
+</ResponseField>
+
+### RouterGenerationChargeState
+
+Whether the generation was charged. `charged` - billing accepted the charge; it is final. `not_charged` - Comfy charged nothing, which includes a run on the caller's own provider key. `pending` - not settled yet; read again later. `unknown` - the charge could not be confirmed; it may still become `charged`, so do not read it as free.
+
+Type: `string`
+
+### RouterGenerationCompletionOutcome
+
+Answers "how did it end?". `timed_out` means the request waited in the queue past its limit; every other failure, including a provider that took too long, is `failed`. The specific reason is `error_type`.
+
+Type: `string`
+
+### RouterGenerationLifecycle
+
+One independent record per step of a generation. Each field is written when that step happens and is never worked out from another, so a field that is absent means "not recorded", not "did not happen": requests made before these records existed lack some of them even though they finished.
+
+**Fields**
+
+<ResponseField name="accepted_at" type="string">
+  Answers "did Comfy take my request, and when?" - when the request was accepted.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="dispatched_at" type="string">
+  Answers "was it sent to the model provider?" - when Comfy last committed to calling the provider. Absent while the request waits in the queue, and on one that ended before any provider was called.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completed_at" type="string">
+  Answers "when did it finish?" - when the request ended, whether it succeeded or not.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completion_outcome" type="RouterGenerationCompletionOutcome">
+  Answers "how did it end?". `timed_out` means the request waited in the queue past its limit; every other failure, including a provider that took too long, is `failed`. The specific reason is `error_type`.
+
+  Type: [`RouterGenerationCompletionOutcome`](#routergenerationcompletionoutcome)
+</ResponseField>
+
+<ResponseField name="stored_at" type="string">
+  Answers "did Comfy save the result?" - when the result was first stored. It does not say the result is still held; `answers.retrievable` does.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="delivered_at" type="string">
+  Answers "was the result sent to me?" - when Comfy first finished writing the result to a caller without an error. It cannot show that the caller received it.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="collected_at" type="string">
+  Answers "has anyone picked up the result?" - when the result was first collected from this request's `response_url`. Always absent on a synchronous run.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="charged_at" type="string">
+  Answers "when was I charged?" - when billing accepted the charge. Present only when `charge_state` is `charged`.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="charge_state" type="RouterGenerationChargeState">
+  What billing has recorded so far. Absent when nothing has been recorded yet; `answers.charge` turns it into an answer that is always present.
+
+  Type: [`RouterGenerationChargeState`](#routergenerationchargestate)
+</ResponseField>
+
+### RouterGenerationRetryBilling
+
+Answers "would submitting again cost me another generation?", for each way to do it. True means a new generation starts and is billed like any other.
+
+**Fields**
+
+<ResponseField name="same_idempotency_key" type="boolean">
+  For the same request sent again with its original `Idempotency-Key`. Absent when `retry_submit` is `not_recorded`.
+</ResponseField>
+
+<ResponseField name="new_idempotency_key" type="boolean" required>
+  For a submission with a different `Idempotency-Key`, or with none. Always true.
+</ResponseField>
+
+### RouterGenerationRetrySubmit
+
+Answers "what happens if I submit again?". `same_key_replays` - sending the same request again with its original `Idempotency-Key` returns this generation; a different key, or none, starts a new one. `always_new_generation` - Comfy holds no key for this request, because none was sent or it has been released after the retention window, so any submission starts a new one. `not_recorded` - a synchronous run, whose record does not say whether it was sent with a key.
+
+Type: `string`
+
 ### RouterModelBilling
 
 Billing behavior to check before invoking a model. It does not include prices or usage.
@@ -1243,7 +2486,7 @@ Billing behavior to check before invoking a model. It does not include prices or
 **Fields**
 
 <ResponseField name="charges_on_policy_rejection" type="RouterChargesOnPolicyRejection" required>
-  Whether a call this model refuses on content-policy grounds is nevertheless charged to the caller. Providers differ, the difference is invisible at call time, and a user who sees an error and a charge for the same call has no way to have known - so it is stated per model, before the call, rather than left to per-provider folklore. When it is `yes`, a `content_policy_violation` error on the synchronous route can carry `X-Comfy-Credits-Used`: it does when the provider refused the model's generated output and Comfy recorded usage for that refused generation, and carries that amount. An input-side refusal, a same-key replay (`Idempotent-Replayed: true`), and a charge too small to show in the header's two decimals do not carry it; a refusal without the header is not reported, not proof it was free.
+  Whether a call this model refuses on content-policy grounds is nevertheless charged to the caller. Providers differ, the difference is invisible at call time, and a user who sees an error and a charge for the same call has no way to have known - so it is stated per model, before the call, rather than left to per-provider folklore. When it is `yes`, a `content_policy_violation` error on the synchronous route can carry `X-Comfy-Credits-Used`: it does when the provider refused the model's generated output and Comfy recorded usage for that refused generation, and carries that amount. A same-key replay of that refusal (`Idempotent-Replayed: true`) restates the same amount and is not charged again. An input-side refusal does not carry it; a refusal without the header is not reported, not proof it was free.
 
   Type: [`RouterChargesOnPolicyRejection`](#routerchargesonpolicyrejection)
 </ResponseField>
@@ -1402,6 +2645,66 @@ The model portion of a `{provider}/{model}` model ID.
 
 Type: `string` -- Alphanumeric slug, e.g. `claude-opus-4-6`, Up to 128 characters
 
+### RouterNativeErrorResponse
+
+The native pass-through's error body: `RouterErrorResponse` when the pass-through raised the refusal (`X-Comfy-Error-Type` is set), `RouterNativeKlingErrorResponse` when Kling's own error is returned, otherwise `RouterNativeGatewayErrorResponse`.
+
+### RouterNativeGatewayError
+
+The refusal, when the gateway check reports it as an object.
+
+**Fields**
+
+<ResponseField name="message" type="string">
+  Human-readable description of the refusal.
+</ResponseField>
+
+<ResponseField name="code" type="string">
+  Machine-readable refusal code, when the check sets one.
+</ResponseField>
+
+<ResponseField name="type" type="string">
+  Machine-readable refusal type, when the check sets one.
+</ResponseField>
+
+<ResponseField name="provider" type="string">
+  The provider the refusal concerns, when the check names one.
+</ResponseField>
+
+### RouterNativeGatewayErrorResponse
+
+The generic error body a shared gateway check answers with on the native pass-through, before the request reaches it, and the body of the `404` for a poll of a task the caller did not submit. It carries either a top-level `message` or an `error` object; it has no `error_type`, and `X-Comfy-Error-Type` is not sent.
+
+**Fields**
+
+<ResponseField name="message" type="string">
+  Human-readable description of the refusal.
+</ResponseField>
+
+<ResponseField name="error" type="RouterNativeGatewayError">
+  The refusal, when the gateway check reports it as an object.
+
+  Type: [`RouterNativeGatewayError`](#routernativegatewayerror)
+</ResponseField>
+
+### RouterNativeKlingErrorResponse
+
+Kling's own error body, returned as Kling sent it once a native call has reached Kling. `X-Comfy-Error-Type` is not sent.
+
+**Fields**
+
+<ResponseField name="code" type="integer">
+  Kling's error code.
+</ResponseField>
+
+<ResponseField name="message" type="string">
+  Kling's human-readable error message.
+</ResponseField>
+
+<ResponseField name="request_id" type="string">
+  Kling's request ID for the failed call.
+</ResponseField>
+
 ### RouterPageCursor
 
 An opaque catalog cursor. Pass it back unchanged as `cursor`.
@@ -1413,6 +2716,23 @@ Type: `string` -- Opaque cursor returned as `next_cursor`, 1–512 characters
 The provider portion of a `{provider}/{model}` model ID.
 
 Type: `string` -- Alphanumeric slug, e.g. `anthropic`, Up to 64 characters
+
+### RouterQueueCancelInFlightResponse
+
+**Fields**
+
+<ResponseField name="request_id" type="RouterQueueRequestId" required>
+  Identifier of one queued Router request - the handle a caller polls, cancels and collects a result by.
+
+  Type: [`RouterQueueRequestId`](#routerqueuerequestid) -- `pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, uuid, Up to 36 characters
+</ResponseField>
+
+<ResponseField name="status" type="string" required>
+</ResponseField>
+
+<ResponseField name="detail" type="string">
+  Why the cancellation was refused.
+</ResponseField>
 
 ### RouterQueueCancelResponse
 
@@ -1427,14 +2747,14 @@ The answer to a cancellation ask on the two statuses that describe a request thi
 </ResponseField>
 
 <ResponseField name="status" type="RouterQueueCancelStatus" required>
-  What a cancellation ask found, for the two outcomes that describe a request this route actually resolved. Both are mirrored by the HTTP status, so a client may branch on either.
+  The state reported by a cancellation response. `CANCELLATION_REQUESTED` acknowledges the cancellation request. `ALREADY_COMPLETED` reports a terminal request.
 
   Type: [`RouterQueueCancelStatus`](#routerqueuecancelstatus)
 </ResponseField>
 
 ### RouterQueueCancelStatus
 
-What a cancellation ask found, for the two outcomes that describe a request this route actually resolved. Both are mirrored by the HTTP status, so a client may branch on either.
+The state reported by a cancellation response. `CANCELLATION_REQUESTED` acknowledges the cancellation request. `ALREADY_COMPLETED` reports a terminal request.
 
 Type: `string`
 
@@ -1444,11 +2764,227 @@ How many requests are ahead of this one in the queue, at the instant the respons
 
 Type: `integer` -- At least 0
 
+### RouterQueueRecoveryAsset
+
+One output of the request that was saved to your workspace.
+
+**Fields**
+
+<ResponseField name="asset_id" type="string" required>
+  The id of the asset in the Cloud asset library.
+</ResponseField>
+
+<ResponseField name="output_index" type="integer" required>
+  Which generated output this is, as in `asset_outputs` on the status read.
+</ResponseField>
+
+<ResponseField name="content_url" type="string" required>
+  Where to download the asset. Send the same API key you use here; the URL checks your access and redirects to a short-lived download link.
+</ResponseField>
+
+### RouterQueueRecoveryResponse
+
+What can be recovered for one submitted request now, and where.
+
+**Fields**
+
+<ResponseField name="request_id" type="RouterQueueRequestId" required>
+  Identifier of one queued Router request - the handle a caller polls, cancels and collects a result by.
+
+  Type: [`RouterQueueRequestId`](#routerqueuerequestid) -- `pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, uuid, Up to 36 characters
+</ResponseField>
+
+<ResponseField name="status" type="RouterQueueStatus" required>
+  The state of a queued Router request. It has exactly three values, and unlike `RouterErrorType` this one is a closed `enum`, because the two schemas are closed in opposite directions on purpose. `RouterErrorType` classifies failures and its set is expected to grow, so a generated client that hard-rejected an unrecognised bucket would fail hardest exactly when something had already gone wrong. This one is a lifecycle, and a lifecycle with a fourth state added later is a breaking change to every polling loop written against it whether it is declared as an enum or not - so it is declared as one, and the constraint is stated where a client can see it.
+
+  Type: [`RouterQueueStatus`](#routerqueuestatus)
+</ResponseField>
+
+<ResponseField name="status_url" type="string" required>
+  The request's status URL, the same one its submission returned.
+</ResponseField>
+
+<ResponseField name="recovery" type="RouterQueueRecoveryState" required>
+  What can be recovered for the request now. `in_progress` - it has not finished; keep polling its status. `available` - fetch it from `result`, `assets` or both. `awaiting_late_result` - the request ran out of time less than 24 hours ago, no late result has arrived yet and the provider may still deliver, so check again later; submitting the request again can be charged a second time. `failed` - it ended without a result to fetch, and `error_type` says why; a late result that arrived but can no longer be fetched also reads `failed`. In rare cases a request that was charged receives its result shortly after it ended, and then reads `available`. If the request may have been charged, check again before submitting it again: a new submission can be charged a second time. `expired` - it succeeded, but its result is no longer held and no output was saved.
+
+  Type: [`RouterQueueRecoveryState`](#routerqueuerecoverystate)
+</ResponseField>
+
+<ResponseField name="error_type" type="RouterErrorType">
+  Present only on a `COMPLETED` request that did not succeed, with the same meaning as on the status read. It can be present beside `recovery: available`: a request cancelled after the provider had already run and charged for it keeps its result.
+
+  Type: [`RouterErrorType`](#routererrortype)
+</ResponseField>
+
+<ResponseField name="result" type="RouterQueueRecoveryResult">
+  Where the stored result can be collected. Present only while the collect can serve it. The stored file itself is not checked here: if it is missing, the collect answers `410` with `error_type: result_expired`.
+
+  Type: [`RouterQueueRecoveryResult`](#routerqueuerecoveryresult)
+</ResponseField>
+
+<ResponseField name="assets" type="array of RouterQueueRecoveryAsset">
+  The outputs of this request that were saved to your workspace, in output order. Absent when none was. They stay available after the stored result is gone.
+
+  Type: array of [`RouterQueueRecoveryAsset`](#routerqueuerecoveryasset)
+</ResponseField>
+
+### RouterQueueRecoveryResult
+
+Where the stored result can be collected. Present only while the collect can serve it. The stored file itself is not checked here: if it is missing, the collect answers `410` with `error_type: result_expired`.
+
+**Fields**
+
+<ResponseField name="url" type="string" required>
+  The request's collect URL, the same as its `response_url`.
+</ResponseField>
+
+<ResponseField name="expires_at" type="string">
+  The result is kept at least until this time; it can stay collectable for longer. Absent when no such time can be promised, including once it has passed, so an absent value does not mean the result is kept indefinitely.
+
+  date-time
+</ResponseField>
+
+### RouterQueueRecoveryState
+
+What can be recovered for the request now. `in_progress` - it has not finished; keep polling its status. `available` - fetch it from `result`, `assets` or both. `awaiting_late_result` - the request ran out of time less than 24 hours ago, no late result has arrived yet and the provider may still deliver, so check again later; submitting the request again can be charged a second time. `failed` - it ended without a result to fetch, and `error_type` says why; a late result that arrived but can no longer be fetched also reads `failed`. In rare cases a request that was charged receives its result shortly after it ended, and then reads `available`. If the request may have been charged, check again before submitting it again: a new submission can be charged a second time. `expired` - it succeeded, but its result is no longer held and no output was saved.
+
+Type: `string`
+
 ### RouterQueueRequestId
 
 Identifier of one queued Router request - the handle a caller polls, cancels and collects a result by.
 
 Type: `string` -- `pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, uuid, Up to 36 characters
+
+### RouterQueueRequestList
+
+One page of the caller's requests in the chosen `scope`, newest first. `next_cursor` is present exactly when another page exists, and is the only stop condition for a walk.
+
+**Fields**
+
+<ResponseField name="requests" type="array of RouterQueueRequestSummary" required>
+  The requests on this page, newest first. Empty when there are none.
+
+  Type: array of [`RouterQueueRequestSummary`](#routerqueuerequestsummary)
+</ResponseField>
+
+<ResponseField name="next_cursor" type="RouterPageCursor">
+  An opaque cursor into a Router list. It is produced by the server and only ever round-tripped: it is not an offset, not a model ID, not ordered, and not stable across catalog rebuilds, so parsing one, incrementing one, or persisting one beyond the walk it came from are all outside the contract. Cursor rather than offset because the catalog is a moving list - an offset walk silently skips or repeats entries when entries are added or removed mid-walk, and a caller cannot tell that it happened.
+
+  Type: [`RouterPageCursor`](#routerpagecursor) -- Opaque cursor returned as `next_cursor`, 1–512 characters
+</ResponseField>
+
+### RouterQueueRequestSummary
+
+One entry of the request history: a request's identity and state, the three URLs that address it, and where the save of its outputs stands.
+
+Composes [`RouterQueueUrls`](#routerqueueurls), [`RouterQueueRequestSummaryFields`](#routerqueuerequestsummaryfields).
+
+Type: `object`
+
+### RouterQueueRequestSummaryFields
+
+The half of `RouterQueueRequestSummary` that is not the URL block. It carries no `queue_position` - read the request's status URL for that - and never the request's input or its generated output.
+
+**Fields**
+
+<ResponseField name="request_id" type="RouterQueueRequestId" required>
+  Identifier of one queued Router request - the handle a caller polls, cancels and collects a result by.
+
+  Type: [`RouterQueueRequestId`](#routerqueuerequestid) -- `pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, uuid, Up to 36 characters
+</ResponseField>
+
+<ResponseField name="model_id" type="RouterModelId" required>
+  A canonical Comfy Router model ID, `{provider}/{model}` - exactly the value that addresses the model on `POST /v2/models/{provider}/{model}`, so a caller can interpolate it into that path without re-deriving it from anything. Its `pattern` is `RouterProviderSegment` and `RouterModelSegment` joined by a single `/`, and `maxLength` is their sum plus that separator.
+
+  Type: [`RouterModelId`](#routermodelid) -- Model ID, e.g. `anthropic/claude-opus-4-6`, Up to 193 characters
+</ResponseField>
+
+<ResponseField name="provider" type="RouterProviderSegment" required>
+  Lowercase `provider` segment of the canonical `{provider}/{model}` model ID - the partner whose model is being addressed. The invocation route's `provider` path parameter and a catalog entry's `provider` field both reference this one schema, which is what keeps the listed IDs and the accepted IDs from drifting apart.
+
+  Type: [`RouterProviderSegment`](#routerprovidersegment) -- Alphanumeric slug, e.g. `anthropic`, Up to 64 characters
+</ResponseField>
+
+<ResponseField name="model" type="RouterModelSegment" required>
+  Lowercase `model` segment of the canonical `{provider}/{model}` model ID - the model to run within that provider. Shared by the invocation route's `model` path parameter and a catalog entry's `model` field, for the same no-drift reason as `RouterProviderSegment`.
+
+  Type: [`RouterModelSegment`](#routermodelsegment) -- Alphanumeric slug, e.g. `claude-opus-4-6`, Up to 128 characters
+</ResponseField>
+
+<ResponseField name="status" type="RouterQueueStatus" required>
+  The state of a queued Router request. It has exactly three values, and unlike `RouterErrorType` this one is a closed `enum`, because the two schemas are closed in opposite directions on purpose. `RouterErrorType` classifies failures and its set is expected to grow, so a generated client that hard-rejected an unrecognised bucket would fail hardest exactly when something had already gone wrong. This one is a lifecycle, and a lifecycle with a fourth state added later is a breaking change to every polling loop written against it whether it is declared as an enum or not - so it is declared as one, and the constraint is stated where a client can see it.
+
+  Type: [`RouterQueueStatus`](#routerqueuestatus)
+</ResponseField>
+
+<ResponseField name="error_type" type="RouterErrorType">
+  Present only on a `COMPLETED` request that did not succeed, with the same meaning as on the status read.
+
+  Type: [`RouterErrorType`](#routererrortype)
+</ResponseField>
+
+<ResponseField name="enqueued_at" type="string" required>
+  When the request was admitted to the queue, or when a synchronous run started. The list is ordered by it, newest first.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="started_at" type="string">
+  When the request left the queue and started. Absent while it has not, and on a request that ended before it started.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="completed_at" type="string">
+  When the request reached `COMPLETED`. Absent while it has not.
+
+  date-time
+</ResponseField>
+
+<ResponseField name="recovery_url" type="string">
+  Where to ask what can still be fetched for this request, without running or charging for anything. Absent while result recovery is not enabled, and on a synchronous run.
+</ResponseField>
+
+<ResponseField name="asset_save_status" type="RouterAssetSaveStatus" required>
+  Where the save of this request's outputs stands. Always present here: `not_applicable` on a request sent without `persist_outputs: true`. It stays readable after the stored result has aged out.
+
+  Type: [`RouterAssetSaveStatus`](#routerassetsavestatus)
+</ResponseField>
+
+<ResponseField name="persist_outputs" type="boolean" required>
+  Whether the request was sent with `persist_outputs: true`. Always `true` when `scope` is `saved`.
+</ResponseField>
+
+<ResponseField name="submit_request_id" type="string">
+  The `X-Comfy-Request-Id` of the call that created this request. It is not the `request_id` the request's URLs use. Absent when it was not recorded.
+</ResponseField>
+
+<ResponseField name="credits_used" type="string">
+  What this request cost, in Comfy credits: the same figure, in the same format, as the `X-Comfy-Credits-Used` header on its status read. It is a price, not a settled ledger entry. Present only on a request that succeeded and whose cost is known. When it is absent the cost is not known; absence never means the request was not charged.
+</ResponseField>
+
+<ResponseField name="asset_save_error_type" type="RouterErrorType">
+  Why a synchronous run's save is `failed` or `partial`, with the same meaning as on the status read.
+
+  Type: [`RouterErrorType`](#routererrortype)
+</ResponseField>
+
+<ResponseField name="failure_stage" type="string">
+  Where the failure `asset_save_error_type` names happened, with the same meaning as on the status read.
+</ResponseField>
+
+<ResponseField name="asset_outputs" type="array of RouterAssetOutput">
+  One entry per generated output, with the same meaning as on the status read: absent, or empty, while `asset_save_status` is `pending`.
+
+  Type: array of [`RouterAssetOutput`](#routerassetoutput)
+</ResponseField>
+
+<ResponseField name="assets" type="array of RouterAsset">
+  The ids of the assets this request saved, with the same meaning as on the status read.
+
+  Type: array of [`RouterAsset`](#routerasset)
+</ResponseField>
 
 ### RouterQueueStatus
 
@@ -1458,7 +2994,7 @@ Type: `string`
 
 ### RouterQueueStatusFields
 
-The half of `RouterQueueStatusResponse` that is not the URL block: one queued request's identity, its current state, and - when that state is terminal and the run did not succeed - the coarse bucket saying why.
+The half of `RouterQueueStatusResponse` that is not the URL block: one queued request's identity, its current state, and - when that state is terminal and the run did not succeed - the coarse bucket saying why, plus, for an `invalid_input` or `content_policy_violation` failure, the sanitized reason when there is one.
 
 **Fields**
 
@@ -1484,6 +3020,50 @@ The half of `RouterQueueStatusResponse` that is not the URL block: one queued re
   Present only on a `COMPLETED` request that did not succeed, carrying the same coarse bucket the result read puts on `X-Comfy-Error-Type` when it returns that failure. It is what distinguishes a terminal request that succeeded from one that failed or was cancelled - there is no separate terminal status for either - and it is absent on success rather than null, so branch on its presence.
 
   Type: [`RouterErrorType`](#routererrortype)
+</ResponseField>
+
+<ResponseField name="upstream_detail" type="string">
+  Present only on a `COMPLETED` request whose `error_type` is `invalid_input` or `content_policy_violation` and that stored a reason: the same bounded, sanitized reason the result read answers in `RouterErrorResponse.upstream_detail`, and the same one the synchronous route answers for the same failure. It is answered on every read while the request is retained, except that a request from a zero-data-retention workspace drops it after its first collect. Absent, not null, on every other request, including success, every other bucket and a refusal that stored no reason, so branch on its presence. Provider-authored (or Router's own one-sentence reason for a refusal it raised before dispatch), length-capped at 200 characters and stripped of URLs, hostnames, emails, tokens and id-shaped values; never the raw provider body, and a human-readable hint rather than a machine-parsed value - branch on `error_type` instead.
+</ResponseField>
+
+<ResponseField name="asset_save_status" type="RouterAssetSaveStatus">
+  Present only on a request admitted with `persist_outputs: true`; absent, not null, on every other request, which asked for no save and has nothing to report here. It and `asset_outputs`/`assets` stay readable for a request whose stored result has since aged out - including one the collect route now answers `410 result_expired` - so a save's outcome remains visible here after the generated output itself is gone from Comfy. A caller that no longer holds the `request_id` rediscovers it from the history list, `GET /v2/models/requests`, which lists every request sent with `persist_outputs: true` with these same fields. A save that is `failed` or `partial` never changes this request's own `status` or `error_type`, the charge, or the stored result.
+
+  Type: [`RouterAssetSaveStatus`](#routerassetsavestatus)
+</ResponseField>
+
+<ResponseField name="asset_save_error_type" type="RouterErrorType">
+  Present only on a synchronous run whose `asset_save_status` is `failed` or `partial`, and then `persist_outputs_save_failed`. It is the save's failure and never the run's: `status` stays `COMPLETED` and `error_type` stays absent. Do not run the request again to retry the save, because that starts and charges a new generation. A queued request reports a failed save through `asset_save_status` and `asset_outputs` alone.
+
+  Type: [`RouterErrorType`](#routererrortype)
+</ResponseField>
+
+<ResponseField name="failure_stage" type="string">
+  Where the failure `asset_save_error_type` names happened. Present only alongside it, and `save` today. A client must tolerate a value it does not recognise.
+</ResponseField>
+
+<ResponseField name="asset_outputs" type="array of RouterAssetOutput">
+  Present only alongside `asset_save_status`, and only once the save has looked at the output document - absent, or empty, while `asset_save_status` is `pending`. One entry per generated output, naming whether that output was saved and, when it was not, a Router-authored reason. Carries the same outputs as `assets` plus that reason.
+
+  Type: array of [`RouterAssetOutput`](#routerassetoutput)
+</ResponseField>
+
+<ResponseField name="assets" type="array of RouterAsset">
+  Present only alongside `asset_save_status`. One entry for every output `asset_outputs` reports `saved`, in the same order, naming only the asset id - a convenience for a caller that needs no more than the ids of what was saved. A caller that also needs to know about an output that was not saved reads `asset_outputs` instead.
+
+  Type: array of [`RouterAsset`](#routerasset)
+</ResponseField>
+
+<ResponseField name="lifecycle" type="RouterGenerationLifecycle">
+  When each step of this generation was recorded. Present only on the status read, and only where it is enabled for the caller's workspace; absent, not null, everywhere else.
+
+  Type: [`RouterGenerationLifecycle`](#routergenerationlifecycle)
+</ResponseField>
+
+<ResponseField name="answers" type="RouterGenerationAnswers">
+  Direct answers to what a caller asks about a generation: is it still running, can the result be fetched, is it safe to submit again, and was it charged. Present exactly when `lifecycle` is.
+
+  Type: [`RouterGenerationAnswers`](#routergenerationanswers)
 </ResponseField>
 
 ### RouterQueueStatusResponse
@@ -1522,6 +3102,12 @@ The half of `RouterQueueSubmitResponse` that is not the URL block: the new reque
   The pre-flight cost estimate for this request, present on a fresh admission when the cost estimate is enabled for the caller. It quotes the provider leg this request was pinned to (the queue has no fallback loop, so `fallback_provider` never changes the leg that runs). When no figure can be given it is still present, with `source: unknown`; the submission never fails because of the estimate. Omitted on an idempotent replay (`Idempotent-Replayed: true`), because the original quote is not stored. It is an estimate, not the final charge, and not a price lock: the run is charged at the rates in force when it is rated, and the settled charge in your workspace's usage and billing records is final.
 
   Type: [`RouterCostEstimate`](#routercostestimate)
+</ResponseField>
+
+<ResponseField name="warnings" type="array of RouterWarning">
+  Non-blocking notes about how the inputs of this request combine. Omitted when there are none, or when the check is off. The request is queued either way.
+
+  Type: array of [`RouterWarning`](#routerwarning)
 </ResponseField>
 
 ### RouterQueueSubmitResponse
@@ -1647,4 +3233,22 @@ The `422` validation error body. Read `X-Comfy-Error-Type` for its category.
   Every validation failure found on the request, one entry per offending field.
 
   Type: array of [`RouterValidationErrorDetail`](#routervalidationerrordetail)
+</ResponseField>
+
+### RouterWarning
+
+A non-blocking note about a request that was accepted. It never changes the response status, and it never repeats a value the request sent.
+
+**Fields**
+
+<ResponseField name="code" type="string" required>
+  A stable reason code, such as `setting_conflict`, `inputs_conflict` or `too_few_items`. New codes can be added, so treat an unknown one as a generic warning.
+</ResponseField>
+
+<ResponseField name="field" type="string" required>
+  The request field the note is about, as a path such as `body.duration`.
+</ResponseField>
+
+<ResponseField name="message" type="string" required>
+  A human-readable explanation. Do not parse it.
 </ResponseField>

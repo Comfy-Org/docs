@@ -1,0 +1,294 @@
+---
+title: "Использовать Muse Video 2.0 с Comfy Router"
+description: "Вызов meta/muse-video-2.0 через Comfy Router: эндпоинт, форма запроса и ответ, который возвращает Router."
+sidebarTitle: "Muse Video 2.0"
+translationSourceHash: 626e356d
+translationFrom: development/comfy-router/models/meta/muse-video-2-0/code.mdx
+translationBlockHashes:
+  "_intro": 673c4793
+  "Quick start": 6be07018
+  "Schema": 80673def
+  "Examples": 48455a20
+---
+
+{/* СГЕНЕРИРОВАННЫЙ ФАЙЛ. Создан из router-schemas/meta/muse-video-2.0.json командой `pnpm code-pages:gen`. */}
+
+import RouterCodeFooter from "/snippets/ru/comfy-router/model-code-footer.mdx";
+
+Справочник по API для `meta/muse-video-2.0`, предоставляемой Comfy Router от Meta.
+
+**Вход:** Текст, Изображение, Видео, Аудио · **Выход:** Видео + Аудио
+
+<Warning>
+Эта модель работает только через очередь. Отправьте запрос на `POST https://api.comfy.org/v2/models/meta/muse-video-2.0/requests` и опрашивайте результат, как показано во фрагментах ниже. Синхронный маршрут (`POST /v2/models/meta/muse-video-2.0`) возвращает `403` / `not_enabled`. [Доставка через очередь](/ru/development/comfy-router/queue) описывает статус, отмену и получение результатов.
+</Warning>
+
+## Быстрый старт
+
+Создайте ключ в [вашем рабочем пространстве Comfy](https://platform.comfy.org/profile/api-keys?onboarding=router) и экспортируйте его как `COMFY_API_KEY`. Фрагменты кода на Python и TypeScript используют Comfy SDK (`pip install comfy-sdk` и `npm install @comfyorg/sdk`); фрагмент cURL выполняет тот же вызов через обычный HTTP.
+
+**ID модели:** `meta/muse-video-2.0`
+
+**Эндпоинт:** `POST https://api.comfy.org/v2/models/meta/muse-video-2.0/requests`
+
+Router возвращает `201` с `request_id`, как только запуск принят, а результат можно получить, когда он будет готов, из этого процесса или из другого.
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# Читает COMFY_API_KEY из переменных окружения.
+# Каждый вызов submit() создаёт собственный Idempotency-Key и переиспользует его при автоматических повторах.
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "meta/muse-video-2.0",
+            {
+                "duration": 4,
+                "prompt": "A paper boat drifts down a rain-filled street, close-up, soft light",
+            },
+        )
+        print("request_id:", handle.request_id)  # вместе с ID модели это всё, что нужно другому процессу
+
+        # Опрашивайте, пока запрос не завершится, выдерживая Retry-After, указанный сервером.
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # Собственный payload провайдера, то же значение, которое возвращает models.run().
+        # Запрос, завершившийся ошибкой или отменённый, вызывает здесь типизированную ошибку Router.
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// Читает COMFY_API_KEY из переменных окружения.
+// Каждый вызов submit() создаёт собственный Idempotency-Key и переиспользует его при автоматических повторах.
+const handle = await comfy.models.submit("meta/muse-video-2.0", {
+  duration: 4,
+  prompt: "A paper boat drifts down a rain-filled street, close-up, soft light",
+});
+console.log("requestId:", handle.requestId); // вместе с ID модели это всё, что нужно другому процессу
+
+// Опрашивайте, пока запрос не завершится, выдерживая Retry-After, указанный сервером.
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// Тот же результат, который возвращает models.run(). Запрос, завершившийся ошибкой или отменённый, отклоняется здесь.
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. Отправка. Router отвечает 201 с request_id, status_url, response_url и cancel_url.
+curl https://api.comfy.org/v2/models/meta/muse-video-2.0/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"duration\": 4, \"prompt\": \"A paper boat drifts down a rain-filled street, close-up, soft light\"}"
+
+# 2. Опрашивайте, пока статус не станет COMPLETED, выдерживая Retry-After секунд, указанные в каждом ответе.
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/meta/muse-video-2.0/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. Получение. 200 с нативным выводом модели, 202 с телом статуса, пока запрос ещё выполняется.
+curl https://api.comfy.org/v2/models/meta/muse-video-2.0/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+
+## Схема
+
+### Входы
+
+<ParamField body="duration" type="integer">
+  Длительность результата в целых секундах, от 4 до 30. По умолчанию 10
+</ParamField>
+
+<ParamField body="model" type="string">
+  ID модели: muse-video-2.0. В маршруте Comfy Router он берется из пути и может быть опущен
+</ParamField>
+
+<ParamField body="previous_video" type="object">
+  Одно входное видео. Задайте ровно одно из полей video_url или video_id
+</ParamField>
+
+<ParamField body="previous_video.video_id" type="string">
+  id видео, созданного вами ранее
+</ParamField>
+
+<ParamField body="previous_video.video_url" type="string">
+  URL входного видео в формате MP4 или MOV
+</ParamField>
+
+<ParamField body="prompt" type="string" required>
+  Текстовое описание видео. Ссылайтесь на референсы как @Image1, @Video1 и @Audio1
+</ParamField>
+
+<ParamField body="ratio" type="string">
+  Соотношение сторон: 16:9, 9:16, 4:3, 3:4, 1:1 или 21:9. По умолчанию 16:9
+</ParamField>
+
+<ParamField body="reference_audios" type="object[]">
+  Референсные аудиоклипы, до 5. Каждый элемент содержит audio_url
+</ParamField>
+
+<ParamField body="reference_audios[].audio_url" type="string">
+  URL или base64 data URL входного аудиоклипа
+</ParamField>
+
+<ParamField body="reference_images" type="object[]">
+  Референсные изображения, до 20. Каждый элемент содержит image_url
+</ParamField>
+
+<ParamField body="reference_images[].image_url" type="string">
+  URL или base64 data URL входного изображения
+</ParamField>
+
+<ParamField body="reference_videos" type="object[]">
+  Референсные видео для редактирования или следования, до 5. Каждый элемент содержит video_url или video_id ранее созданного видео. Оплата за каждую секунду входного видео
+</ParamField>
+
+<ParamField body="reference_videos[].video_id" type="string">
+  id видео, созданного вами ранее
+</ParamField>
+
+<ParamField body="reference_videos[].video_url" type="string">
+  URL входного видео в формате MP4 или MOV
+</ParamField>
+
+<ParamField body="resolution" type="string">
+  Выходное разрешение. Только 720p
+</ParamField>
+
+<ParamField body="safety_identifier" type="string">
+  Стабильный идентификатор конечного пользователя, помогающий выявлять злоупотребления и противодействовать им
+</ParamField>
+
+Сгенерировано из схемы, которую Router предоставляет по `GET /v2/models/meta/muse-video-2.0/openapi.json`; это тот же документ, по которому он проверяет вызов до того, как запрос достигнет провайдера.
+
+### Выходы
+
+<ResponseField name="completed_at" type="integer">
+  Unix-метка времени (в секундах) завершения задания
+</ResponseField>
+
+<ResponseField name="created_at" type="integer">
+  Unix-метка времени (в секундах) создания задания
+</ResponseField>
+
+<ResponseField name="error" type="object">
+  Присутствует, когда статус имеет значение «Ошибка».
+</ResponseField>
+
+<ResponseField name="error.code" type="string">
+  Код ошибки, например content_policy_violation или service_overloaded
+</ResponseField>
+
+<ResponseField name="error.message" type="string">
+  Сообщение об ошибке
+</ResponseField>
+
+<ResponseField name="error.retryable" type="boolean">
+  Может ли повторная отправка запроса завершиться успешно
+</ResponseField>
+
+<ResponseField name="id" type="string">
+  id видео
+</ResponseField>
+
+<ResponseField name="model" type="string">
+  Модель, создавшая видео
+</ResponseField>
+
+<ResponseField name="object" type="string">
+  Всегда video
+</ResponseField>
+
+<ResponseField name="progress" type="integer">
+  0 до завершения задания, затем 100
+</ResponseField>
+
+<ResponseField name="prompt" type="string">
+  Промпт, использованный для видео
+</ResponseField>
+
+<ResponseField name="seconds" type="string">
+  Длительность результата в секундах
+</ResponseField>
+
+<ResponseField name="size" type="string">
+  Размер результата в виде width x height
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  queued, in_progress, completed или failed
+</ResponseField>
+
+<ResponseField name="url" type="string">
+  Подписанный URL готового MP4, который Comfy добавляет, когда status равен completed. Срок действия истекает через 12 часов
+</ResponseField>
+
+<ResponseField name="usage" type="object">
+  Тарифицируемые объемы готового видео
+</ResponseField>
+
+<ResponseField name="usage.input_images" type="integer">
+  Количество входных изображений
+</ResponseField>
+
+<ResponseField name="usage.input_video_seconds" type="number">
+  Секунды входного видео из reference_videos и previous_video
+
+  Формат: `double`
+</ResponseField>
+
+<ResponseField name="usage.output_video_seconds" type="number">
+  Секунды сгенерированного видео
+
+  Формат: `double`
+</ResponseField>
+
+## Примеры
+
+### Входы
+
+```json
+{
+  "duration": 4,
+  "prompt": "A paper boat drifts down a rain-filled street, close-up, soft light"
+}
+```
+
+### Выходы
+
+```json
+{
+  "completed_at": 1797465655,
+  "created_at": 1797465600,
+  "id": "video_abc123",
+  "model": "muse-video-2.0",
+  "object": "video",
+  "progress": 100,
+  "seconds": "4",
+  "size": "1280x720",
+  "status": "completed",
+  "url": "https://storage.googleapis.com/partner-nodes-assets/meta/user-video_abc123.mp4",
+  "usage": {
+    "input_images": 0,
+    "input_video_seconds": 0,
+    "output_video_seconds": 4
+  }
+}
+```
+
+
+<RouterCodeFooter />

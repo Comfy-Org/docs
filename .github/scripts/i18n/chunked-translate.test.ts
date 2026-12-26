@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import {
   blockHash,
   documentBlockHashes,
+  canonicalChangelogLabelOrder,
   formatChangelogDateForLang,
   getSectionSyncStatus,
+  hasChangelogDateDrift,
   localizeEnglishChangelogDate,
   mapTargetSectionsByStoredLabels,
   parseDocument,
@@ -115,10 +117,22 @@ describe("changelog date localization", () => {
     expect(formatChangelogDateForLang(2026, 3, 7, "es")).toBe("7 de marzo de 2026");
   });
 
+  test("formats Russian dates the way the ru changelog writes them", () => {
+    expect(localizeEnglishChangelogDate("November 4, 2026", "ru")).toBe(
+      "4 ноября 2026"
+    );
+    expect(localizeEnglishChangelogDate("September 30, 2025", "ru")).toBe(
+      "30 сентября 2025"
+    );
+    expect(formatChangelogDateForLang(2026, 3, 7, "ru")).toBe("7 марта 2026");
+  });
+
   test("keeps English dates for en and other locales unchanged", () => {
     expect(localizeEnglishChangelogDate("November 4, 2026", "en")).toBe("November 4, 2026");
     expect(formatChangelogDateForLang(2026, 11, 4, "zh")).toBe("2026年11月4日");
     expect(formatChangelogDateForLang(2026, 11, 4, "ko")).toBe("2026년 11월 4일");
+    expect(localizeEnglishChangelogDate("November 4, 2026", "de")).toBe("4. November 2026");
+    expect(formatChangelogDateForLang(2026, 3, 7, "de")).toBe("7. März 2026");
   });
 
   test("treats a Spanish target date as in sync", () => {
@@ -734,5 +748,50 @@ def f():
     const en = '```python\n# module name\n"""English docs"""\nvalue = 1\n```';
     const localized = '```python\n# 模块名称\n"""中文文档"""\nvalue = 1\n```';
     expect(codeBlocksMatch(en, localized)).toBe(true);
+  });
+});
+
+describe("changelog label ordering with date labels", () => {
+  test("sorts dated update labels newest first", () => {
+    const labels = [
+      "Nov 8, 2026 · Router",
+      "Nov 29, 2026 · Desktop",
+      "Nov 1, 2026 · ComfyUI",
+      "Nov 22, 2026 · Cloud",
+    ];
+    expect(canonicalChangelogLabelOrder(labels)).toEqual([
+      "Nov 29, 2026 · Desktop",
+      "Nov 22, 2026 · Cloud",
+      "Nov 8, 2026 · Router",
+      "Nov 1, 2026 · ComfyUI",
+    ]);
+  });
+
+  test("keeps semver ordering for version labels", () => {
+    expect(canonicalChangelogLabelOrder(["v0.9.0", "v0.25.1", "v0.10.0"])).toEqual([
+      "v0.25.1",
+      "v0.10.0",
+      "v0.9.0",
+    ]);
+  });
+
+  test("does not report date drift when the English description is a range", () => {
+    const en = `---\n---\n${enBlock(
+      "Nov 8, 2026 · Router",
+      "* **Neu**: x",
+      "Week of November 8 to 14, 2026"
+    )}\n`;
+    const enHashes = documentBlockHashes(parseDocument(en, "update_blocks").blocks);
+    const target = targetMdx(
+      [
+        {
+          label: "Nov 8, 2026 · Router",
+          body: "* **Neu**: x",
+          date: "Woche vom 8. bis 14. November 2026",
+        },
+      ],
+      enHashes
+    );
+    expect(hasChangelogDateDrift(en, target, "de")).toBe(false);
   });
 });
