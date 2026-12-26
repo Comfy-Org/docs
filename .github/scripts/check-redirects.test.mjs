@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -71,7 +72,7 @@ test('an unrelated wildcard match cannot cover a missing page', () => {
 test('report wildcard-to-literal overlaps and fail actual moved-page chains', () => {
   const config = { redirects: [rule('/zh-CN/:slug*', '/zh/:slug*'), rule('/zh/manage', '/zh/guide')] }
   assert.match(validate(config, files).warnings[0], /zh-CN\/manage -> \/zh\/manage/)
-  assert.match(validate(config, files, ['zh-CN/manage.md']).errors[0], /chain/)
+  assert.match(validate(config, files, ['zh-CN/manage.md'], true).errors[0], /chain/)
   config.redirects.unshift(rule('/zh-CN/manage', '/zh/guide'))
   assert.deepEqual(validate(config, files, ['zh-CN/manage.md']), { errors: [], warnings: [] })
 })
@@ -99,4 +100,55 @@ test('a spec-only summary change invalidates the previous generated URL', t => {
   assert.deepEqual(validate(config, files), { errors: [], warnings: [] })
   write('Job status')
   assert.match(validate(config, files).errors[0], /Missing generated endpoint/)
+})
+
+test('an expanded deletion-only finding warns, but a config edit fails', () => {
+  const config = { redirects: [rule('/old/:slug*', '/zh/:slug*')] }
+  const deleted = ['old/missing.mdx']
+  const result = validate(config, files, deleted)
+  assert.deepEqual(result.errors, [])
+  assert.match(result.warnings[0], /zh\/missing/)
+  assert.deepEqual(validate(config, files, deleted, true).errors, result.warnings)
+})
+
+test('Mintlify names untagged operations, first tags and punctuation', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'redirect-spec-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const source = join(dir, 'openapi.yaml')
+  writeFileSync(source, `paths:
+  /models:
+    get:
+      summary: List the model directories a model may be placed in
+  /stream:
+    get:
+      tags: ["Jobs (API)", "Other"]
+      summary: Live event stream (SSE)
+  /job:
+    get:
+      tags: []
+      summary: Find {id} now
+`)
+  const config = {
+    navigation: { openapi: { directory: 'api', source } },
+    redirects: [
+      rule('/models', '/api/list-the-model-directories-a-model-may-be-placed-in'),
+      rule('/events', '/api/jobs-api/live-event-stream-sse'),
+      rule('/find', '/api/find--now'),
+    ],
+  }
+  assert.deepEqual(validate(config, files), { errors: [], warnings: [] })
+  config.redirects.push(rule('/other', '/api/other/live-event-stream-sse'))
+  assert.match(validate(config, files).errors[0], /Missing generated endpoint/)
+})
+
+test('invalid YAML scalar errors identify the source, operation and field', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'redirect-spec-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const source = join(dir, 'openapi.yaml')
+  for (const field of ['summary: off', 'summary: 404', 'tags: [2024-01-01]']) {
+    writeFileSync(source, 'paths:\n  /job:\n    get:\n      ' + field + '\n')
+    const result = spawnSync('python3', ['.github/scripts/check-redirects-openapi.py', source], { encoding: 'utf8' })
+    assert.equal(result.status, 1)
+    assert.ok(result.stderr.includes(source + ': GET /job: ' + field.split(':')[0]))
+  }
 })

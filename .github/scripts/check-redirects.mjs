@@ -38,13 +38,30 @@ function localEndpoints(config, generated) {
     if (!source || /^https?:\/\//i.test(source)) continue
     if (config.redirects?.some(r => r.destination.startsWith(dir + '/'))) files.add(source)
   }
-  if (!files.size) return {}
+  if (!files.size) return new Map()
   const operations = JSON.parse(execFileSync('python3', [
     '.github/scripts/check-redirects-openapi.py', ...files,
   ], { encoding: 'utf8' }))
-  const slug = text => text.trim().toLowerCase().replace(/[.,!?]/g, '').replace(/\s+/g, '-')
-  return Object.fromEntries(Object.entries(operations).map(([source, rows]) =>
-    [source, new Set(rows.map(([tag, summary]) => slug(tag) + '/' + slug(summary)))]))
+  // Match @mintlify/common's prepareStringToBeValidFilename (1.0.1014).
+  const slug = text => text.replaceAll(' ', '-').replace(/\{.*?\}/g, '-')
+    .replace(/^-|-$/g, '').replace(/[{}(),.'\n/]/g, '').replaceAll('--', '-').toLowerCase()
+  const result = new Map()
+  for (const [spec, rows] of Object.entries(operations)) {
+    const names = new Set()
+    for (const [tag, summary, method, path, href] of rows) {
+      const title = summary ? slug(summary) : method + '-' + slug(path)
+      const base = [slug(tag), title].filter(Boolean).join('/')
+      for (const [dir, source] of generated) {
+        if (spec !== source) continue
+        const full = href ? '/' + href.replace(/^\//, '').replace(/\.mdx?$/, '') : dir + '/' + base
+        let name = full
+        for (let i = 1; names.has(name); i++) name = full + '-' + i
+        names.add(name)
+      }
+    }
+    result.set(spec, names)
+  }
+  return result
 }
 
 export function validate(config, files, deleted = [], configChanged = false, excluded = new Set()) {
@@ -69,17 +86,17 @@ export function validate(config, files, deleted = [], configChanged = false, exc
   }
   const redirected = path => sources.has(path) || patterns.some(pattern => matchRoute(pattern, path))
 
-  function checkTarget(source, destination) {
+  function checkTarget(source, destination, findings = errors) {
     if (/^https?:\/\//i.test(destination)) return
     const target = route(destination)
     const rule = source + ' -> ' + destination
     if (redirected(target)) {
-      errors.push('Redirect loop or chain, point directly to the final page: ' + rule)
+      findings.push('Redirect loop or chain, point directly to the final page: ' + rule)
       return
     }
     const params = target.match(/:\w+\*?/g) ?? []
     if (params.some(param => !source.split('/').includes(param))) {
-      errors.push('Unbound destination parameter: ' + rule)
+      findings.push('Unbound destination parameter: ' + rule)
       return
     }
     if (pages.has(target)) return
@@ -99,14 +116,14 @@ export function validate(config, files, deleted = [], configChanged = false, exc
     }
     for (const [dir, spec] of generated) {
       if (!target.startsWith(dir + '/')) continue
-      if (!endpoints[spec] || wildcard) warnings.push('Check generated endpoint on preview: ' + rule)
-      else if (!endpoints[spec].has(target.slice(dir.length + 1))) {
-        errors.push('Missing generated endpoint in ' + spec + ': ' + rule)
+      if (!endpoints.has(spec) || wildcard) warnings.push('Check generated endpoint on preview: ' + rule)
+      else if (!endpoints.get(spec).has(target)) {
+        findings.push('Missing generated endpoint in ' + spec + ': ' + rule)
       }
       return
     }
     if (wildcard && [...pages].some(page => matchRoute(target, page))) return
-    errors.push('Missing redirect destination in docs.json: ' + rule)
+    findings.push('Missing redirect destination in docs.json: ' + rule)
   }
 
   for (const { source, destination } of config.redirects ?? []) checkTarget(source, destination)
@@ -115,15 +132,15 @@ export function validate(config, files, deleted = [], configChanged = false, exc
   for (const file of deleted) {
     const old = '/' + file.replace(/\.mdx?$/, '')
     if (excluded.has(file) || pages.has(old) || sources.has(old)) continue
+    const findings = configChanged ? errors : warnings
     const pattern = patterns.find(path => matchRoute(path, old))
     if (pattern) {
       const rule = config.redirects.find(r => route(r.source) === pattern)
-      checkTarget(old, expand(route(rule.destination), matchRoute(pattern, old)))
+      checkTarget(old, expand(route(rule.destination), matchRoute(pattern, old)), findings)
       continue
     }
     const message = 'Missing redirect for removed page: ' + file
-    if (configChanged) errors.push(message)
-    else warnings.push(message)
+    findings.push(message)
   }
   return { errors, warnings }
 }
