@@ -47,19 +47,22 @@ function localEndpoints(config, generated) {
     .replace(/^-|-$/g, '').replace(/[{}(),.'\n/]/g, '').replaceAll('--', '-').toLowerCase()
   const result = new Map()
   for (const [spec, rows] of Object.entries(operations)) {
-    const names = new Set()
-    for (const [tag, summary, method, path, href] of rows) {
-      const title = summary ? slug(summary) : method + '-' + slug(path)
-      const base = [slug(tag), title].filter(Boolean).join('/')
-      for (const [dir, source] of generated) {
-        if (spec !== source) continue
+    const endpoints = new Set()
+    for (const [dir, source] of generated) {
+      if (spec !== source) continue
+      // Each mount allocates its own suffixes, even for shared absolute hrefs.
+      const names = new Set()
+      for (const [tag, summary, method, path, href] of rows) {
+        const title = summary ? slug(summary) : method + '-' + slug(path)
+        const base = [slug(tag), title].filter(Boolean).join('/')
         const full = href ? '/' + href.replace(/^\//, '').replace(/\.mdx?$/, '') : dir + '/' + base
         let name = full
         for (let i = 1; names.has(name); i++) name = full + '-' + i
         names.add(name)
+        endpoints.add(name)
       }
     }
-    result.set(spec, names)
+    result.set(spec, endpoints)
   }
   return result
 }

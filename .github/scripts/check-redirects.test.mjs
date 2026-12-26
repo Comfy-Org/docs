@@ -152,3 +152,18 @@ test('invalid YAML scalar errors identify the source, operation and field', t =>
     assert.ok(result.stderr.includes(source + ': GET /job: ' + field.split(':')[0]))
   }
 })
+
+test('custom href collisions are scoped to one OpenAPI mount', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'redirect-spec-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const source = join(dir, 'openapi.yaml')
+  const navigation = ['api', 'ja/api'].map(directory => ({ openapi: { directory, source } }))
+  const config = { navigation, redirects: [rule('/one', '/api/custom'), rule('/two', '/api/custom-1')] }
+  const operation = '    get:\n      summary: Custom\n      x-mint:\n        href: /api/custom\n'
+  writeFileSync(source, 'paths:\n  /first:\n' + operation)
+  const result = validate(config, files)
+  assert.equal(result.errors.length, 1)
+  assert.match(result.errors[0], /Missing generated endpoint.*custom-1$/)
+  writeFileSync(source, 'paths:\n  /first:\n' + operation + '  /second:\n' + operation)
+  assert.deepEqual(validate(config, files), { errors: [], warnings: [] })
+})
