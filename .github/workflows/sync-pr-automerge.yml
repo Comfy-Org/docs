@@ -8,8 +8,8 @@ name: Sync PR Auto-merge
 #
 # "Green" is decided here rather than by required checks, because most checks
 # are path-filtered and a given sync may not start them. The rule: every check
-# run on the head commit has finished, none failed, and mint-checks (no path
-# filter, so it runs on every sync) passed. provider-schemas is exempt: it
+# run on the head commit has finished, none failed, and both mint-checks and
+# check-redirects (no path filters) passed. provider-schemas is exempt: it
 # fetches live provider specs, so an upstream spec change can fail it with no
 # fault in the pull request.
 #
@@ -46,7 +46,7 @@ concurrency:
 env:
   SYNC_BRANCH: chore/sync-comfy-api-v2-spec
   SYNC_AUTHOR: cloud-code-bot
-  ANCHOR_CHECK: mint-checks
+  REQUIRED_CHECKS: mint-checks,check-redirects
   EXEMPT_CHECKS: provider-schemas
 
 jobs:
@@ -84,8 +84,20 @@ jobs:
             | select(.conclusion as $c | ["success", "neutral", "skipped"] | index($c) | not) | .name] | join(", ")' <<<"$runs")
           if [ -n "$failed" ]; then echo "::notice::Not merging #$number: $failed did not pass."; exit 0; fi
 
-          anchor=$(jq --arg n "$ANCHOR_CHECK" '[.[] | select(.name == $n and .conclusion == "success")] | length' <<<"$runs")
-          if [ "$anchor" -eq 0 ]; then echo "$ANCHOR_CHECK has not passed on $sha yet; waiting."; exit 0; fi
+          for check in ${REQUIRED_CHECKS//,/ }; do
+            if ! jq -e --arg name "$check" 'any(.[]; .name == $name and .conclusion == "success")' <<<"$runs" >/dev/null; then
+              echo "$check has not passed on $sha yet; waiting."
+              exit 0
+            fi
+          done
+
+          # A previously green spec sync may predate aliases added on main.
+          # Do not merge it until the branch incorporates main and CI runs again.
+          comparison=$(gh api "repos/$GH_REPO/compare/main...$sha" --jq '.status')
+          if [ "$comparison" != "ahead" ]; then
+            echo "::notice::Sync #$number must be updated against main before auto-merge ($comparison)."
+            exit 0
+          fi
 
           # --match-head-commit refuses the merge if the bot pushed again since the checks above ran.
           gh pr merge "$number" --squash --match-head-commit "$sha"
