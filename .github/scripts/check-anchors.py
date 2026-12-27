@@ -150,10 +150,9 @@ def collect_anchors(path: str, root: str) -> set:
                 heading_text = hm.group(2).strip()
                 em = EXPLICIT_ANCHOR_RE.search(heading_text)
                 if em:
+                    # A heading with an explicit {#id} renders only that id;
+                    # its localized text slug is not reachable on the page.
                     anchors.add(em.group(1))
-                    pre = heading_text[:em.start()].strip()
-                    if pre:
-                        anchors.add(slugify(pre))
                 else:
                     anchors.add(slugify(heading_text))
 
