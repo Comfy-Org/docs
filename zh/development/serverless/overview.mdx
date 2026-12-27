@@ -3,7 +3,7 @@ title: "管理 Comfy Cloud 部署与 Build 版本"
 sidebarTitle: "管理部署"
 description: "将 Build 版本发布到 Comfy Cloud 部署，更改其 GPU 和 worker，从你的应用中调用该部署，并在浏览器或 comfy-cli 中停止或删除它。"
 icon: "cloud-arrow-up"
-translationSourceHash: 1f182485
+translationSourceHash: 3b52fc57
 translationFrom: development/serverless/overview.mdx
 translationBlockHashes:
   "_intro": 0f953cda
@@ -15,7 +15,7 @@ translationBlockHashes:
   "Scale the workers": b766f67e
   "Stop and start a deployment": dbcec5d8
   "Call your deployment from your application": da751c87
-  "Add a model to a running deployment": 3a5fcf9f
+  "Add a model to a running deployment": 802627d8
   "Use workspace library models in API requests": 78954447
   "Monitor a deployment": 5e55ec73
   "Clean up": 7f33ef62
@@ -442,7 +442,7 @@ GPU 决定工作流可获得的 VRAM 容量，以及每个 worker 每小时的�
         -d "{\"kind\": \"model\", \"filename\": \"$FILE\", \"sizeBytes\": $SIZE, \"sha256\": \"$SHA256\"}"
       ```
 
-      响应包含上传的 `blobId`、`uploadUrl` 和 `expiresAt`，即链接失效的时间：
+      对于新上传，响应包含 `blobId`、`uploadUrl` 和链接失效时间 `expiresAt`：
 
       ```json
       {
@@ -452,9 +452,11 @@ GPU 决定工作流可获得的 VRAM 容量，以及每个 worker 每小时的�
         "expiresAt": "2026-11-23T20:15:00Z"
       }
       ```
+
+      Builder 会尝试复用同一工作区内已上传的文件，即使文件名不同。先检查 `deduplicated`。如果为 `true`，响应不含 `uploadUrl`；跳过上传步骤，直接用返回的 `blobId` 将模型添加到部署。要强制重新上传，请在请求中加入 `"reuse": false`。
     </Step>
     <Step title="上传文件">
-      在 `expiresAt` 之前，将文件 PUT 到 `uploadUrl`。该链接只接受大小与声明一致的请求体，并且需要 `x-goog-if-generation-match: 0` 请求头：
+      如果 `deduplicated` 为 `false`，请在 `expiresAt` 之前将文件 PUT 到 `uploadUrl`。该链接只接受大小与声明一致的请求体，并且需要 `x-goog-if-generation-match: 0` 请求头：
 
       ```bash
       curl -sS -X PUT "<uploadUrl>" \
@@ -507,7 +509,7 @@ GPU 决定工作流可获得的 VRAM 容量，以及每个 worker 每小时的�
 
   如果你没有收到添加请求的响应，请再次发送相同的添加请求。当文件显示为 `adding` 时，相同的上传内容、文件夹和名称会返回相同的条目。
 
-  **分片上传大文件。** 对于大文件，请按分片请求上传，这样即使链接过期或连接中断，也不会重新上传整个文件。在上传请求中添加 `"parts": true`。此时响应会包含一个 `parts` 列表，而不是单个 `uploadUrl`。文件最多拆分为 32 个分片，每片至少 64 MiB，文件最大可达 128 GiB。
+  **分片上传大文件。** 在请求中添加 `"parts": true`，避免链接过期或连接中断后从头上传整个文件。先检查 `deduplicated`。如果为 `true`，响应不含 `parts` 或 `uploadUrl`；跳过下列所有步骤（包括 `/complete`），直接用 `blobId` 添加模型。否则，响应会返回 `parts` 列表，而不是单个 `uploadUrl`。文件最大可达 128 GiB，最多拆成 32 个分片（小于 128 MiB 时只有一个分片）。
 
   1. 将每个分片的字节从文件中的 `offsetBytes` 开始、共 `sizeBytes` 字节，PUT 到该分片的 `uploadUrl`，并使用相同的 `x-goog-if-generation-match: 0` 请求头。
   2. 如果在所有分片上传完成之前链接过期，请发送 `POST https://platformapi.comfy.org/builder/v1/blobs/<blobId>/parts`，以获取尚未存储分片的新链接。
