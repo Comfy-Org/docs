@@ -236,7 +236,7 @@ Configure a dedicated cheap judge model via `REVIEW_API_KEY` / `REVIEW_API_BASE_
 
 See [Request a new language](#adding-a-new-language) above — please open an issue rather than adding a language in a PR yourself.
 
-Maintainers: add one entry under `languages` in `.github/scripts/i18n/translation-config.json` (`code`, `name`, `dir`, `snippets_dir`). Path exclusion, link localization, and English-file scanning are derived automatically by `i18n-config.mjs` in the same folder — no per-language edits in translate scripts when adding a locale. Then add navigation in `docs.json` (see [Mintlify Localization](https://mintlify.com/docs/navigation/localization)), and batch-translate:
+Maintainers: add one entry under `languages` in `.github/scripts/i18n/translation-config.json` (`code`, `name`, `dir`, `snippets_dir`). Path exclusion, link localization, and English-file scanning are derived automatically by `i18n-config.mjs` in the same folder — no per-language edits in translate scripts when adding a locale. Then add navigation in `docs.json` (see [Mintlify Localization](https://mintlify.com/docs/navigation)), and batch-translate:
 
 ```bash
 npm run glossary:sync -- --lang fr        # build the terminology glossary for the new locale

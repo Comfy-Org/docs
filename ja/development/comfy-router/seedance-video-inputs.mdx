@@ -1,0 +1,228 @@
+---
+title: "Comfy Router での Seedance ビデオ入力"
+sidebarTitle: "Seedance ビデオ入力"
+description: "Comfy Router 経由で Seedance 2.0 と 2.5 に最初のフレーム、参照画像、ビデオ、オーディオを送信：コンテンツのロール、制限、編集・延長タスク。"
+translationSourceHash: 68518aa3
+translationFrom: development/comfy-router/seedance-video-inputs.mdx
+translationBlockHashes:
+  "_intro": a8a95dd8
+  "Content items": 81680873
+  "How the roles select the operation": c0618315
+  "Limits": 8dab5a76
+  "Edit or extend a reference video": 7bd0e64c
+  "Run on an alternate provider": ecb58a88
+  "Examples": a11831ab
+---
+
+
+Seedance 2.0 および 2.5 は、先頭フレームからビデオを開始したり、参照画像・ビデオ・オーディオに従ったり、既存のクリップを編集・延長したりできます。Comfy Router では、すべての入力はリクエストの `content` 配列内の項目であり、それらの項目に設定されたロールによって実行される操作が決まります。このページでは、ロール、各 Seedance バージョンの制限、参照ビデオの編集と延長、および各操作の例を 1 つずつ説明します。
+
+このページは次のモデル ID に適用されます。
+
+| バージョン | モデル ID |
+| --- | --- |
+| Seedance 2.5 | `byteplus/dreamina-seedance-2-5-260628` |
+| Seedance 2.5 Flash | `byteplus/dreamina-seedance-2-5-flash-261115` |
+| Seedance 2.6 | `byteplus/dreamina-seedance-2-6-261215` |
+| Seedance 2.6 Flash | `byteplus/dreamina-seedance-2-6-flash-261215` |
+| Seedance 2.0 | `byteplus/dreamina-seedance-2-0-260128`, `byteplus/dreamina-seedance-2-0-fast-260128`, `byteplus/dreamina-seedance-2-0-mini` |
+
+各モデルの完全なリクエストスキーマは、[Seedance 2.5](/ja/development/comfy-router/models/byteplus/dreamina-seedance-2-5-260628/code) や [Seedance 2.0](/ja/development/comfy-router/models/byteplus/dreamina-seedance-2-0-260128/code) など、そのモデルページにあります。
+
+## コンテンツ項目
+
+`content` の各項目には `type` があり、各メディア項目には `role` があります。Seedance リクエストでは、次の項目を受け付けます：
+
+| `type` | `role` | 内容 |
+| --- | --- | --- |
+| `text` | なし | プロンプト。項目の `text` フィールドに指定します。 |
+| `image_url` | `first_frame` | ビデオの開始フレームとなる画像。`role` のない `image_url` 項目も最初のフレームとして扱われます。 |
+| `image_url` | `last_frame` | ビデオの終了フレームとなる画像。 |
+| `image_url` | `reference_image` | キャラクターや商品など、ビデオを誘導する画像。 |
+| `video_url` | `reference_video` | ビデオを誘導するクリップ、または編集や延長の対象となるクリップ。 |
+| `audio_url` | `reference_audio` | ビデオを誘導するオーディオ。 |
+
+各メディア項目は、そのタイプ名のオブジェクト内にある `url` フィールドにリンクを設定します。例：`{"type": "image_url", "image_url": {"url": "https://example.com/fox.png"}, "role": "first_frame"}`。
+
+- 画像の `url` は、公開 URL または `data:image/<format>;base64,<content>` 文字列です。
+- ビデオの `url` は、MP4 または MOV ファイルの公開 URL です。
+- オーディオの `url` は、WAV または MP3 ファイルの公開 URL、または `data:audio/<format>;base64,<content>` 文字列です。
+
+リクエストスキーマは、ビデオやオーディオ入力を受け付けない Seedance 1.0 を含む、すべての Seedance モデルで共有されています。別の Seedance モデルにビデオやオーディオを送る前に、`GET https://api.comfy.org/v2/models/{provider}/{model}/openapi.json` で取得できるスキーマの `x-comfy-router-input-modalities` フィールドを確認してください。このページのモデルでは、`text`、`image`、`video`、`audio` が一覧に含まれています。
+
+## ロールが操作を選択する方法
+
+リクエストには operation フィールドがありません。メディア項目のロールが Seedance の動作を決定します。
+
+- **テキストから動画へ**: `text` 項目のみ。
+- **画像から動画へ**: `text` 項目と 1 つの `first_frame` 画像。
+- **先頭と末尾のフレーム**: `text` 項目、1 つの `first_frame` 画像、および 1 つの `last_frame` 画像。
+- **参照から動画**: `text` 項目と任意の `reference_image`、`reference_video`、または `reference_audio` 項目。
+- **編集または延長**: `text` 項目、`reference_video` 項目、および `edit` または `extend` に設定された `omni_reference_task_type`（Seedance 2.5 および 2.5 Flash のみ）。詳細は[参照ビデオの編集または延長](#参照ビデオを編集または延長する)を参照してください。
+
+BytePlus がリクエストを処理する場合、課金はロールではなく `content` 内のメディアタイプに基づいて行われます。`video_url` 項目を 1 つでも含むリクエストは動画から動画へのリクエストとして課金され、そうでない場合、`image_url` 項目を 1 つでも含むリクエストは画像から動画へのリクエストとして課金され、テキストのみのリクエストはテキストから動画へのリクエストとして課金されます。各料金は [router.comfy.org/pricing](https://router.comfy.org/pricing/) で確認できます。[Comfy Router の課金](/ja/development/comfy-router/billing) では、Router が実行を課金するタイミングを説明しています。
+
+## 制限
+
+Seedance 2.6、Seedance 2.6 Flash、Seedance 2.5、Seedance 2.5 Flash、Seedance 2.0 では、受け入れられる参照メディアの数と再生時間が異なります：
+
+| 制限 | Seedance 2.6 | Seedance 2.6 Flash | Seedance 2.5 | Seedance 2.5 Flash | Seedance 2.0、2.0 fast、2.0 mini |
+| --- | --- | --- | --- | --- | --- |
+| `reference_image` アイテム数 | 30 | 10 | 30 | 10 | 9 |
+| `reference_video` アイテム数 | 10 | 5 | 10 | 5 | 3 |
+| `duration`（秒） | 4〜30、または `-1` | 4〜30、または `-1` | 4〜30、または `-1` | 4〜30、または `-1` | 4〜15、または `-1` |
+
+Seedance 2.6 は `720p`（デフォルト）、`1080p`、または `4k` でレンダリングします。Seedance 2.6 Flash は `480p`、`720p`（デフォルト）、または `1080p` でレンダリングします。どちらにもドラフトモードはありません。`resolution` はそのモデル自身の値のいずれかを送信してください。Router はそれ以外の値を `422`（入力スキーマ）で拒否します。プロンプト内の `--resolution` または `--rs` フラグ、`draft: true`、および `draft_task` アイテムは `400` と `error_type: invalid_input` で拒否します。どちらの拒否も、リクエストが BytePlus に届く前に発生します。
+
+すべての Seedance リクエストは、`first_frame` アイテムを最大1つ、`last_frame` アイテムを最大1つ取ります。制限を超えたリクエストは拒否されます。モデルが受け入れる値の範囲外の `duration` は `422` で拒否され、`detail` エントリにモデルが受け入れる値が一覧表示されます。`-1` を指定すると、モデルが長さを選択します。
+
+Seedance 2.0、2.0 fast、2.0 mini では、`reference_audio` アイテムには同じリクエスト内に少なくとも1つの画像またはビデオのアイテムが必要です。Seedance 2.5 はオーディオのみをメディアとして受け入れます。
+
+Seedance 2.5 と Seedance 2.5 Flash では、画像から動画へ、または最初と最後のフレームのリクエストは、アスペクト比を最初のフレームから取ります。`ratio` を省略するか、`adaptive` を送信します。Router は、`16:9` のような具体的な比率を、リクエストが BytePlus に届く前に `400` と `error_type: invalid_input` で拒否するため、その拒否は課金されません。特定の比率を得るには、最初のフレームをその比率にクロップします。Seedance 2.0 はこれらのモードで具体的な `ratio` を受け入れ、テキストから動画へおよび参照から動画のリクエストは送信した `ratio` を保持します。
+
+## 参照ビデオを編集または延長する
+
+Seedance 2.5 および 2.5 Flash では、`omni_reference_task_type` が参照メディアを使ってモデルに何をさせるかを指定します。
+
+- **`reference`**: 参照画像、ビデオ、オーディオに導かれて、送信した `duration` の新しいビデオを作成します。
+- **`edit`**: `reference_video` クリップを変更します。出力はクリップ自体の長さとアスペクト比を維持するため、`"duration": -1` を送信し、`ratio` は省略します（または `adaptive` を送信します）。Router は、別の `duration` や具体的な `ratio` を送る編集を、リクエストが BytePlus に届く前に `400` と `error_type: invalid_input` で拒否します。
+- **`extend`**: `reference_video` クリップを延長します。出力は送信した `duration` の新しいセグメントのみで、アスペクト比はクリップに従います。
+
+タスクが分かっている場合は、このフィールドを設定してください。BytePlus は送信時に明示的な値を確認するため、リクエストに合わない値は生成が始まる前に失敗し、課金されません。このフィールドを省略すると、モデルはプロンプトと参照メディアからタスクを選択します。モデルの選択と競合する設定（たとえば、編集と解釈されるリクエストに `duration` を付けること）は、生成が始まってから初めて解決され、その生成は課金されます。
+
+## 代替プロバイダーで実行する
+
+Router は Seedance 2.5 と Seedance 2.0 を他のプロバイダーでも提供できます。モデルのスキーマは、代替プロバイダーを `x-comfy-router-alt-providers` フィールドに一覧表示します。Seedance 2.5 は `fal`、`higgsfield`、`runware`、`wavespeed` を一覧表示し、`byteplus/dreamina-seedance-2-0-260128` は同じ 4 つと `pika` を一覧表示します。Seedance 2.5 Flash、2.0 fast、2.0 mini は代替プロバイダーを一覧表示しません。リクエストが代替レッグに到達する方法は 2 つあります：
+
+- **フォールバック（同期ルートのみ）。** 最初の試行が、リクエストに起因しない理由で失敗した場合、Router は代替レッグで 1 回再試行します。レスポンスには `X-Comfy-Router-Fallback-Provider` ヘッダーが付与され、その値はプロバイダー名、または Router がプロバイダーを選択した場合は `comfy` です。これをオフにするには、URL に `?fallback_provider=false` を追加します。キュー中のルートにはフォールバックはありません。
+- **`model_provider`（両方のルート）。** URL に `?model_provider=fal`（または別のプロバイダー名）を追加すると、そのレッグにリクエストが送信されます。
+
+代替レッグは同じネイティブリクエストボディを扱いますが、Router がそのプロバイダー向けに変換します：
+
+- プロバイダーにはタスクタイプが渡されないため、Router は `omni_reference_task_type` を削除し、プロバイダーはそのフィールドを省略した場合と同じようにタスクを選択します。
+- Router は、プロバイダーに相当するものが存在しないフィールドを削除します。
+- Seedance 2.5 の Draft リクエスト（`draft: true`、または `draft_task` 項目）は拒否され、`4k` を要求する Seedance 2.5 リクエストも同様に拒否されます。どちらも BytePlus でのみ実行されます。
+- 上記の 2.5 の比率および編集に関する拒否は、BytePlus でのみ適用されます。
+- レッグは、処理できないリクエストを拒否します。たとえば、`fal` レッグは、フレーム画像と参照メディアを混在させたリクエストを拒否します。fal はこれらを別々の操作として処理するためです。
+- `asset://` のメディア URL を含むリクエストは、`model_provider` を使用すると拒否され、フォールバックされることはありません。代わりに、メディアを `https://` URL または `data:` 文字列として送信してください。
+
+Router は削除したすべてのフィールドと理由を `X-Comfy-Router-Dropped-Params` ヘッダーに一覧表示します。このヘッダーには、JSON でエンコードされた文字列の配列が 1 つ格納されるため、JSON パーサーでデコードしてください。このヘッダーは、成功した同期レスポンスと、キュー中の送信に対する `201` レスポンスに含まれ、ステータスまたは結果のレスポンスには含まれません。別のプロバイダーで処理された呼び出しは、そのプロバイダー独自の料金で課金される場合があります。
+
+## 例
+
+各例は Seedance 2.5 のリクエストをキューに入れます。Router は `201` と `request_id` を返します。結果のポーリングと取得は[ビデオをキューに入れる](/ja/development/comfy-router/quickstart#ビデオをキューに入れる)を参照してください。代わりに 1 回の呼び出しで結果を待つには、同じボディを `POST https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628` に送信します。各実行はクレジットを消費します。価格は [router.comfy.org/pricing](https://router.comfy.org/pricing/) に記載されています。
+
+取得した結果は完了した BytePlus タスクドキュメントで、ビデオのダウンロード URL は `content.video_url` にあります。リンクは最大 24 時間有効なので、ビデオをダウンロードしてください。抜粋:
+
+```json
+{
+  "id": "...",
+  "status": "succeeded",
+  "content": {
+    "video_url": "https://..."
+  },
+  "resolution": "720p",
+  "duration": 5
+}
+```
+
+### 最初のフレームから開始する
+
+このリクエストは 1 枚の画像をアニメーション化します。出力は最初のフレームのアスペクト比を引き継ぐため、`ratio` は省略します。
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The fox turns and runs into the trees"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/fox.png"}, "role": "first_frame"}
+    ],
+    "duration": 5,
+    "resolution": "720p"
+  }'
+```
+
+### 最初のフレームから最後のフレームへ
+
+このリクエストは `last_frame` 画像を追加するため、ビデオはその画像で終了します。
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The fox walks from the edge of the forest to the frozen lake"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/forest-edge.png"}, "role": "first_frame"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/frozen-lake.png"}, "role": "last_frame"}
+    ],
+    "duration": 5,
+    "resolution": "720p"
+  }'
+```
+
+### 参照画像から生成する
+
+このリクエストは 2 枚の参照画像をガイドとして新しいビデオを作成します。参照リクエストは送信した `ratio` を保持します。
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The character from the reference walks through a neon-lit market"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/character.png"}, "role": "reference_image"},
+      {"type": "image_url", "image_url": {"url": "https://example.com/outfit.png"}, "role": "reference_image"}
+    ],
+    "omni_reference_task_type": "reference",
+    "duration": 5,
+    "ratio": "16:9",
+    "resolution": "720p"
+  }'
+```
+
+### 参照ビデオを編集する
+
+このリクエストはクリップを変更します。出力はクリップの長さとアスペクト比を保持するため、`"duration": -1` を送信し、`ratio` は送信しません。`content.video_url` のビデオが編集後のクリップです。
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "Make the fox bright red"},
+      {"type": "video_url", "video_url": {"url": "https://example.com/fox.mp4"}, "role": "reference_video"}
+    ],
+    "omni_reference_task_type": "edit",
+    "duration": -1,
+    "resolution": "720p"
+  }'
+```
+
+### 参照ビデオを延長する
+
+このリクエストはクリップを 5 秒延長します。`content.video_url` のビデオは新しい 5 秒のセグメントのみなので、クリップの末尾に結合して完全なビデオにしてください。
+
+```bash
+curl https://api.comfy.org/v2/models/byteplus/dreamina-seedance-2-5-260628/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": [
+      {"type": "text", "text": "The fox reaches the lake and stops at the edge of the ice"},
+      {"type": "video_url", "video_url": {"url": "https://example.com/fox.mp4"}, "role": "reference_video"}
+    ],
+    "omni_reference_task_type": "extend",
+    "duration": 5,
+    "resolution": "720p"
+  }'
+```

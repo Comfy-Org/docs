@@ -69,8 +69,8 @@ paths:
           $ref: '#/components/responses/RouterRequestError'
   /v2/models/requests:
     get:
-      summary: List your queued requests that asked to save their outputs.
-      description: 'One page of the caller''s own queued requests that were submitted with `persist_outputs: true`, newest first, in the workspace the caller is acting in. Each entry carries the request''s identity, its queue state, the three URLs that address it, and where the save of its outputs stands, including the ids of the assets it saved. A request whose save is still `pending` or `saving`, or whose save `failed`, is listed too. Requests submitted without `persist_outputs: true` are never listed, and no entry carries a request''s input or its generated output. The history outlives the stored result: a request''s generated output is held for 24 hours after it completes, after which the result read answers `410 result_expired`, but the request stays listed with its `asset_save_status`, `asset_outputs` and `assets`, so this list is how a caller finds a saved request''s `request_id` and asset ids again. While saving outputs is not enabled - the same condition under which the queued submit refuses `persist_outputs=true` - this route answers `403` with `error_type: not_enabled`.'
+      summary: List your requests.
+      description: 'One page of the caller''s own requests, newest first, in the workspace the caller is acting in. `scope` chooses which. `saved`, the default, lists the requests sent with `persist_outputs: true`: queued requests and, where saving on synchronous calls is turned on, synchronous runs. `all` lists every queued request, whether or not it was sent with `persist_outputs: true`, plus those same synchronous runs. A synchronous run sent without `persist_outputs: true` is never listed. A synchronous run''s `request_id` is the `X-Comfy-Router-Request-Id` its `200` carried; it is always `COMPLETED`, and there is no result to collect or cancel for it. Each entry carries the request''s identity, its queue state, the three URLs that address it, and where the save of its outputs stands, including the ids of the assets it saved. A request whose save is still `pending` or `saving`, or whose save `failed`, is listed too. With `scope=all`, a request submitted without `persist_outputs: true` carries `persist_outputs: false` and an `asset_save_status` of `not_applicable`. No entry carries a request''s input or its generated output. The history outlives the stored result: a request''s generated output is held for 24 hours after it completes, after which the result read answers `410 result_expired`, but the request stays listed with its `asset_save_status`, `asset_outputs` and `assets`, so this list is how a caller finds a saved request''s `request_id` and asset ids again. While saving outputs is not enabled on either route, the default scope answers `403` with `error_type: not_enabled`. `scope=all` does not depend on saving, and answers the same `403` while listing every request is not enabled.'
       operationId: listRouterModelRequests
       tags:
       - Comfy Router
@@ -80,9 +80,10 @@ paths:
       parameters:
       - $ref: '#/components/parameters/RouterRequestListCursor'
       - $ref: '#/components/parameters/RouterRequestListLimit'
+      - $ref: '#/components/parameters/RouterRequestListScope'
       responses:
         '200':
-          description: OK - one page of the caller's save-enabled queued requests, newest first. `requests` is empty, not absent, when there are none.
+          description: OK - one page of the caller's requests in the chosen `scope`, newest first. `requests` is empty, not absent, when there are none.
           headers:
             X-Comfy-Request-Id:
               $ref: '#/components/headers/RouterRequestIdHeader'
@@ -193,6 +194,20 @@ paths:
               $ref: '#/components/headers/RouterProviderHeader'
             X-Comfy-Router-Dropped-Params:
               $ref: '#/components/headers/RouterDroppedParamsHeader'
+            X-Comfy-Router-Request-Id:
+              $ref: '#/components/headers/RouterTrackingIdHeader'
+            X-Comfy-Router-Asset-Save-Status:
+              $ref: '#/components/headers/RouterSyncAssetSaveStatusHeader'
+            X-Comfy-Router-Completion-Outcome:
+              $ref: '#/components/headers/RouterCompletionOutcomeHeader'
+            X-Comfy-Router-Charge-State:
+              $ref: '#/components/headers/RouterChargeStateHeader'
+            X-Comfy-Router-Retry-Submit:
+              $ref: '#/components/headers/RouterRetrySubmitHeader'
+            X-Comfy-Router-Retry-Same-Key-Billable:
+              $ref: '#/components/headers/RouterRetrySameKeyBillableHeader'
+            X-Comfy-Router-Retry-New-Key-Billable:
+              $ref: '#/components/headers/RouterRetryNewKeyBillableHeader'
             X-Comfy-Credits-Used:
               $ref: '#/components/headers/RouterCreditsUsedHeader'
             Idempotent-Replayed:
@@ -241,11 +256,11 @@ paths:
         '401':
           $ref: '#/components/responses/RouterRequestError'
         '402':
-          $ref: '#/components/responses/RouterRequestError'
+          $ref: '#/components/responses/RouterRunRefusal'
         '403':
-          $ref: '#/components/responses/RouterRequestError'
+          $ref: '#/components/responses/RouterRunRefusal'
         '404':
-          $ref: '#/components/responses/RouterRequestError'
+          $ref: '#/components/responses/RouterRunRefusal'
         '409':
           $ref: '#/components/responses/RouterIdempotencyConflict'
         '413':
@@ -484,7 +499,7 @@ paths:
         '429':
           $ref: '#/components/responses/RouterRateLimited'
         '503':
-          $ref: '#/components/responses/RouterRequestError'
+          $ref: '#/components/responses/RouterResultReadUnavailable'
         '409':
           $ref: '#/components/responses/RouterRequestError'
         '504':
@@ -494,7 +509,7 @@ paths:
   /v2/models/{provider}/{model}/requests/{request_id}/cancel:
     put:
       summary: Ask for one submitted request to be cancelled.
-      description: 'Asks Comfy to stop a request that has not finished. It is a request, not a guarantee, and the `202` says exactly that: `CANCELLATION_REQUESTED` means the ask was accepted, not that the run has stopped. A run already on the wire at a partner may complete anyway - and a partner generation that completes is charged, whether or not anyone collected it - so a caller who needs to know what actually happened reads the status endpoint afterwards, where a cancellation that took effect is `COMPLETED` carrying an `error_type` like every other terminal outcome.'
+      description: Asks Comfy to stop a submitted request. A `202 CANCELLATION_REQUESTED` acknowledges the ask. Poll the request status to learn whether it stopped.
       operationId: cancelRouterModelRequest
       tags:
       - Comfy Router
@@ -516,7 +531,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/RouterQueueCancelResponse'
         '409':
-          description: 'Conflict - `ALREADY_COMPLETED`. The request had already reached a terminal state, so there was nothing to cancel. It is terminal for the ask: retrying it will return the same answer. Whether that terminal state was a success, a failure or an earlier cancellation is not carried here - the status endpoint answers that.'
+          description: Conflict. `ALREADY_COMPLETED` means the request is terminal.
           headers:
             X-Comfy-Request-Id:
               $ref: '#/components/headers/RouterRequestIdHeader'
@@ -524,8 +539,46 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RouterQueueCancelResponse'
+        '422':
+          $ref: '#/components/responses/RouterQueueCancelInFlight'
         '400':
           $ref: '#/components/responses/RouterRequestError'
+        '401':
+          $ref: '#/components/responses/RouterRequestError'
+        '403':
+          $ref: '#/components/responses/RouterRequestError'
+        '404':
+          $ref: '#/components/responses/RouterRequestError'
+        '429':
+          $ref: '#/components/responses/RouterRateLimited'
+        '503':
+          $ref: '#/components/responses/RouterRequestError'
+        default:
+          $ref: '#/components/responses/RouterRequestError'
+  /v2/models/{provider}/{model}/requests/{request_id}/recovery:
+    get:
+      summary: Find where a finished request's result can be fetched now.
+      description: 'Tells you whether the result of a request you already submitted can still be fetched, and where. It only reads: it never runs the model again, never charges you and never restarts anything. `recovery` is the answer, `result` points at the stored result while it can be collected, and `assets` lists the outputs that were saved to your workspace, which stay available after the stored result is gone.'
+      operationId: getRouterModelRequestRecovery
+      tags:
+      - Comfy Router
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RouterProvider'
+      - $ref: '#/components/parameters/RouterModel'
+      - $ref: '#/components/parameters/RouterQueueRequestId'
+      responses:
+        '200':
+          description: 'OK - what can be recovered for the request now. A request that failed or was cancelled is also a `200`: the read worked, and `error_type` says how the request ended.'
+          headers:
+            X-Comfy-Request-Id:
+              $ref: '#/components/headers/RouterRequestIdHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RouterQueueRecoveryResponse'
         '401':
           $ref: '#/components/responses/RouterRequestError'
         '403':
@@ -554,7 +607,7 @@ paths:
       - $ref: '#/components/parameters/RouterQueueRequestId'
       responses:
         '200':
-          description: 'OK - the request''s current queue state. `status` is one of the three states; `queue_position` is present while the request is still `IN_QUEUE`; `error_type` is present only on a `COMPLETED` request that failed or was cancelled. `X-Comfy-Credits-Used` is present on a request that completed successfully once its cost is known, with the value the result collect carries. `asset_save_status`, `asset_outputs` and `assets` are present only for a request admitted with `persist_outputs: true`; they report the output save and are independent of `status`/`error_type` - a save that is `failed` or `partial` never changes whether the request itself succeeded - and this is the one read where they stay readable once the collect route has aged the stored result out to `410 result_expired`.'
+          description: 'OK - the request''s current queue state. `status` is one of the three states; `queue_position` is present while the request is still `IN_QUEUE`; `error_type` is present only on a `COMPLETED` request that failed or was cancelled. `X-Comfy-Credits-Used` is present on a request that completed successfully once its cost is known, with the value the result collect carries. `asset_save_status`, `asset_outputs` and `assets` are present only for a request admitted with `persist_outputs: true`; `asset_save_error_type` and `failure_stage` are added when a synchronous run''s save is `failed` or `partial`. They report the output save and are independent of `status`/`error_type` - a save that is `failed` or `partial` never changes whether the request itself succeeded - and this is the one read where they stay readable once the collect route has aged the stored result out to `410 result_expired`. `lifecycle` and `answers` are present only where they are enabled for the caller''s workspace.'
           headers:
             X-Comfy-Request-Id:
               $ref: '#/components/headers/RouterRequestIdHeader'
@@ -955,23 +1008,6 @@ components:
             external_id:
               type: string
               description: The custom task ID for this task, if any.
-    KlingV2Options:
-      type: object
-      description: General configuration such as callback address and watermark options.
-      properties:
-        callback_url:
-          type: string
-          description: 'Callback notification URL for task results. The server notifies when the task status changes. Ignored: comfy-api drops this field before forwarding; Comfy Router polls on your behalf.'
-        external_task_id:
-          type: string
-          description: 'Customized Task ID. Does not overwrite the system-generated task ID but can be used for queries. Must be unique within a single user account. Ignored: comfy-api drops this field before forwarding; Comfy Router polls on your behalf.'
-        watermark_info:
-          type: object
-          description: Whether to generate watermarked results simultaneously. Custom watermarks are not supported.
-          properties:
-            enabled:
-              type: boolean
-              description: true means generate watermarked result, false means do not generate. Default false.
     KlingV2Output:
       type: object
       description: A generated output. The fields present depend on `type` (video, image, audio, voice or element).
@@ -1116,7 +1152,7 @@ components:
           description: Reference ID for this input, chosen by the caller, that the prompt uses as @id. Must be unique within the task. Required for "element" and "voice".
         element_id:
           type: string
-          description: Kling element ID, when type is "element". An element is a subject (a character or an object) that already exists on Kling; this item names it and does not upload it. Kling scopes element IDs to the Kling account that created them, so an ID created on another Kling account does not resolve. Up to 7 elements per omni video request. A video character element bills at the video-input rate; comfy-api cannot tell one from the `element_id`, so the estimate can count it at the lower rate.
+          description: Kling element ID, when type is "element". An element is a subject (a character or an object) that already exists on Kling; this item names it and does not upload it. Kling scopes element IDs to the Kling account that created them, so an ID created on another Kling account does not resolve. Up to 7 elements per omni video request. A video character element bills at the video-input rate; the estimate uses the stored reference_type of the caller's own element to tell the two apart, so a body naming any other id gets no estimate. Kling 4.0 Flash (its /proxy routes and the Router id kling/kling-4.0-flash) does not resolve elements for the estimate, so a Flash body naming any element gets no estimate.
         voice_id:
           type: string
           description: 'Kling voice ID, when type is "voice": a Kling preset voice or a custom voice. Kling scopes custom voice IDs to the Kling account that created them. Up to 3 voices per omni video request. Kling 4.0 Flash (its /proxy routes and the Router id kling/kling-4.0-flash) does not accept voice items.'
@@ -1152,7 +1188,11 @@ components:
               maximum: 20
               description: Video length in seconds, 3 through 20. Required.
         options:
-          $ref: '#/components/schemas/KlingV2Options'
+          type: object
+          allOf:
+          - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
+          nullable: true
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.'
     KlingV4FlashOmniVideoRequest:
       type: object
       description: Request body for a Kling 4.0 Flash omni video generation. Up to 15 inputs in total, with at most 10 images, 5 videos (at most 1 "base_video") and 7 elements. A request with a "feature_video", a "base_video" or a video character element bills at the video-input rate. `settings.resolution` is required, and so is `settings.duration` unless `contents` holds a "base_video", so the request never falls back to Kling's own defaults.
@@ -1201,7 +1241,11 @@ components:
               maximum: 20
               description: Video length in seconds, 3 through 20. Required unless `contents` holds a "base_video", where an edit may omit it to keep the base video's length. Every call is billed from the price Kling reports for the finished task.
         options:
-          $ref: '#/components/schemas/KlingV2Options'
+          type: object
+          allOf:
+          - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
+          nullable: true
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.'
     KlingV4FlashText2VideoRequest:
       type: object
       example:
@@ -1253,7 +1297,7 @@ components:
           allOf:
           - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
           nullable: true
-          description: General configuration such as watermark options. `options.callback_url` and `options.external_task_id` are not supported; Comfy Router refuses a request that sets either inside `options`. A top-level `callback_url` or `external_task_id` is not part of this schema and is removed before the request reaches Kling. An explicit null `options` is treated as absent.
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.'
     KlingV4Image2VideoRequest:
       type: object
       description: Request body for a Kling 4.0 image-to-video generation from first, middle and last frame images. The aspect ratio follows the images. The prompt is a `contents` item of type "prompt"; a top-level `prompt` is refused rather than ignored. `settings.duration` and `settings.resolution` are required so the request never falls back to Kling's own defaults, which are the most expensive configuration.
@@ -1299,7 +1343,7 @@ components:
           allOf:
           - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
           nullable: true
-          description: General configuration such as watermark options. `options.callback_url` and `options.external_task_id` are not supported on Kling 4.0; Comfy Router refuses a request that sets either inside `options`. An explicit null `options` is treated as absent.
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.'
     KlingV4OmniVideoRequest:
       type: object
       description: Request body for a Kling 4.0 omni video generation. The prompt is a `contents` item of type "prompt"; a top-level `prompt` is refused rather than ignored. Up to 15 inputs in total, with at most 10 images, 5 videos, 7 elements and 3 voices. A request with a "feature_video", a "base_video" or a video character element bills at the video-input rate. `settings.resolution` is required, and so is `settings.duration` unless `contents` holds a "base_video", so the request never falls back to Kling's own defaults, which are the most expensive configuration.
@@ -1355,12 +1399,12 @@ components:
           allOf:
           - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
           nullable: true
-          description: General configuration such as watermark options. `options.callback_url` and `options.external_task_id` are not supported on Kling 4.0; Comfy Router refuses a request that sets either inside `options`. An explicit null `options` is treated as absent.
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent.'
     KlingV4Text2VideoOptions:
       type: object
       additionalProperties: false
       x-go-type: KlingV2Options
-      description: General configuration such as watermark options. `options.callback_url` and `options.external_task_id` are not supported on Kling 4.0; Comfy Router refuses a request that sets either inside `options`. A top-level `callback_url` or `external_task_id` is not part of this schema and is removed before the request reaches Kling.
+      description: General configuration such as watermark options. `callback_url` and `external_task_id` are not supported. `/v2/models` refuses a request that sets either inside `options`; `/v2/native` and `/proxy` remove both before the request reaches Kling.
       properties:
         watermark_info:
           type: object
@@ -1430,7 +1474,7 @@ components:
           allOf:
           - $ref: '#/components/schemas/KlingV4Text2VideoOptions'
           nullable: true
-          description: General configuration such as watermark options. `options.callback_url` and `options.external_task_id` are not supported on Kling 4.0; Comfy Router refuses a request that sets either inside `options`. A top-level `callback_url` or `external_task_id` is not part of this schema and is removed before the request reaches Kling. An explicit null `options` is treated as absent, as the /proxy Kling 4.0 check and Kling do.
+          description: 'General configuration such as watermark options. `callback_url` and `external_task_id` are not supported: both are removed, at the top level and inside `options`, before the request reaches Kling. Poll by the task id in the submit response. An explicit null `options` is treated as absent, as the /proxy Kling 4.0 check and Kling do.'
     RouterAsset:
       type: object
       description: One saved output, named by the asset id it was imported as, on `RouterQueueStatusFields.assets`. A convenience over `asset_outputs`, carrying one entry for every output whose `RouterAssetOutput.status` is `saved`, in the same order.
@@ -1472,7 +1516,7 @@ components:
       example: saved
     RouterAssetSaveStatus:
       type: string
-      description: 'Where the save of a `persist_outputs` request''s generated output stands, on `RouterQueueStatusFields.asset_save_status`. `pending` - admitted, the save has not started. `saving` - started, not finished. `saved` - every output was saved. `failed` - no output was saved. `partial` - some outputs were saved and some were not; see `asset_outputs` for which and why. `not_applicable` - there was nothing to save: the run failed or was cancelled, or the workspace is under zero data retention. A save that is `failed` or `partial` never changes the request''s own `status` or `error_type`, the charge, or the stored result - a request that generated successfully stays `COMPLETED` with no `error_type` regardless of how its save ended.'
+      description: 'Where the save of a `persist_outputs` request''s generated output stands, on `RouterQueueStatusFields.asset_save_status`. `pending` - admitted, the save has not started. `saving` - started, not finished. `saved` - every output was saved. `failed` - no output was saved. `partial` - some outputs were saved and some were not; see `asset_outputs` for which and why. `not_applicable` - there was nothing to save: the run failed or was cancelled, the workspace is under zero data retention, or, on an entry of `GET /v2/models/requests`, the request was sent without `persist_outputs: true`. A save that is `failed` or `partial` never changes the request''s own `status` or `error_type`, the charge, or the stored result - a request that generated successfully stays `COMPLETED` with no `error_type` regardless of how its save ended.'
       enum:
       - pending
       - saving
@@ -1553,6 +1597,11 @@ components:
         reason:
           type: string
           description: 'Present only when `source` is `unknown`: `not_quotable` (Router cannot price this call before it runs - its price depends on what the provider reports back, or the body does not bound a billed quantity), `unpriced_model` (the rate card does not price this request), `byok` (queued submit only: the run uses your own provider key, so Comfy bills nothing for it), or `pricing_unavailable` (queued submit only: the rate card could not be read when the request was admitted; this is transient, and the run is still charged as usual). Read any other value as `not_quotable`.'
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/RouterWarning'
+          description: Non-blocking notes about how the inputs of this request combine. Omitted when there are none, or when the check is off. Set on the estimate route's own response only; a queued submit returns them beside its `estimate`.
     RouterErrorResponse:
       type: object
       description: 'Router''s request-level error body: what is returned when the request never reached the model, or failed for a reason the model itself did not report - auth, quota, an unknown model ID, or provider transport. A model-level validation failure has its own shape, `RouterValidationErrorResponse`, because flattening a FastAPI `detail[]` array into this `detail` string would destroy the per-field granularity an SDK branches on.'
@@ -1564,10 +1613,13 @@ components:
           $ref: '#/components/schemas/RouterErrorType'
         upstream_detail:
           type: string
-          description: 'A bounded, sanitized reason for an `invalid_input` rejection, or the provider''s moderation sentence for a `content_policy_violation`. On the synchronous route it is the reason the model provider gave, and it is present only when `X-Comfy-Upstream-Status` is a provider `4xx` or `2xx` and one of two things holds. Either `error_type` is `invalid_input` - i.e. the provider refused the request as malformed and said why - or `error_type` is `content_policy_violation` and the provider''s refusal is one of a fixed set of moderation sentences Router recognizes, such as `Azure MAI blocked this request through content moderation.`; Router never forwards a refusal''s free-form text. Usually that status is a `4xx`; it is a `2xx` for a provider that reports a rejected generation inside a success envelope (a BytePlus failed-task poll is HTTP `200` with the reason in its body). Router reads the reason of some providers only, so branch on its presence. It is absent on every other failure, including provider `5xx`, transport failures, other content-policy refusals and any refusal Router raised about itself, and it mirrors the `X-Comfy-Upstream-Detail` header. The queued collect (`GET /v2/models/{provider}/{model}/requests/{request_id}`) of a run that ended `invalid_input` or `content_policy_violation` carries the same reason in this field on every collect while the request is retained, and the status read carries it as `RouterQueueStatusFields.upstream_detail`. A request from a zero-data-retention workspace is the exception: its first collect deletes the reason, so a later collect or status read answers the same `error_type` (and, on the collect, `detail`) without it. Those reads send neither header. The queued collect also uses this field for Router''s own reason when Router refused the request before sending it to the provider and can state why in one sentence, which the synchronous route answers in `detail`; a refusal that names individual fields carries none.'
+          description: 'A bounded, sanitized reason for an `invalid_input` rejection, or the provider''s moderation sentence for a `content_policy_violation`. On the synchronous route it is the reason the model provider gave, and it is present only when `X-Comfy-Upstream-Status` is a provider `4xx` or `2xx` and one of two things holds. Either `error_type` is `invalid_input` - i.e. the provider refused the request as malformed and said why - or `error_type` is `content_policy_violation` and the provider''s refusal is one of a fixed set of moderation sentences Router recognizes, such as `Azure MAI blocked this request through content moderation.`. For Gemini, when Google''s refusal text is not one Router recognizes, it is a label that names Google''s reason, such as `Google finish reason: IMAGE_SAFETY.` or `Google block reason: PROHIBITED_CONTENT.`. Router never forwards a refusal''s free-form text. Usually that status is a `4xx`; it is a `2xx` for a provider that reports a rejected generation inside a success envelope (a BytePlus failed-task poll is HTTP `200` with the reason in its body). Router reads the reason of some providers only, so branch on its presence. It is absent on every other failure, including provider `5xx`, transport failures, other content-policy refusals and any refusal Router raised about itself, and it mirrors the `X-Comfy-Upstream-Detail` header. The queued collect (`GET /v2/models/{provider}/{model}/requests/{request_id}`) of a run that ended `invalid_input` or `content_policy_violation` carries the same reason in this field on every collect while the request is retained, and the status read carries it as `RouterQueueStatusFields.upstream_detail`. A request from a zero-data-retention workspace is the exception: its first collect deletes the reason, so a later collect or status read answers the same `error_type` (and, on the collect, `detail`) without it. Those reads send neither header. The queued collect also uses this field for Router''s own reason when Router refused the request before sending it to the provider and can state why in one sentence, which the synchronous route answers in `detail`; a refusal that names individual fields carries none.'
         refusal_subject:
           type: string
           description: 'Which input or output a content-policy refusal was about, as a Router-level closed vocabulary: `input`, `output`, `input_text`, `input_image`, `input_video`, `input_audio`, `output_text`, `output_image`, `output_video`, `output_audio`. The bare `input` / `output` values name the side when the provider did not name a modality. Present only when `error_type` is `content_policy_violation` and the provider named the refused subject with a machine-readable code; absent otherwise. Never provider text. Named today for BytePlus, Runway, BFL, Gemini, Veo, Vertex, xAI and Wan refusals, and for the MiniMax Router''s Nano Banana legs'' Gemini refusals; a provider whose refusal does not say which side it was about leaves it absent. A queued request''s result read names it too, except for BytePlus, whose queued refusals leave it absent. It mirrors the `X-Comfy-Refusal-Subject` header.'
+        refusal_category:
+          type: string
+          description: 'Why a content-policy refusal was raised, as a Router-level closed vocabulary: `real_person`, `copyright`, `sexual`, `violence`, `minor_safety`. Present only when `error_type` is `content_policy_violation` and the provider named the reason with a machine-readable code; absent otherwise, including for a generic refusal that names no reason. Never provider text. Named today for BytePlus (`.PrivacyInformation` is `real_person`, `.PolicyViolation` is `copyright`) and Wan (`FaceDetectionSuspect` is `real_person`, `IPInfringementSuspect` is `copyright`) refusals; `sexual`, `violence` and `minor_safety` are reserved for providers whose codes name them. Sent by the synchronous route and by a queued request''s result read, and only where the deployment enables it. When present, `detail` usually ends with one sentence naming the reason, but a more specific Router sentence can replace it, so read the reason from this field rather than from `detail`. It mirrors the `X-Comfy-Refusal-Category` header.'
         budget:
           $ref: '#/components/schemas/RouterSpendBudgetDetail'
         blocking_budgets:
@@ -1588,7 +1640,7 @@ components:
       - error_type
     RouterErrorType:
       type: string
-      description: 'Coarse, machine-readable bucket for a Router failure, mirrored on the `X-Comfy-Error-Type` response header so a caller can branch without parsing the body. The set is closed at twenty-five values: the seven request-level buckets `invalid_input`, `content_policy_violation`, `provider_error`, `provider_timeout`, `insufficient_credits`, `budget_exceeded` and `model_not_found`, plus the transport-level `unauthorized`, `forbidden`, `concurrency_limit_exceeded`, `client_disconnected`, `internal_error`, `deadline_exceeded`, `not_enabled`, `service_unavailable`, `budget_check_unavailable`, `rate_limited`, `cancelled`, `queue_timeout`, `request_not_found`, `queue_backlog_full` and `result_expired`, plus the request-level `byok_credential_rejected`, `no_output` and `persist_outputs_forbidden`. Closed describes the set as documented today, not a bound that holds forever: the set is expected to grow, which is why this is deliberately a plain string and not an `enum`, so a client must treat an unrecognised value as `internal_error` rather than switch exhaustively over the list above and break on the next addition.'
+      description: 'Coarse, machine-readable bucket for a Router failure, mirrored on the `X-Comfy-Error-Type` response header so a caller can branch without parsing the body. The set is closed at twenty-six values: the seven request-level buckets `invalid_input`, `content_policy_violation`, `provider_error`, `provider_timeout`, `insufficient_credits`, `budget_exceeded` and `model_not_found`, plus the transport-level `unauthorized`, `forbidden`, `concurrency_limit_exceeded`, `client_disconnected`, `internal_error`, `deadline_exceeded`, `not_enabled`, `service_unavailable`, `budget_check_unavailable`, `rate_limited`, `cancelled`, `queue_timeout`, `request_not_found`, `queue_backlog_full` and `result_expired`, plus the request-level `byok_credential_rejected`, `no_output`, `persist_outputs_forbidden` and `persist_outputs_save_failed`. That last one is returned only when you look a request up, as `asset_save_error_type`, never on the response to the run itself. Closed describes the set as documented today, not a bound that holds forever: the set is expected to grow, which is why this is deliberately a plain string and not an `enum`, so a client must treat an unrecognised value as `internal_error` rather than switch exhaustively over the list above and break on the next addition.'
       example: invalid_input
       x-comfy-error-types:
       - value: invalid_input
@@ -1662,10 +1714,119 @@ components:
         meaning: The provider rejected the key supplied for this call. It is returned under `401`. Check the key stored for this provider; sending the same key again will be refused the same way. An upstream `403` is the same refusal and is returned as this `401`, with the provider's own status on `X-Comfy-Upstream-Status`. This names the caller's provider key, not the caller's Comfy credential (`unauthorized`, `forbidden`) and not an outage of the provider (`provider_error`). The provider's response body is not included.
       - value: no_output
         tier: request
-        meaning: The model finished without producing the image it was asked for and named no content policy for it, so the request is retryable, and `detail` says whether a retry with the same `Idempotency-Key` runs it again. The provider answered successfully; this is returned under `502` because nothing about the request was wrong, and the same request usually succeeds. `detail` names the model's finish reason when the provider gave one. When no attempt of a synchronous request was billed, the key is released, `detail` says so, and a retry with the same key runs the request again. Otherwise retry with a new `Idempotency-Key`; a retry with the same key does not run the request again. On a queued request a resubmit with the same key can be answered with this stored failure rather than run again, so resubmit with a new key. It is distinct from `content_policy_violation`, which says a retry of the same input is pointless, and from `provider_error`, which says the provider failed. Outside the released case it says nothing about the charge.
+        meaning: The model finished without producing the image it was asked for and named no content policy for it, so the request is retryable, and `detail` says whether a retry with the same `Idempotency-Key` runs it again. The provider answered successfully; this is returned under `502` because nothing about the request was wrong, and the same request usually succeeds. `detail` names the model's finish reason when the provider gave one. When no attempt of a synchronous request was billed, the key is released, `detail` says so, and a retry with the same key runs the request again. Otherwise retry with a new `Idempotency-Key`; a retry with the same key does not run the request again. On a queued request a resubmit with the same key can be answered with this stored failure rather than run again, so resubmit with a new key. Outside the released case this bucket gives no information about the charge.
       - value: persist_outputs_forbidden
         tier: request
-        meaning: 'A queued submit asked for `persist_outputs=true` from a workspace that has zero data retention enabled. Saving an output into the workspace would keep it, so such a workspace can never use the option. It is returned under `403`, which it shares with `forbidden` and `not_enabled`: it is not a judgement about the credential and not a rollout state, and it does not clear on its own. Nothing was queued and nothing was charged. Submit again without `persist_outputs` to run the request without saving its output, or ask a workspace admin about the workspace''s retention setting.'
+        meaning: 'A request asked for `persist_outputs=true` from a workspace that has zero data retention enabled. Saving an output into the workspace would keep it, so such a workspace can never use the option. It is returned under `403`, which it shares with `forbidden` and `not_enabled`: it is not a judgement about the credential and not a rollout state, and it does not clear on its own. Nothing was run or queued and nothing was charged. Submit again without `persist_outputs` to run the request without saving its output, or ask a workspace admin about the workspace''s retention setting.'
+      - value: persist_outputs_save_failed
+        tier: request
+        meaning: 'A synchronous run sent with `persist_outputs=true` succeeded, but saving its outputs into the workspace did not finish. It is returned only when you look the request up, as `asset_save_error_type` beside an absent `error_type`, never on the run''s own response, which is a `200` with the model''s output whatever becomes of the save. It says nothing about the charge: the run is charged as usual, and saving adds nothing to that. Do not run the request again to retry the save, because that starts and charges a new generation. Download the output from the original response while its links last.'
+    RouterGenerationAnswers:
+      type: object
+      description: The questions a caller asks about one generation, answered as of this read.
+      properties:
+        still_running:
+          type: boolean
+          description: Answers "is it still going?". True until `status` is `COMPLETED`. False after a cancel, even if the provider had already started and still charges.
+        retrievable:
+          type: boolean
+          description: Answers "can I fetch the result now?". True when the result is stored and `response_url` would return it. False while the request runs, after a failure that left no result, once the result has expired or been erased (`response_url` then answers `410`), and on a synchronous run, whose result was its own response. It is read from the request's record, so in the rare case that a stored file has been lost, `response_url` can still answer `410` when this is true. `false` is not always final, even when `still_running` is false. In some cases a request that timed out, was cancelled or failed after the provider had charged for it receives its result late, within 24 hours of ending, and `false` can also be temporary while Comfy checks whether the result may be returned. This then turns true. Starting a new generation in the meantime can be charged a second time; `retry_submit` says whether submitting again would start one.
+        retry_submit:
+          $ref: '#/components/schemas/RouterGenerationRetrySubmit'
+        retry_creates_billable_generation:
+          $ref: '#/components/schemas/RouterGenerationRetryBilling'
+        charge:
+          allOf:
+          - $ref: '#/components/schemas/RouterGenerationChargeState'
+          description: Answers "was I charged?". Always present. `pending` on any request that is still running and not already `charged` or `unknown`; `unknown` on a finished one with no billing record.
+      required:
+      - still_running
+      - retrievable
+      - retry_submit
+      - retry_creates_billable_generation
+      - charge
+    RouterGenerationChargeState:
+      type: string
+      description: Whether the generation was charged. `charged` - billing accepted the charge; it is final. `not_charged` - Comfy charged nothing, which includes a run on the caller's own provider key. `pending` - not settled yet; read again later. `unknown` - the charge could not be confirmed; it may still become `charged`, so do not read it as free.
+      enum:
+      - charged
+      - not_charged
+      - pending
+      - unknown
+    RouterGenerationCompletionOutcome:
+      type: string
+      description: Answers "how did it end?". `timed_out` means the request waited in the queue past its limit; every other failure, including a provider that took too long, is `failed`. The specific reason is `error_type`.
+      enum:
+      - succeeded
+      - failed
+      - cancelled
+      - timed_out
+      x-enum-varnames:
+      - RouterGenerationCompletionOutcomeSucceeded
+      - RouterGenerationCompletionOutcomeFailed
+      - RouterGenerationCompletionOutcomeCancelled
+      - RouterGenerationCompletionOutcomeTimedOut
+    RouterGenerationLifecycle:
+      type: object
+      description: 'One independent record per step of a generation. Each field is written when that step happens and is never worked out from another, so a field that is absent means "not recorded", not "did not happen": requests made before these records existed lack some of them even though they finished.'
+      properties:
+        accepted_at:
+          type: string
+          format: date-time
+          description: Answers "did Comfy take my request, and when?" - when the request was accepted.
+        dispatched_at:
+          type: string
+          format: date-time
+          description: Answers "was it sent to the model provider?" - when Comfy last committed to calling the provider. Absent while the request waits in the queue, and on one that ended before any provider was called.
+        completed_at:
+          type: string
+          format: date-time
+          description: Answers "when did it finish?" - when the request ended, whether it succeeded or not.
+        completion_outcome:
+          $ref: '#/components/schemas/RouterGenerationCompletionOutcome'
+        stored_at:
+          type: string
+          format: date-time
+          description: Answers "did Comfy save the result?" - when the result was first stored. It does not say the result is still held; `answers.retrievable` does.
+        delivered_at:
+          type: string
+          format: date-time
+          description: Answers "was the result sent to me?" - when Comfy first finished writing the result to a caller without an error. It cannot show that the caller received it.
+        collected_at:
+          type: string
+          format: date-time
+          description: Answers "has anyone picked up the result?" - when the result was first collected from this request's `response_url`. Always absent on a synchronous run.
+        charged_at:
+          type: string
+          format: date-time
+          description: Answers "when was I charged?" - when billing accepted the charge. Present only when `charge_state` is `charged`.
+        charge_state:
+          allOf:
+          - $ref: '#/components/schemas/RouterGenerationChargeState'
+          description: What billing has recorded so far. Absent when nothing has been recorded yet; `answers.charge` turns it into an answer that is always present.
+    RouterGenerationRetryBilling:
+      type: object
+      description: Answers "would submitting again cost me another generation?", for each way to do it. True means a new generation starts and is billed like any other.
+      properties:
+        same_idempotency_key:
+          type: boolean
+          description: For the same request sent again with its original `Idempotency-Key`. Absent when `retry_submit` is `not_recorded`.
+        new_idempotency_key:
+          type: boolean
+          description: For a submission with a different `Idempotency-Key`, or with none. Always true.
+      required:
+      - new_idempotency_key
+    RouterGenerationRetrySubmit:
+      type: string
+      description: Answers "what happens if I submit again?". `same_key_replays` - sending the same request again with its original `Idempotency-Key` returns this generation; a different key, or none, starts a new one. `always_new_generation` - Comfy holds no key for this request, because none was sent or it has been released after the retention window, so any submission starts a new one. `not_recorded` - a synchronous run, whose record does not say whether it was sent with a key.
+      enum:
+      - same_key_replays
+      - always_new_generation
+      - not_recorded
+      x-enum-varnames:
+      - RouterGenerationRetrySubmitSameKeyReplays
+      - RouterGenerationRetrySubmitAlwaysNewGeneration
+      - RouterGenerationRetrySubmitNotRecorded
     RouterModelBilling:
       type: object
       description: Per-model billing facts a caller needs before invoking - not prices. Usage and cost figures never appear here.
@@ -1753,7 +1914,7 @@ components:
       - limit
     RouterModelOutput:
       type: object
-      description: 'A partner model''s native JSON output document, returned to the caller as-is. Its concrete shape is owned by the partner rather than by Comfy, so this is an open object: Router does not narrow, rename, or re-envelope the fields. It is a named component (never an inline anonymous object) because ComfyUI''s spec-driven codegen needs a class to generate. For the concrete shape one model returns, read that model''s own document at `GET /v2/models/{provider}/{model}/openapi.json`, whose `200` carries the per-model output schema when Comfy has described it.'
+      description: 'A partner model''s native JSON output document, returned to the caller as-is. Its concrete shape is owned by the partner rather than by Comfy, so this is an open object: Router does not narrow, rename, or re-envelope the fields. When Router has non-blocking notes about the request''s inputs it adds one top-level `warnings` array of `RouterWarning` objects, unless the partner''s document already has a `warnings` field, which is then left as the partner sent it. It is a named component (never an inline anonymous object) because ComfyUI''s spec-driven codegen needs a class to generate. For the concrete shape one model returns, read that model''s own document at `GET /v2/models/{provider}/{model}/openapi.json`, whose `200` carries the per-model output schema when Comfy has described it.'
       additionalProperties: true
     RouterModelRealtime:
       type: object
@@ -1864,6 +2025,21 @@ components:
       pattern: ^[a-z0-9]+([._-][a-z0-9]+)*$
       maxLength: 64
       example: bfl
+    RouterQueueCancelInFlightResponse:
+      type: object
+      properties:
+        request_id:
+          $ref: '#/components/schemas/RouterQueueRequestId'
+        status:
+          type: string
+          enum:
+          - IN_FLIGHT
+        detail:
+          type: string
+          description: Why the cancellation was refused.
+      required:
+      - request_id
+      - status
     RouterQueueCancelResponse:
       type: object
       description: The answer to a cancellation ask on the two statuses that describe a request this route resolved - the `202` and the `409`. One body shape across both rather than a success envelope plus an error envelope, because both are the same statement - what cancelling found - and a client that has to parse a different type per status code gains nothing from the split.
@@ -1877,7 +2053,7 @@ components:
       - status
     RouterQueueCancelStatus:
       type: string
-      description: What a cancellation ask found, for the two outcomes that describe a request this route actually resolved. Both are mirrored by the HTTP status, so a client may branch on either.
+      description: The state reported by a cancellation response. `CANCELLATION_REQUESTED` acknowledges the cancellation request. `ALREADY_COMPLETED` reports a terminal request.
       enum:
       - CANCELLATION_REQUESTED
       - ALREADY_COMPLETED
@@ -1887,6 +2063,85 @@ components:
       minimum: 0
       description: How many requests are ahead of this one in the queue, at the instant the response was composed. Zero means this request is at the front.
       example: 3
+    RouterQueueRecoveryAsset:
+      type: object
+      description: One output of the request that was saved to your workspace.
+      properties:
+        asset_id:
+          type: string
+          description: The id of the asset in the Cloud asset library.
+          example: a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7
+        output_index:
+          type: integer
+          description: Which generated output this is, as in `asset_outputs` on the status read.
+          example: 0
+        content_url:
+          type: string
+          description: Where to download the asset. Send the same API key you use here; the URL checks your access and redirects to a short-lived download link.
+          example: https://cloud.comfy.org/api/assets/a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7/content
+      required:
+      - asset_id
+      - output_index
+      - content_url
+    RouterQueueRecoveryResponse:
+      type: object
+      description: What can be recovered for one submitted request now, and where.
+      properties:
+        request_id:
+          $ref: '#/components/schemas/RouterQueueRequestId'
+        status:
+          $ref: '#/components/schemas/RouterQueueStatus'
+        status_url:
+          type: string
+          description: The request's status URL, the same one its submission returned.
+          example: https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/b3f1c2d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d/status
+        recovery:
+          $ref: '#/components/schemas/RouterQueueRecoveryState'
+        error_type:
+          allOf:
+          - $ref: '#/components/schemas/RouterErrorType'
+          description: 'Present only on a `COMPLETED` request that did not succeed, with the same meaning as on the status read. It can be present beside `recovery: available`: a request cancelled after the provider had already run and charged for it keeps its result.'
+        result:
+          $ref: '#/components/schemas/RouterQueueRecoveryResult'
+        assets:
+          type: array
+          description: The outputs of this request that were saved to your workspace, in output order. Absent when none was. They stay available after the stored result is gone.
+          items:
+            $ref: '#/components/schemas/RouterQueueRecoveryAsset'
+      required:
+      - request_id
+      - status
+      - status_url
+      - recovery
+    RouterQueueRecoveryResult:
+      type: object
+      description: 'Where the stored result can be collected. Present only while the collect can serve it. The stored file itself is not checked here: if it is missing, the collect answers `410` with `error_type: result_expired`.'
+      properties:
+        url:
+          type: string
+          description: The request's collect URL, the same as its `response_url`.
+          example: https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/b3f1c2d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+        expires_at:
+          type: string
+          format: date-time
+          description: The result is kept at least until this time; it can stay collectable for longer. Absent when no such time can be promised, including once it has passed, so an absent value does not mean the result is kept indefinitely.
+      required:
+      - url
+    RouterQueueRecoveryState:
+      type: string
+      description: 'What can be recovered for the request now. `in_progress` - it has not finished; keep polling its status. `available` - fetch it from `result`, `assets` or both. `awaiting_late_result` - the request ran out of time less than 24 hours ago, no late result has arrived yet and the provider may still deliver, so check again later; submitting the request again can be charged a second time. `failed` - it ended without a result to fetch, and `error_type` says why; a late result that arrived but can no longer be fetched also reads `failed`. In rare cases a request that was charged receives its result shortly after it ended, and then reads `available`. If the request may have been charged, check again before submitting it again: a new submission can be charged a second time. `expired` - it succeeded, but its result is no longer held and no output was saved.'
+      enum:
+      - in_progress
+      - available
+      - awaiting_late_result
+      - failed
+      - expired
+      x-enum-varnames:
+      - RouterQueueRecoveryStateInProgress
+      - RouterQueueRecoveryStateAvailable
+      - RouterQueueRecoveryStateAwaitingLateResult
+      - RouterQueueRecoveryStateFailed
+      - RouterQueueRecoveryStateExpired
     RouterQueueRequestId:
       type: string
       format: uuid
@@ -1897,7 +2152,7 @@ components:
       example: 6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21
     RouterQueueRequestList:
       type: object
-      description: One page of the caller's save-enabled queued requests, newest first. `next_cursor` is present exactly when another page exists, and is the only stop condition for a walk.
+      description: One page of the caller's requests in the chosen `scope`, newest first. `next_cursor` is present exactly when another page exists, and is the only stop condition for a walk.
       properties:
         requests:
           type: array
@@ -1910,7 +2165,7 @@ components:
       - requests
     RouterQueueRequestSummary:
       type: object
-      description: 'One entry of the request history: a queued request''s identity and state, the three URLs that address it, and where the save of its outputs stands.'
+      description: 'One entry of the request history: a request''s identity and state, the three URLs that address it, and where the save of its outputs stands.'
       allOf:
       - $ref: '#/components/schemas/RouterQueueUrls'
       - $ref: '#/components/schemas/RouterQueueRequestSummaryFields'
@@ -1935,15 +2190,41 @@ components:
         enqueued_at:
           type: string
           format: date-time
-          description: When the request was admitted to the queue. The list is ordered by it, newest first.
+          description: When the request was admitted to the queue, or when a synchronous run started. The list is ordered by it, newest first.
+        started_at:
+          type: string
+          format: date-time
+          description: When the request left the queue and started. Absent while it has not, and on a request that ended before it started.
         completed_at:
           type: string
           format: date-time
           description: When the request reached `COMPLETED`. Absent while it has not.
+        recovery_url:
+          type: string
+          description: Where to ask what can still be fetched for this request, without running or charging for anything. Absent while result recovery is not enabled, and on a synchronous run.
+          example: https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/b3f1c2d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d/recovery
         asset_save_status:
           allOf:
           - $ref: '#/components/schemas/RouterAssetSaveStatus'
-          description: 'Where the save of this request''s outputs stands. Always present here, since only requests submitted with `persist_outputs: true` are listed, and it stays readable after the stored result has aged out.'
+          description: 'Where the save of this request''s outputs stands. Always present here: `not_applicable` on a request sent without `persist_outputs: true`. It stays readable after the stored result has aged out.'
+        persist_outputs:
+          type: boolean
+          description: 'Whether the request was sent with `persist_outputs: true`. Always `true` when `scope` is `saved`.'
+        submit_request_id:
+          type: string
+          description: The `X-Comfy-Request-Id` of the call that created this request. It is not the `request_id` the request's URLs use. Absent when it was not recorded.
+        credits_used:
+          type: string
+          description: 'What this request cost, in Comfy credits: the same figure, in the same format, as the `X-Comfy-Credits-Used` header on its status read. It is a price, not a settled ledger entry. Present only on a request that succeeded and whose cost is known. When it is absent the cost is not known; absence never means the request was not charged.'
+          example: '4.2'
+        asset_save_error_type:
+          allOf:
+          - $ref: '#/components/schemas/RouterErrorType'
+          description: Why a synchronous run's save is `failed` or `partial`, with the same meaning as on the status read.
+        failure_stage:
+          type: string
+          description: Where the failure `asset_save_error_type` names happened, with the same meaning as on the status read.
+          example: save
         asset_outputs:
           type: array
           description: 'One entry per generated output, with the same meaning as on the status read: absent, or empty, while `asset_save_status` is `pending`.'
@@ -1962,6 +2243,7 @@ components:
       - status
       - enqueued_at
       - asset_save_status
+      - persist_outputs
     RouterQueueStatus:
       type: string
       description: The state of a queued Router request. It has exactly three values, and unlike `RouterErrorType` this one is a closed `enum`, because the two schemas are closed in opposite directions on purpose. `RouterErrorType` classifies failures and its set is expected to grow, so a generated client that hard-rejected an unrecognised bucket would fail hardest exactly when something had already gone wrong. This one is a lifecycle, and a lifecycle with a fourth state added later is a breaking change to every polling loop written against it whether it is declared as an enum or not - so it is declared as one, and the constraint is stated where a client can see it.
@@ -1990,7 +2272,15 @@ components:
         asset_save_status:
           allOf:
           - $ref: '#/components/schemas/RouterAssetSaveStatus'
-          description: 'Present only on a request admitted with `persist_outputs: true`; absent, not null, on every other request, which asked for no save and has nothing to report here. It and `asset_outputs`/`assets` stay readable for a request whose stored result has since aged out - including one the collect route now answers `410 result_expired` - so a save''s outcome remains visible here after the generated output itself is gone from Comfy. A caller that no longer holds the `request_id` rediscovers it from the history list, `GET /v2/models/requests`, which lists every request submitted with `persist_outputs: true` with these same three fields. A save that is `failed` or `partial` never changes this request''s own `status` or `error_type`, the charge, or the stored result.'
+          description: 'Present only on a request admitted with `persist_outputs: true`; absent, not null, on every other request, which asked for no save and has nothing to report here. It and `asset_outputs`/`assets` stay readable for a request whose stored result has since aged out - including one the collect route now answers `410 result_expired` - so a save''s outcome remains visible here after the generated output itself is gone from Comfy. A caller that no longer holds the `request_id` rediscovers it from the history list, `GET /v2/models/requests`, which lists every request sent with `persist_outputs: true` with these same fields. A save that is `failed` or `partial` never changes this request''s own `status` or `error_type`, the charge, or the stored result.'
+        asset_save_error_type:
+          allOf:
+          - $ref: '#/components/schemas/RouterErrorType'
+          description: 'Present only on a synchronous run whose `asset_save_status` is `failed` or `partial`, and then `persist_outputs_save_failed`. It is the save''s failure and never the run''s: `status` stays `COMPLETED` and `error_type` stays absent. Do not run the request again to retry the save, because that starts and charges a new generation. A queued request reports a failed save through `asset_save_status` and `asset_outputs` alone.'
+        failure_stage:
+          type: string
+          description: Where the failure `asset_save_error_type` names happened. Present only alongside it, and `save` today. A client must tolerate a value it does not recognise.
+          example: save
         asset_outputs:
           type: array
           description: Present only alongside `asset_save_status`, and only once the save has looked at the output document - absent, or empty, while `asset_save_status` is `pending`. One entry per generated output, naming whether that output was saved and, when it was not, a Router-authored reason. Carries the same outputs as `assets` plus that reason.
@@ -2001,6 +2291,14 @@ components:
           description: Present only alongside `asset_save_status`. One entry for every output `asset_outputs` reports `saved`, in the same order, naming only the asset id - a convenience for a caller that needs no more than the ids of what was saved. A caller that also needs to know about an output that was not saved reads `asset_outputs` instead.
           items:
             $ref: '#/components/schemas/RouterAsset'
+        lifecycle:
+          allOf:
+          - $ref: '#/components/schemas/RouterGenerationLifecycle'
+          description: When each step of this generation was recorded. Present only on the status read, and only where it is enabled for the caller's workspace; absent, not null, everywhere else.
+        answers:
+          allOf:
+          - $ref: '#/components/schemas/RouterGenerationAnswers'
+          description: 'Direct answers to what a caller asks about a generation: is it still running, can the result be fetched, is it safe to submit again, and was it charged. Present exactly when `lifecycle` is.'
       required:
       - request_id
       - status
@@ -2024,6 +2322,11 @@ components:
           allOf:
           - $ref: '#/components/schemas/RouterCostEstimate'
           description: 'The pre-flight cost estimate for this request, present on a fresh admission when the cost estimate is enabled for the caller. It quotes the provider leg this request was pinned to (the queue has no fallback loop, so `fallback_provider` never changes the leg that runs). When no figure can be given it is still present, with `source: unknown`; the submission never fails because of the estimate. Omitted on an idempotent replay (`Idempotent-Replayed: true`), because the original quote is not stored. It is an estimate, not the final charge, and not a price lock: the run is charged at the rates in force when it is rated, and the settled charge in your workspace''s usage and billing records is final.'
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/RouterWarning'
+          description: Non-blocking notes about how the inputs of this request combine. Omitted when there are none, or when the check is off. The request is queued either way.
       required:
       - request_id
       - status
@@ -2132,6 +2435,23 @@ components:
             $ref: '#/components/schemas/RouterValidationErrorDetail'
       required:
       - detail
+    RouterWarning:
+      type: object
+      description: A non-blocking note about a request that was accepted. It never changes the response status, and it never repeats a value the request sent.
+      required:
+      - code
+      - field
+      - message
+      properties:
+        code:
+          type: string
+          description: A stable reason code, such as `setting_conflict`, `inputs_conflict` or `too_few_items`. New codes can be added, so treat an unknown one as a generic warning.
+        field:
+          type: string
+          description: The request field the note is about, as a path such as `body.duration`.
+        message:
+          type: string
+          description: A human-readable explanation. Do not parse it.
   responses:
     RouterConcurrencyLimited:
       description: 'The caller is holding as much in-flight capacity as they are allowed and the request was refused before it reached the model. The bucket is `concurrency_limit_exceeded` for every in-flight bound and `detail` says which bound was hit: the number of concurrent calls; the number of concurrent calls to models classed expensive, a quarter of the concurrent-call limit shared with partner-node calls, whose refusal also carries the `X-Model-Concurrency-Limit`, `X-Model-Concurrency-Current` and `X-Model-Concurrency-Remaining` headers; or the committed spend of the calls still in flight, whose refusal also carries the `X-Committed-Spend-Limit`, `X-Committed-Spend-Current` and `X-Committed-Spend-Remaining` headers (USD cents). Retry once one of the caller''s own in-flight calls finishes - for the expensive-model bound, one of their calls to an expensive model, which may be a partner-node call. The same status also carries `rate_limited` when the caller has spent their per-caller request allowance: that refusal sends `Retry-After`, and the wait it names is the whole remedy, because finishing in-flight calls does not refill it. The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`.'
@@ -2154,6 +2474,18 @@ components:
           $ref: '#/components/headers/ModelConcurrencyRemainingHeader'
         Retry-After:
           $ref: '#/components/headers/RouterRateLimitRetryAfterHeader'
+        X-Comfy-Router-Request-Id:
+          $ref: '#/components/headers/RouterTrackingIdHeader'
+        X-Comfy-Router-Completion-Outcome:
+          $ref: '#/components/headers/RouterCompletionOutcomeHeader'
+        X-Comfy-Router-Charge-State:
+          $ref: '#/components/headers/RouterChargeStateHeader'
+        X-Comfy-Router-Retry-Submit:
+          $ref: '#/components/headers/RouterRetrySubmitHeader'
+        X-Comfy-Router-Retry-Same-Key-Billable:
+          $ref: '#/components/headers/RouterRetrySameKeyBillableHeader'
+        X-Comfy-Router-Retry-New-Key-Billable:
+          $ref: '#/components/headers/RouterRetryNewKeyBillableHeader'
       content:
         application/json:
           schema:
@@ -2169,6 +2501,18 @@ components:
           $ref: '#/components/headers/RouterUpstreamStatusHeader'
         Retry-After:
           $ref: '#/components/headers/RouterRetryAfterHeader'
+        X-Comfy-Router-Request-Id:
+          $ref: '#/components/headers/RouterTrackingIdHeader'
+        X-Comfy-Router-Completion-Outcome:
+          $ref: '#/components/headers/RouterCompletionOutcomeHeader'
+        X-Comfy-Router-Charge-State:
+          $ref: '#/components/headers/RouterChargeStateHeader'
+        X-Comfy-Router-Retry-Submit:
+          $ref: '#/components/headers/RouterRetrySubmitHeader'
+        X-Comfy-Router-Retry-Same-Key-Billable:
+          $ref: '#/components/headers/RouterRetrySameKeyBillableHeader'
+        X-Comfy-Router-Retry-New-Key-Billable:
+          $ref: '#/components/headers/RouterRetryNewKeyBillableHeader'
       content:
         application/json:
           schema:
@@ -2193,6 +2537,18 @@ components:
           $ref: '#/components/headers/RouterRequestIdHeader'
         Retry-After:
           $ref: '#/components/headers/RouterRetryAfterHeader'
+        X-Comfy-Router-Request-Id:
+          $ref: '#/components/headers/RouterTrackingIdHeader'
+        X-Comfy-Router-Completion-Outcome:
+          $ref: '#/components/headers/RouterCompletionOutcomeHeader'
+        X-Comfy-Router-Charge-State:
+          $ref: '#/components/headers/RouterChargeStateHeader'
+        X-Comfy-Router-Retry-Submit:
+          $ref: '#/components/headers/RouterRetrySubmitHeader'
+        X-Comfy-Router-Retry-Same-Key-Billable:
+          $ref: '#/components/headers/RouterRetrySameKeyBillableHeader'
+        X-Comfy-Router-Retry-New-Key-Billable:
+          $ref: '#/components/headers/RouterRetryNewKeyBillableHeader'
       content:
         application/json:
           schema:
@@ -2206,6 +2562,18 @@ components:
           $ref: '#/components/headers/RouterRequestIdHeader'
         Idempotent-Replayed:
           $ref: '#/components/headers/RouterIdempotentReplayedHeader'
+        X-Comfy-Router-Request-Id:
+          $ref: '#/components/headers/RouterTrackingIdHeader'
+        X-Comfy-Router-Completion-Outcome:
+          $ref: '#/components/headers/RouterCompletionOutcomeHeader'
+        X-Comfy-Router-Charge-State:
+          $ref: '#/components/headers/RouterChargeStateHeader'
+        X-Comfy-Router-Retry-Submit:
+          $ref: '#/components/headers/RouterRetrySubmitHeader'
+        X-Comfy-Router-Retry-Same-Key-Billable:
+          $ref: '#/components/headers/RouterRetrySameKeyBillableHeader'
+        X-Comfy-Router-Retry-New-Key-Billable:
+          $ref: '#/components/headers/RouterRetryNewKeyBillableHeader'
       content:
         application/json:
           schema:
@@ -2225,7 +2593,7 @@ components:
           schema:
             $ref: '#/components/schemas/RouterNativeErrorResponse'
     RouterProviderError:
-      description: The provider's own response could not be turned into a result (`provider_error`). The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`. `X-Comfy-Upstream-Status` carries the provider's own status when Router's typed failure carrier held one; absent, either the failure came with no such status (a poll-transport failure, for example) or this 502 did not come from the provider at all. `Retry-After` is present when the poll leg ended without a verdict on the generation - the generation is still running and will bill on completion, and the `Idempotency-Key` is parked with its handle - and names when a retry with the same key will collect it; it is absent on a terminal provider verdict, which is the one thing that distinguishes the two on the wire.
+      description: For `no_output` (the image model returned no image), use a new `Idempotency-Key` unless `detail` says retrying with the same key runs it again, and for `provider_error` with `Retry-After` reuse the original key to collect the running generation. The body is `RouterErrorResponse` and `X-Comfy-Error-Type` names the bucket. `provider_error` means the provider's response could not be turned into a result. `X-Comfy-Upstream-Status` carries the provider's own status when Router's typed failure carrier held one; absent, either the failure came with no such status (a poll-transport failure, for example) or this 502 did not come from the provider at all. `Retry-After` is present when the poll leg ended without a verdict on the generation - the generation is still running and will bill on completion, and the `Idempotency-Key` is parked with its handle - and names when a retry with the same key will collect it; it is absent on a terminal provider verdict, which is the one thing that distinguishes the two on the wire.
       headers:
         X-Comfy-Error-Type:
           $ref: '#/components/headers/RouterErrorTypeHeader'
@@ -2235,12 +2603,33 @@ components:
           $ref: '#/components/headers/RouterUpstreamStatusHeader'
         Retry-After:
           $ref: '#/components/headers/RouterRetryAfterHeader'
+        X-Comfy-Router-Request-Id:
+          $ref: '#/components/headers/RouterTrackingIdHeader'
+        X-Comfy-Router-Completion-Outcome:
+          $ref: '#/components/headers/RouterCompletionOutcomeHeader'
+        X-Comfy-Router-Charge-State:
+          $ref: '#/components/headers/RouterChargeStateHeader'
+        X-Comfy-Router-Retry-Submit:
+          $ref: '#/components/headers/RouterRetrySubmitHeader'
+        X-Comfy-Router-Retry-Same-Key-Billable:
+          $ref: '#/components/headers/RouterRetrySameKeyBillableHeader'
+        X-Comfy-Router-Retry-New-Key-Billable:
+          $ref: '#/components/headers/RouterRetryNewKeyBillableHeader'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/RouterErrorResponse'
+    RouterQueueCancelInFlight:
+      description: '`IN_FLIGHT`. The request was marked for dispatch and cannot be cancelled. Use the status and result endpoints with the same request ID.'
+      headers:
+        X-Comfy-Request-Id:
+          $ref: '#/components/headers/RouterRequestIdHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RouterQueueCancelInFlightResponse'
     RouterQueueSubmitForbidden:
-      description: 'A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report. The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`. On this route `not_enabled` also answers a model whose partner answers a generation directly as bytes: such a model cannot yet be queued, so the submit refuses it and nothing is queued or charged. For that refusal it is the model and not the account that is refused: run such a model on the synchronous route, `POST /v2/models/{provider}/{model}`, instead. The same redirect is given, in `detail`, to a bring-your-own-key request whose credential resolved but that the queue cannot carry. A credential that carries no Comfy workspace is refused `not_enabled` here too, with a `detail` naming the credential, while the synchronous route accepts it. A `persist_outputs=true` submit is refused `not_enabled` while saving outputs is not turned on for this environment, and `persist_outputs_forbidden` from a workspace with zero data retention enabled; the synchronous route does not accept `persist_outputs` at all, so resubmit here without it instead. Any other `not_enabled` or `forbidden` here is refused by the synchronous route the same way, so read `detail` rather than the bucket before re-sending elsewhere.'
+      description: 'A Router request-level failure - the request never reached the model, or failed for a reason the model itself did not report. The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`. On this route `not_enabled` also answers a model whose partner answers a generation directly as bytes: such a model cannot yet be queued, so the submit refuses it and nothing is queued or charged. For that refusal it is the model and not the account that is refused: run such a model on the synchronous route, `POST /v2/models/{provider}/{model}`, instead. The same redirect is given, in `detail`, to a bring-your-own-key request whose credential resolved but that the queue cannot carry. A credential that carries no Comfy workspace is refused `not_enabled` here too, with a `detail` naming the credential, while the synchronous route accepts it. A `persist_outputs=true` submit is refused `not_enabled` while saving outputs is not turned on for this environment, and `persist_outputs_forbidden` from a workspace with zero data retention enabled; the synchronous route refuses a zero data retention workspace the same way, so resubmit here without it instead. Any other `not_enabled` or `forbidden` here is refused by the synchronous route the same way, so read `detail` rather than the bucket before re-sending elsewhere.'
       headers:
         X-Comfy-Error-Type:
           $ref: '#/components/headers/RouterErrorTypeHeader'
@@ -2288,7 +2677,7 @@ components:
           schema:
             $ref: '#/components/schemas/RouterErrorResponse'
     RouterRequestResultError:
-      description: A Router request-level failure, or the stored terminal failure of a queued request. The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`. For a `content_policy_violation` whose provider named the refused subject, `X-Comfy-Refusal-Subject` and `refusal_subject` carry it, as on the synchronous route.
+      description: A Router request-level failure, or the stored terminal failure of a queued request. The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`. For a `content_policy_violation` whose provider named the refused subject, `X-Comfy-Refusal-Subject` and `refusal_subject` carry it, as on the synchronous route; one whose provider named the reason carries `X-Comfy-Refusal-Category` and `refusal_category` where the deployment enables them.
       headers:
         X-Comfy-Error-Type:
           $ref: '#/components/headers/RouterErrorTypeHeader'
@@ -2296,6 +2685,8 @@ components:
           $ref: '#/components/headers/RouterRequestIdHeader'
         X-Comfy-Refusal-Subject:
           $ref: '#/components/headers/RouterRefusalSubjectHeader'
+        X-Comfy-Refusal-Category:
+          $ref: '#/components/headers/RouterRefusalCategoryHeader'
       content:
         application/json:
           schema:
@@ -2309,6 +2700,54 @@ components:
           $ref: '#/components/headers/RouterRequestIdHeader'
         Retry-After:
           $ref: '#/components/headers/RouterCapacityRetryAfterHeader'
+        X-Comfy-Router-Request-Id:
+          $ref: '#/components/headers/RouterTrackingIdHeader'
+        X-Comfy-Router-Completion-Outcome:
+          $ref: '#/components/headers/RouterCompletionOutcomeHeader'
+        X-Comfy-Router-Charge-State:
+          $ref: '#/components/headers/RouterChargeStateHeader'
+        X-Comfy-Router-Retry-Submit:
+          $ref: '#/components/headers/RouterRetrySubmitHeader'
+        X-Comfy-Router-Retry-Same-Key-Billable:
+          $ref: '#/components/headers/RouterRetrySameKeyBillableHeader'
+        X-Comfy-Router-Retry-New-Key-Billable:
+          $ref: '#/components/headers/RouterRetryNewKeyBillableHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RouterErrorResponse'
+    RouterResultReadUnavailable:
+      description: 'Router could not answer this result read now. The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`. With `Retry-After`, Router was busy returning other large results: the result is kept, nothing more was charged, and a read after the interval returns it. Without `Retry-After`, a service this read depends on could not answer, or the run itself ended `service_unavailable`. The status read tells those two apart.'
+      headers:
+        X-Comfy-Error-Type:
+          $ref: '#/components/headers/RouterErrorTypeHeader'
+        X-Comfy-Request-Id:
+          $ref: '#/components/headers/RouterRequestIdHeader'
+        Retry-After:
+          $ref: '#/components/headers/RouterResultReadRetryAfterHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RouterErrorResponse'
+    RouterRunRefusal:
+      description: A Router request-level refusal of a synchronous run. The body is `RouterErrorResponse` and the bucket is repeated on `X-Comfy-Error-Type`.
+      headers:
+        X-Comfy-Error-Type:
+          $ref: '#/components/headers/RouterErrorTypeHeader'
+        X-Comfy-Request-Id:
+          $ref: '#/components/headers/RouterRequestIdHeader'
+        X-Comfy-Router-Request-Id:
+          $ref: '#/components/headers/RouterTrackingIdHeader'
+        X-Comfy-Router-Completion-Outcome:
+          $ref: '#/components/headers/RouterCompletionOutcomeHeader'
+        X-Comfy-Router-Charge-State:
+          $ref: '#/components/headers/RouterChargeStateHeader'
+        X-Comfy-Router-Retry-Submit:
+          $ref: '#/components/headers/RouterRetrySubmitHeader'
+        X-Comfy-Router-Retry-Same-Key-Billable:
+          $ref: '#/components/headers/RouterRetrySameKeyBillableHeader'
+        X-Comfy-Router-Retry-New-Key-Billable:
+          $ref: '#/components/headers/RouterRetryNewKeyBillableHeader'
       content:
         application/json:
           schema:
@@ -2326,8 +2765,22 @@ components:
           $ref: '#/components/headers/RouterUpstreamDetailHeader'
         X-Comfy-Refusal-Subject:
           $ref: '#/components/headers/RouterRefusalSubjectHeader'
+        X-Comfy-Refusal-Category:
+          $ref: '#/components/headers/RouterRefusalCategoryHeader'
         X-Comfy-Credits-Used:
           $ref: '#/components/headers/RouterCreditsUsedHeader'
+        X-Comfy-Router-Request-Id:
+          $ref: '#/components/headers/RouterTrackingIdHeader'
+        X-Comfy-Router-Completion-Outcome:
+          $ref: '#/components/headers/RouterCompletionOutcomeHeader'
+        X-Comfy-Router-Charge-State:
+          $ref: '#/components/headers/RouterChargeStateHeader'
+        X-Comfy-Router-Retry-Submit:
+          $ref: '#/components/headers/RouterRetrySubmitHeader'
+        X-Comfy-Router-Retry-Same-Key-Billable:
+          $ref: '#/components/headers/RouterRetrySameKeyBillableHeader'
+        X-Comfy-Router-Retry-New-Key-Billable:
+          $ref: '#/components/headers/RouterRetryNewKeyBillableHeader'
         Idempotent-Replayed:
           $ref: '#/components/headers/RouterIdempotentReplayedHeader'
       content:
@@ -2353,7 +2806,7 @@ components:
       name: persist_outputs
       in: query
       required: false
-      description: 'Asks Comfy to save this request''s finished output into your Comfy Cloud workspace, where it is kept like any other workspace asset instead of expiring with the result''s links. Only `true` and `false` are accepted; any other value is refused `400` with `error_type: invalid_input`. Omitted, or `false` (the default): nothing is saved, exactly as before. `true` is checked before the request is queued, in this order. While saving is not turned on for this environment it is refused `403` with `error_type: not_enabled`. A workspace that has zero data retention enabled can never save outputs, and is refused `403` with `error_type: persist_outputs_forbidden`; submit again without `persist_outputs` to run the request without saving. If the workspace''s retention setting cannot be confirmed yet, the request is refused `503` with `error_type: service_unavailable`; retry with backoff. Otherwise the request is queued as usual and the save is recorded on it. A resubmit with the same `Idempotency-Key` must send the same `persist_outputs` value as the original, or it is refused `409`. Only the queued submit accepts it; the synchronous `POST /v2/models/{provider}/{model}` refuses `persist_outputs=true`.'
+      description: 'Asks Comfy to save this request''s finished output into your Comfy Cloud workspace, where it is kept like any other workspace asset instead of expiring with the result''s links. Only `true` and `false` are accepted; any other value is refused `400` with `error_type: invalid_input`. Omitted, or `false` (the default): nothing is saved, exactly as before. `true` is checked before the request is queued, in this order. While saving is not turned on for this environment it is refused `403` with `error_type: not_enabled`. A workspace that has zero data retention enabled can never save outputs, and is refused `403` with `error_type: persist_outputs_forbidden`; submit again without `persist_outputs` to run the request without saving. If the workspace''s retention setting cannot be confirmed yet, the request is refused `503` with `error_type: service_unavailable`; retry with backoff. Otherwise the request is queued as usual and the save is recorded on it. A resubmit with the same `Idempotency-Key` must send the same `persist_outputs` value as the original, or it is refused `409`. The synchronous `POST /v2/models/{provider}/{model}` has its own rules for `persist_outputs=true`, and refuses it where saving on synchronous calls is not turned on.'
       schema:
         type: boolean
         default: false
@@ -2361,7 +2814,7 @@ components:
       name: persist_outputs
       in: query
       required: false
-      description: 'Not supported on synchronous calls; to save outputs to your Comfy Cloud workspace assets, send `persist_outputs=true` on the queued submit, `POST /v2/models/{provider}/{model}/requests`. `persist_outputs=true` here is refused `400` with `error_type: invalid_input`, and nothing is run. Omitted, or `false`: no effect. Any value other than `true` or `false` is refused `400` with `error_type: invalid_input`.'
+      description: 'Asks Comfy to save this run''s outputs to your Comfy Cloud workspace assets in the background, where saving on synchronous calls is turned on; where it is not, send `persist_outputs=true` on the queued submit, `POST /v2/models/{provider}/{model}/requests`, instead. Omitted, or `false` (the default): nothing is saved. Any value other than `true` or `false` is refused `400` with `error_type: invalid_input`. `true` is checked before the model runs, so a refusal runs nothing and charges nothing. While saving on synchronous calls is not turned on for this environment it is refused `400` with `error_type: invalid_input`, and so is a model whose output cannot be saved. A credential with no Comfy workspace is refused `403` with `error_type: not_enabled`. A workspace that has zero data retention enabled is refused `403` with `error_type: persist_outputs_forbidden`. If the workspace''s retention setting cannot be confirmed yet, the request is refused `503` with `error_type: service_unavailable`; retry with backoff. Otherwise the model runs and its `200` is unchanged, plus two headers: `X-Comfy-Router-Request-Id`, the id the save is tracked under and the `request_id` to read its outcome with on `GET /v2/models/{provider}/{model}/requests/{request_id}/status`, and `X-Comfy-Router-Asset-Save-Status`. The save starts after the run has succeeded. If it fails, the response, its status and the charge stay as they are, and the model is never run again. A retry with the same `Idempotency-Key` must send the same `persist_outputs` value, and returns the same `X-Comfy-Router-Request-Id`. A run handed to the queue with `Prefer: respond-async` follows the queued submit''s rules for `persist_outputs` instead.'
       schema:
         type: boolean
         default: false
@@ -2437,6 +2890,17 @@ components:
         minimum: 1
         maximum: 100
         default: 20
+    RouterRequestListScope:
+      name: scope
+      in: query
+      required: false
+      description: 'Which requests to list. `saved` - the ones sent with `persist_outputs: true`; this is the default. `all` - every queued request, whether or not it was sent with `persist_outputs: true`. Any other value is answered with a `400` carrying `error_type: invalid_input`. Keep the same `scope` while following `next_cursor`.'
+      schema:
+        type: string
+        enum:
+        - saved
+        - all
+        default: saved
     StrictMode:
       name: strict_mode
       in: query
@@ -2530,6 +2994,16 @@ components:
       schema:
         type: string
         example: '"6b8c1f2e0a9d4c3b5e7f8a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f"'
+    RouterChargeStateHeader:
+      description: 'Whether the run was charged, as far as billing had answered when this response was written. `pending` is common on the `200` of a model Comfy polls, because it is billed shortly after the result is ready. A replay of the same `Idempotency-Key` reports the charge as it stands at the replay, or `unknown` where the run was not recorded. A replay is never a new charge. Sent only where lifecycle headers are turned on for the workspace (off by default), on the response to a synchronous run: its result, its failure, or a replay of either. Never on a `202`.'
+      required: false
+      schema:
+        $ref: '#/components/schemas/RouterGenerationChargeState'
+    RouterCompletionOutcomeHeader:
+      description: 'How this synchronous run ended: `succeeded` or `failed`. The specific reason for a failure is `X-Comfy-Error-Type`. Absent on a streamed response, which is sent before the run has ended. A replay carries the original run''s outcome. Sent only where lifecycle headers are turned on for the workspace (off by default), on the response to a synchronous run: its result, its failure, or a replay of either. Never on a `202`.'
+      required: false
+      schema:
+        $ref: '#/components/schemas/RouterGenerationCompletionOutcome'
     RouterCreditsUsedHeader:
       description: 'What this run cost, in Comfy credits, priced from the same rate card the charge itself is billed against - so a caller needs no price table of its own, and on a run that reached the provider through more than one billed call it is their sum rather than the last one. It reports a price, not a settled ledger entry. On a model Comfy bills while your request is still open, the value is published only once the usage event was accepted by billing; on a model that submits and then polls, it is the price the asynchronous worker will bill, recorded before that charge settles - so a run whose billing later fails can still have carried this header. Treat it as what you will be charged, not as proof you were, and reconcile against the usage and billing API rather than against this header alone. Absent whenever no cost was reported: a request billed against your own provider key, a partner whose response does not carry every dimension its price is computed from, a usage event that matched no billable metric, or a charge that did not reach billing - so a missing header means "not reported" and must not be read as "free", and a report that sums absent headers as zero will not reconcile. A run that was rated and genuinely cost nothing reads `0`, which is a reported cost rather than a missing one, so branch on whether the header is present rather than on whether its value is non-zero. The value is a plain decimal string with a `.` decimal point, never scientific notation: a charge of at least 0.005 credits is rounded to at most 2 decimals (`12.5`, `0.01`), and a smaller charge carries up to 6 decimals (`0.004`, `0.000012`), with one below that precision reading `0.000001`, so only a run that genuinely cost nothing reads `0`. Parse it as a decimal number rather than assuming 2 decimals. Coverage is partial today and widening, so do not assume the header is present for every model. On a response that also carries `Idempotent-Replayed: true` this restates the figure the original run reported, as recorded (never re-priced, so a later price change does not move it), and that run is charged once however many times you retry the key - so do not add the header up across retries of one `Idempotency-Key`. A replay of a completed run whose original carried no header carries none. The one exception is a retry that picks up a synchronous call cut off before it finished: the original response carried no figure, and the retry (also marked `Idempotent-Replayed: true`, also not charged again) carries the generation''s charge once it is known, priced when the generation finished. Absent on an error response, with one exception: a synchronous `content_policy_violation` from a model whose `charges_on_policy_rejection` is `yes`, for which Comfy recorded usage because the provider refused the model''s generated output, carries the amount Comfy recorded (a same-key replay of that refusal restates it, with `Idempotent-Replayed: true`). As everywhere else, an absent header on a refusal means "not reported", not "free"; the settled figure is in your usage records.'
       required: false
@@ -2537,7 +3011,7 @@ components:
         type: string
         example: '12.5'
     RouterDroppedParamsHeader:
-      description: 'One JSON-encoded string holding an array of strings - decode it with a JSON parser rather than splitting it on commas, because it is a single string on the wire, not a comma-separated OpenAPI array, and each entry is a sentence carrying commas of its own - present whenever a translation produced this call''s request body and could not express one or more native fields exactly on the provider that served it, naming each dropped field and why, whether the caller asked for that translation with `model_provider` (`strict_mode=false`, the default) or an automatic `fallback_provider` retry ran it. Absent when no translation ran, when translation ran but dropped nothing, and on an error response. On a queued submit it is on the `201` and any same-key replay of it, naming what the `model_provider` leg will drop; the queued status and result responses do not carry it. On a fallback retry it names what that retry''s own translation (into the provider that actually served the call) dropped, never the primary attempt''s. The disclosure is bounded three ways, so that it stays a fixed size rather than one that grows with the request body — some native arrays (`input.media` on the Wan video family) are deliberately uncapped, and entries quote caller-supplied values: at most 64 entries, each at most 300 bytes plus an elision mark, summing to at most 4096 bytes of the encoded header value. Whichever bound binds first wins. Shortening is never silent: an entry cut to the per-entry bound ends in `…`, and when entries are left out entirely a final summarising entry states how many. Treat that count as a lower bound on the fields affected rather than a tally of them: it counts disclosure entries, and a translator may collapse many dropped elements into one entry (the Wan video family''s media groups do exactly that). Entries are also sanitised before publication — a media URL is stripped of its query string, which is what carries its credential — so an entry names the field it dropped rather than reproducing the value verbatim. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry (alongside `Idempotent-Replayed: true`), so a retry carries the same disclosure the original call did rather than reading as a drop-free run. In the one case where the stored headers were too large to keep in full, the record is marked non-replayable and the retry is refused with `409` rather than served without this header - a refusal a caller can act on, where a replay that silently carried no disclosure is the outcome this header exists to prevent.'
+      description: 'One JSON-encoded string holding an array of strings - decode it with a JSON parser rather than splitting it on commas, because it is a single string on the wire, not a comma-separated OpenAPI array, and each entry is a sentence carrying commas of its own - present whenever a translation produced this call''s request body and could not express one or more native fields exactly on the provider that served it, naming each dropped field and why, when the caller asked for that translation with `model_provider` (`strict_mode=false`, the default); an automatic `fallback_provider` retry is made only onto a provider whose translation drops nothing, so it never adds an entry. Absent when no translation ran, when translation ran but dropped nothing, and on an error response. On a queued submit it is on the `201` and any same-key replay of it, naming what the `model_provider` leg will drop; the queued status and result responses do not carry it. The disclosure is bounded three ways, so that it stays a fixed size rather than one that grows with the request body — some native arrays (`input.media` on the Wan video family) are deliberately uncapped, and entries quote caller-supplied values: at most 64 entries, each at most 300 bytes plus an elision mark, summing to at most 4096 bytes of the encoded header value. Whichever bound binds first wins. Shortening is never silent: an entry cut to the per-entry bound ends in `…`, and when entries are left out entirely a final summarising entry states how many. Treat that count as a lower bound on the fields affected rather than a tally of them: it counts disclosure entries, and a translator may collapse many dropped elements into one entry (the Wan video family''s media groups do exactly that). Entries are also sanitised before publication — a media URL is stripped of its query string, which is what carries its credential — so an entry names the field it dropped rather than reproducing the value verbatim. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry (alongside `Idempotent-Replayed: true`), so a retry carries the same disclosure the original call did rather than reading as a drop-free run. In the one case where the stored headers were too large to keep in full, the record is marked non-replayable and the retry is refused with `409` rather than served without this header - a refusal a caller can act on, where a replay that silently carried no disclosure is the outcome this header exists to prevent.'
       required: false
       schema:
         type: string
@@ -2568,7 +3042,7 @@ components:
         minimum: 1
         example: 90
     RouterFallbackProviderHeader:
-      description: 'Present, naming the provider, only when `fallback_provider` actually retried this call against a second provider and that retry succeeded - the provider that ultimately served the call, never one that was attempted and also failed. Absent when the primary attempt itself succeeded, and absent on an error response. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry (alongside `Idempotent-Replayed: true`), so a retry names the same provider the original call did rather than reading as an unsubstituted run. In the one case where the stored headers were too large to keep in full, the record is marked non-replayable and the retry is refused with `409` rather than served without this header, so a same-key retry never reads as an unsubstituted run either way. When the caller named no `model_provider`, Comfy Router selected the serving provider, and this header - while still present so a caller can detect the substitution - may read `comfy`, meaning Comfy Router chose the leg, rather than a specific provider name. See `fallback_provider` for the retry policy this discloses.'
+      description: 'Present, naming the provider, only when `fallback_provider` actually retried this call against a second provider and that retry succeeded - the provider that ultimately served the call, never one that was attempted and also failed - or when a provider''s own proxy-level cascade (the `vertexai` Gemini chain) served it from a fallback rung, named by that rung (for example `secondary-gcp`). Absent when the primary attempt itself succeeded, and absent on an error response. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry (alongside `Idempotent-Replayed: true`), so a retry names the same provider the original call did rather than reading as an unsubstituted run. In the one case where the stored headers were too large to keep in full, the record is marked non-replayable and the retry is refused with `409` rather than served without this header, so a same-key retry never reads as an unsubstituted run either way. When the caller named no `model_provider`, Comfy Router selected the serving provider, and this header - while still present so a caller can detect the substitution - may read `comfy`, meaning Comfy Router chose the leg, rather than a specific provider name. See `fallback_provider` for the retry policy this discloses.'
       required: false
       schema:
         type: string
@@ -2587,7 +3061,7 @@ components:
         - nosniff
         example: nosniff
     RouterProviderHeader:
-      description: The provider of the Router leg that served this call, present on every successful run response - the provider Comfy Router chose to serve a call that named no `model_provider` (the model's own, or another Comfy routed it to), the alternate provider `model_provider` named, or the provider a `fallback_provider` retry landed on (which `X-Comfy-Router-Fallback-Provider` also names, only in that case) - which is the leg Router dispatched to and not necessarily the vendor that produced the output, since a proxy-level cascade inside a native leg (the `vertexai` Gemini image chain, for one) can hand the call to a different vendor that no header names. When the caller named no `model_provider` at all, Comfy Router selected the serving provider, and the value may be `comfy` - meaning Comfy Router chose the leg - rather than a specific provider name, so a caller that named no provider should not read this value as identifying one vendor. Also present on the `202` of a run handed to the queue, where it names the leg the call was queued on, under the same rule. Absent on an error response. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry; a retry of a call recorded before this header existed carries none, and a record written before the value was `comfy` replays its original value.
+      description: The provider of the Router leg that served this call, present on every successful run response - the provider Comfy Router chose to serve a call that named no `model_provider` (the model's own, or another Comfy routed it to), the alternate provider `model_provider` named, or the provider a `fallback_provider` retry landed on (which `X-Comfy-Router-Fallback-Provider` also names, only in that case) - which is the leg Router dispatched to and not necessarily the vendor that produced the output, since a proxy-level cascade inside a native leg (the `vertexai` Gemini image chain, for one) can hand the call to a different vendor, which `X-Comfy-Router-Fallback-Provider` then names. When the caller named no `model_provider` at all, Comfy Router selected the serving provider, and the value may be `comfy` - meaning Comfy Router chose the leg - rather than a specific provider name, so a caller that named no provider should not read this value as identifying one vendor. Also present on the `202` of a run handed to the queue, where it names the leg the call was queued on, under the same rule. Absent on an error response. It is stored with the `Idempotency-Key` record and replayed unchanged on a same-key retry; a retry of a call recorded before this header existed carries none, and a record written before the value was `comfy` replays its original value.
       required: false
       schema:
         type: string
@@ -2606,6 +3080,12 @@ components:
         type: integer
         minimum: 1
         example: 2
+    RouterRefusalCategoryHeader:
+      description: 'Why a content-policy refusal was raised, as a Router-level closed vocabulary: `real_person`, `copyright`, `sexual`, `violence`, `minor_safety`. Present only when `error_type` is `content_policy_violation` and the provider named the reason with a machine-readable code; absent otherwise - so branch on its presence. Never provider text. `sexual`, `violence` and `minor_safety` are reserved for providers whose codes name them. Sent by the synchronous route and by a queued request''s result read, and only where the deployment enables it. Mirrors `RouterErrorResponse.refusal_category`.'
+      required: false
+      schema:
+        type: string
+        example: real_person
     RouterRefusalSubjectHeader:
       description: 'Which input or output a content-policy refusal was about, as a Router-level closed vocabulary: `input`, `output`, `input_text`, `input_image`, `input_video`, `input_audio`, `output_text`, `output_image`, `output_video`, `output_audio`. Present only when `error_type` is `content_policy_violation` and the provider named the refused subject with a machine-readable code; absent otherwise - so branch on its presence. Never provider text. Mirrors `RouterErrorResponse.refusal_subject`.'
       required: false
@@ -2619,6 +3099,13 @@ components:
         type: string
         format: uuid
         example: 6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21
+    RouterResultReadRetryAfterHeader:
+      description: Seconds to wait before you read this result again. It is sent only on a `503` that refused the read because Router was busy returning other large results. The result is kept and nothing more was charged, so read it again after the interval. A `503` that carries it is never the run's own terminal outcome. It is absent on every other `503`.
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        example: 10
     RouterRetryAfterHeader:
       description: 'Seconds to wait before retrying the same request with the same `Idempotency-Key`. It is set on the three answers such a retry can actually collect from: a `409` carrying `error_type: concurrency_limit_exceeded`, where the original call for that key is still running; a `deadline_exceeded` `504`, where Comfy stopped holding the connection but still holds a handle to a generation the provider is running; and a `provider_error` `502` whose poll leg ended without a verdict on the generation, where the key is parked with that same handle. A retry after the `502` or the `504` normally collects, or is told to use a new key, rather than dispatching a second generation; the one exception is a `502` whose park itself failed (the reservation was gone, or the park write errored), which leaves no handle to collect and lets a same-key retry dispatch and bill a fresh generation. In every case the value is the interval Router itself would wait before asking again, which is the one honest number this route has for "ask again later". On an unkeyed call there is no handle to collect and the value is only a pacing hint. Absent when there is nothing to collect: a bound that expired before the provider accepted anything, or a `409` that refuses the key outright instead of asking the caller to wait.'
       required: false
@@ -2626,6 +3113,21 @@ components:
         type: integer
         minimum: 1
         example: 2
+    RouterRetryNewKeyBillableHeader:
+      description: 'Whether sending this request again with a different `Idempotency-Key` starts a new generation that is billed like any other. Always `true`. Sent only where lifecycle headers are turned on for the workspace (off by default), on the response to a synchronous run: its result, its failure, or a replay of either. Never on a `202`.'
+      required: false
+      schema:
+        type: boolean
+    RouterRetrySameKeyBillableHeader:
+      description: 'Whether sending this request again with the same `Idempotency-Key`, or again with none when none was sent, starts a new generation that is billed like any other. Absent when `X-Comfy-Router-Retry-Submit` is `not_recorded`. Sent only where lifecycle headers are turned on for the workspace (off by default), on the response to a synchronous run: its result, its failure, or a replay of either. Never on a `202`.'
+      required: false
+      schema:
+        type: boolean
+    RouterRetrySubmitHeader:
+      description: 'What sending this request again does. `same_key_replays` - with the same `Idempotency-Key` it answers from this run and never starts another; if the stored response can no longer be served the retry is refused `409` instead. `always_new_generation` - it starts a new run, because no key was sent or because nothing ran and the key is free again. `not_recorded` - the run failed after reaching a provider, and this response cannot say whether the key still holds it; follow the error''s own `detail` and `Retry-After`. Sent only where lifecycle headers are turned on for the workspace (off by default), on the response to a synchronous run: its result, its failure, or a replay of either. Never on a `202`.'
+      required: false
+      schema:
+        $ref: '#/components/schemas/RouterGenerationRetrySubmit'
     RouterSchemaCacheControlHeader:
       description: Freshness directives for the served schema document. `private` because the route is authenticated - the document itself is not caller-specific, but a shared cache must not hold a response to an authenticated request - and `must-revalidate` so a stale copy is revalidated against the `ETag` rather than served on.
       required: false
@@ -2638,8 +3140,20 @@ components:
       schema:
         type: string
         example: '"6b8c1f2e0a9d4c3b5e7f8a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f"'
+    RouterSyncAssetSaveStatusHeader:
+      description: 'Whether a synchronous run''s background output save was started. `pending` - it was started and had not finished when this response was written. `failed` - it could not be started, so nothing will be saved; download the output from this response. Present only on the `200` of a run sent with `persist_outputs=true`. It is the status at the time of the original response: a replay repeats it unchanged. It never affects the run''s result or charge. A client must tolerate a value it does not recognise.'
+      required: false
+      schema:
+        type: string
+        example: pending
+    RouterTrackingIdHeader:
+      description: 'The id a synchronous run is recorded under. On the `200` of a run sent with `persist_outputs=true` it is the id its background output save is tracked under: pass it as the `request_id` of the status read to learn how the save ended. It is absent there when the save could not be recorded, which `X-Comfy-Router-Asset-Save-Status: failed` reports. Where lifecycle headers are turned on for the workspace, any run that reached a provider and is recorded carries it too, a failed one included; on a run that saved nothing it is a reference to quote to support, and the status read answers `404` for it. It is not `X-Comfy-Request-Id`, which names one HTTP request: a replay of the same `Idempotency-Key` carries its own `X-Comfy-Request-Id` and the original run''s `X-Comfy-Router-Request-Id`.'
+      required: false
+      schema:
+        type: string
+        format: uuid
     RouterUpstreamDetailHeader:
-      description: A bounded, sanitized reason the model provider gave for rejecting the request. Present only when `X-Comfy-Upstream-Status` is a provider `4xx` or `2xx` - usually a `4xx`, and a `2xx` for a provider that reports a rejected generation inside a success envelope - and either `error_type` is `invalid_input` or `error_type` is `content_policy_violation` and the provider's refusal is one of a fixed set of moderation sentences Router recognizes. Router reads the reason of some providers only, so branch on its presence. Mirrors `RouterErrorResponse.upstream_detail`.
+      description: 'A bounded, sanitized reason the model provider gave for rejecting the request. Present only when `X-Comfy-Upstream-Status` is a provider `4xx` or `2xx` - usually a `4xx`, and a `2xx` for a provider that reports a rejected generation inside a success envelope - and either `error_type` is `invalid_input` or `error_type` is `content_policy_violation` and the provider''s refusal is one of a fixed set of moderation sentences Router recognizes, or, for Gemini, a label that names Google''s finish or block reason (`Google finish reason: IMAGE_SAFETY.`). Router reads the reason of some providers only, so branch on its presence. Mirrors `RouterErrorResponse.upstream_detail`.'
       required: false
       schema:
         type: string

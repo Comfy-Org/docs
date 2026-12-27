@@ -1,0 +1,294 @@
+---
+title: "Comfy Router で Muse Video 2.0 を使用する"
+description: "Comfy Router 経由で meta/muse-video-2.0 を呼び出す方法: エンドポイント、リクエスト形状、Router が返すレスポンスについて説明します。"
+sidebarTitle: "Muse Video 2.0"
+translationSourceHash: 626e356d
+translationFrom: development/comfy-router/models/meta/muse-video-2-0/code.mdx
+translationBlockHashes:
+  "_intro": 673c4793
+  "Quick start": 6be07018
+  "Schema": 80673def
+  "Examples": 48455a20
+---
+
+{/* 生成済みファイル。`pnpm code-pages:gen` によって router-schemas/meta/muse-video-2.0.json から生成されました。 */}
+
+import RouterCodeFooter from "/snippets/ja/comfy-router/model-code-footer.mdx";
+
+`meta/muse-video-2.0` の API リファレンス。Comfy Router が Meta から提供しています。
+
+**入力:** テキスト, 画像, ビデオ, オーディオ · **出力:** ビデオ + オーディオ
+
+<Warning>
+このモデルはキューのみで実行されます。 `POST https://api.comfy.org/v2/models/meta/muse-video-2.0/requests` にリクエストを送信し、下のスニペットのように結果をポーリングしてください。同期ルート（`POST /v2/models/meta/muse-video-2.0`）は `403` / `not_enabled` を返します。[キュー配信](/ja/development/comfy-router/queue)では、ステータス、キャンセル、結果の収集について説明しています。
+</Warning>
+
+## クイックスタート
+
+[Comfy ワークスペース](https://platform.comfy.org/profile/api-keys?onboarding=router)でキーを作成し、`COMFY_API_KEY` としてエクスポートします。Python と TypeScript のスニペットは Comfy SDK（`pip install comfy-sdk` と `npm install @comfyorg/sdk`）を使用します。cURL スニペットは同じ呼び出しを生の HTTP で行います。
+
+**モデル ID:** `meta/muse-video-2.0`
+
+**エンドポイント:** `POST https://api.comfy.org/v2/models/meta/muse-video-2.0/requests`
+
+Router は実行が受け入れられるとすぐに `201` と `request_id` を返し、結果は準備ができたら、このプロセスまたは別のプロセスから取得されます。
+
+<CodeGroup>
+```python Python
+import asyncio
+from comfy_sdk import AsyncComfy
+
+# 環境から COMFY_API_KEY を読み取ります。
+# 各 submit() 呼び出しは独自の Idempotency-Key を生成し、自動リトライのために再利用します。
+async def main():
+    async with AsyncComfy() as client:
+        handle = await client.models.submit(
+            "meta/muse-video-2.0",
+            {
+                "duration": 4,
+                "prompt": "A paper boat drifts down a rain-filled street, close-up, soft light",
+            },
+        )
+        print("request_id:", handle.request_id)  # モデル ID とともに、別のプロセスが必要とするものすべて
+
+        # リクエストが完了するまでポーリングし、サーバーが指定する Retry-After の分だけ待機します。
+        async for update in handle.iter_events():
+            print(update.status, update.queue_position)
+
+        # プロバイダー自身のペイロードで、models.run() が返すのと同じ値です。
+        # 失敗またはキャンセルされたリクエストは、ここで型付きの Router エラーを発生させます。
+        result = await handle.get()
+
+    print(result)
+
+asyncio.run(main())
+```
+
+```typescript TypeScript
+import { comfy } from "@comfyorg/sdk";
+
+// 環境から COMFY_API_KEY を読み取ります。
+// 各 submit() 呼び出しは独自の Idempotency-Key を生成し、自動リトライのために再利用します。
+const handle = await comfy.models.submit("meta/muse-video-2.0", {
+  duration: 4,
+  prompt: "A paper boat drifts down a rain-filled street, close-up, soft light",
+});
+console.log("requestId:", handle.requestId); // モデル ID とともに、別のプロセスが必要とするものすべて
+
+// リクエストが完了するまでポーリングし、サーバーが指定する Retry-After の分だけ待機します。
+for await (const update of handle.events()) {
+  console.log(update.status, update.queuePosition);
+}
+
+// models.run() が返すのと同じ結果です。失敗またはキャンセルされたリクエストはここで拒否されます。
+const result = await handle.get();
+
+console.log(result.data);
+```
+
+```bash cURL
+# 1. 送信。Router は request_id、status_url、response_url、cancel_url とともに 201 を返します。
+curl https://api.comfy.org/v2/models/meta/muse-video-2.0/requests \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d "{\"duration\": 4, \"prompt\": \"A paper boat drifts down a rain-filled street, close-up, soft light\"}"
+
+# 2. ステータスが COMPLETED になるまでポーリングし、各レスポンスが指定する Retry-After 秒だけ待機します。
+REQUEST_ID="<request_id from the 201 body>"
+curl -i https://api.comfy.org/v2/models/meta/muse-video-2.0/requests/$REQUEST_ID/status \
+  -H "X-API-Key: $COMFY_API_KEY"
+
+# 3. 収集。モデルのネイティブ出力とともに 200、まだ実行中はステータスボディとともに 202。
+curl https://api.comfy.org/v2/models/meta/muse-video-2.0/requests/$REQUEST_ID \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+</CodeGroup>
+
+## スキーマ
+
+### 入力
+
+<ParamField body="duration" type="integer">
+  出力の長さ（整数秒）。4～30 で、デフォルトは 10 です
+</ParamField>
+
+<ParamField body="model" type="string">
+  モデル ID。muse-video-2.0 です。Comfy Router のルートではパスから指定されるため省略できます
+</ParamField>
+
+<ParamField body="previous_video" type="object">
+  入力ビデオ 1 本。video_url または video_id のどちらか一方だけを指定します
+</ParamField>
+
+<ParamField body="previous_video.video_id" type="string">
+  以前に作成したビデオの id
+</ParamField>
+
+<ParamField body="previous_video.video_url" type="string">
+  MP4 または MOV の入力ビデオの URL
+</ParamField>
+
+<ParamField body="prompt" type="string" required>
+  ビデオのテキストによる説明。参照は @Image1、@Video1、@Audio1 のように指定します
+</ParamField>
+
+<ParamField body="ratio" type="string">
+  アスペクト比。16:9、9:16、4:3、3:4、1:1、または 21:9 です。デフォルトは 16:9 です
+</ParamField>
+
+<ParamField body="reference_audios" type="object[]">
+  参照オーディオクリップ（最大 5 個）。各項目には audio_url を指定します
+</ParamField>
+
+<ParamField body="reference_audios[].audio_url" type="string">
+  入力オーディオクリップの URL または base64 データ URL
+</ParamField>
+
+<ParamField body="reference_images" type="object[]">
+  参照画像（最大 20 枚）。各項目には image_url を指定します
+</ParamField>
+
+<ParamField body="reference_images[].image_url" type="string">
+  入力画像の URL または base64 データ URL
+</ParamField>
+
+<ParamField body="reference_videos" type="object[]">
+  編集または追従する参照ビデオ（最大 5 本）。各項目には video_url、または以前のビデオの video_id を指定します。入力ビデオの秒数に応じて課金されます
+</ParamField>
+
+<ParamField body="reference_videos[].video_id" type="string">
+  以前に作成したビデオの id
+</ParamField>
+
+<ParamField body="reference_videos[].video_url" type="string">
+  MP4 または MOV の入力ビデオの URL
+</ParamField>
+
+<ParamField body="resolution" type="string">
+  出力解像度。720p のみです
+</ParamField>
+
+<ParamField body="safety_identifier" type="string">
+  不正利用の検出と軽減に役立つ、エンドユーザーの安定した識別子
+</ParamField>
+
+Router が `GET /v2/models/meta/muse-video-2.0/openapi.json` で提供するスキーマから生成されています。これは、リクエストがプロバイダーに到達する前に Router が呼び出しを検証する際に使用するのと同じドキュメントです。
+
+### 出力
+
+<ResponseField name="completed_at" type="integer">
+  ジョブが完了した時刻の Unix タイムスタンプ（秒）
+</ResponseField>
+
+<ResponseField name="created_at" type="integer">
+  ジョブが作成された時刻の Unix タイムスタンプ（秒）
+</ResponseField>
+
+<ResponseField name="error" type="object">
+  ステータスが失敗の場合に存在します
+</ResponseField>
+
+<ResponseField name="error.code" type="string">
+  エラーコード。例: content_policy_violation、service_overloaded
+</ResponseField>
+
+<ResponseField name="error.message" type="string">
+  エラーメッセージ
+</ResponseField>
+
+<ResponseField name="error.retryable" type="boolean">
+  リクエストを再送信して成功する可能性があるかどうか
+</ResponseField>
+
+<ResponseField name="id" type="string">
+  ビデオの id
+</ResponseField>
+
+<ResponseField name="model" type="string">
+  ビデオを作成したモデル
+</ResponseField>
+
+<ResponseField name="object" type="string">
+  常に video です
+</ResponseField>
+
+<ResponseField name="progress" type="integer">
+  ジョブが完了するまでは 0、完了後は 100 です
+</ResponseField>
+
+<ResponseField name="prompt" type="string">
+  ビデオに使用されたプロンプト
+</ResponseField>
+
+<ResponseField name="seconds" type="string">
+  出力の長さ（秒）
+</ResponseField>
+
+<ResponseField name="size" type="string">
+  出力サイズ（width x height）
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  queued、in_progress、completed、または failed
+</ResponseField>
+
+<ResponseField name="url" type="string">
+  完成した MP4 の署名付き URL。status が completed になると Comfy によって追加されます。12 時間後に期限切れになります
+</ResponseField>
+
+<ResponseField name="usage" type="object">
+  完成したビデオの課金対象数量
+</ResponseField>
+
+<ResponseField name="usage.input_images" type="integer">
+  入力画像の数
+</ResponseField>
+
+<ResponseField name="usage.input_video_seconds" type="number">
+  reference_videos と previous_video からの入力ビデオの秒数
+
+  フォーマット: `double`
+</ResponseField>
+
+<ResponseField name="usage.output_video_seconds" type="number">
+  生成されたビデオの秒数
+
+  フォーマット: `double`
+</ResponseField>
+
+## 例
+
+### 入力
+
+```json
+{
+  "duration": 4,
+  "prompt": "A paper boat drifts down a rain-filled street, close-up, soft light"
+}
+```
+
+### 出力
+
+```json
+{
+  "completed_at": 1797465655,
+  "created_at": 1797465600,
+  "id": "video_abc123",
+  "model": "muse-video-2.0",
+  "object": "video",
+  "progress": 100,
+  "seconds": "4",
+  "size": "1280x720",
+  "status": "completed",
+  "url": "https://storage.googleapis.com/partner-nodes-assets/meta/user-video_abc123.mp4",
+  "usage": {
+    "input_images": 0,
+    "input_video_seconds": 0,
+    "output_video_seconds": 4
+  }
+}
+```
+
+
+<RouterCodeFooter />

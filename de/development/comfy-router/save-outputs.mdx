@@ -1,0 +1,90 @@
+---
+title: "Comfy Router-Ausgänge in Ihrem Workspace speichern"
+sidebarTitle: "Ausgänge speichern"
+description: "Comfy Router-Ausgänge mit persist_outputs in der Warteschlange behalten: wie lange Ergebnis-URLs gelten und was Comfy von Eingängen und Ausgängen behält."
+translationSourceHash: e32b0f91
+translationFrom: development/comfy-router/save-outputs.mdx
+translationBlockHashes:
+  "_intro": 9cc2b875
+  "Save a run's outputs to your workspace": 5d7c910d
+  "Find saved outputs in your workspace": 8586f53e
+  "Handle a refused save": 7ed6a2a8
+  "Download results before their URLs expire": 3913e42f
+  "Know what Comfy keeps": 1e236a4f
+---
+
+Wenn Sie ein Modell über Comfy Router ausführen, verweist das Ergebnis häufig per Link auf die generierten Dateien, anstatt sie mitzuliefern, und diese Links laufen ab. Das Ergebnis einer [Anfrage in der Warteschlange](/de/development/comfy-router/queue) bleibt 24 Stunden nach Abschluss der Anfrage lesbar, und ein Dateilink kann früher ablaufen. Um die Dateien zu behalten, laden Sie sie herunter, wenn Sie das Ergebnis abrufen, oder weisen Sie Router beim Absenden des Laufs an, sie in Ihrem Comfy Cloud Workspace zu speichern.
+
+<Note>
+  Router speichert Dateien nur bei Modellen, deren Ergebnis per Link auf die generierte Datei verweist:
+
+  - **Black Forest Labs**: `bfl/flux-2-pro`, `bfl/flux-2-max`, `bfl/flux-pro-1.1`, `bfl/flux-pro-1.1-ultra`, `bfl/flux-kontext-pro`, `bfl/flux-kontext-max`, `bfl/flux-pro-1.0-expand` und `bfl/flux-pro-1.0-fill`.
+  - **xAI**: jedes Bild- und Videomodell von Grok Imagine unter `xai/*`.
+  - **HeyGen**: `heygen/starfish`.
+
+  Bei allen anderen Modellen wird der Lauf wie gewohnt abgeschlossen, und es wird nichts gespeichert.
+</Note>
+
+## Ausgaben eines Laufs in Ihrem Workspace speichern
+
+Beim Speichern werden die generierten Dateien eines Laufs in die Assets Ihres Workspace kopiert, sodass sie nicht mit den Links des Ergebnisses ablaufen. Sie fordern dies beim Absenden in die Warteschlange an, daher benötigen Sie dieselbe Einrichtung wie für [Anfragen in der Warteschlange](/de/development/comfy-router/queue#bevor-sie-beginnen). Fügen Sie `persist_outputs=true` zur URL des Absendens in die Warteschlange hinzu und senden Sie denselben Request-Body wie ohne die Option:
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests?persist_outputs=true" \
+  -H "X-API-Key: $COMFY_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "a red teapot on a windowsill, morning light"}'
+```
+
+Der Router antwortet mit `201` und demselben Handle wie bei jedem Absenden in die Warteschlange. Verfolgen Sie die Anfrage wie unter [Anfragen in der Warteschlange](/de/development/comfy-router/queue#status-prüfen) beschrieben. Das Speichern ändert nichts daran, was für den Lauf berechnet wird. Preise und Credit-Beträge finden Sie unter [Preise von Comfy Router](https://router.comfy.org/pricing/).
+
+Behalten Sie diese Regeln im Blick, wenn Sie die Option senden:
+
+- `persist_outputs` akzeptiert nur `true` oder `false`. Jeder andere Wert wird mit `400` und `invalid_input` abgelehnt. Wenn Sie es weglassen, ist das dasselbe wie `false`.
+- Senden Sie die Option beim Absenden in die Warteschlange. Die synchrone Route `POST /v2/models/{provider}/{model}` lehnt `persist_outputs=true` mit `400` und `invalid_input` ab und führt nichts aus, da das Speichern bei synchronen Aufrufen nicht aktiviert ist.
+- Ein erneuter Versuch mit demselben `Idempotency-Key` muss denselben `persist_outputs`-Wert wie das Original senden. Ein abweichender Wert wird mit `409` abgelehnt.
+
+## Gespeicherte Ausgaben in Ihrem Workspace finden
+
+Router speichert die Dateien nach Abschluss der Anfrage in den Assets des Workspace, der hinter Ihrem API-Schlüssel steht. Jede Datei ist ein Ausgabe-Asset:
+
+- **Name**: `output-1`, `output-2` und so weiter, in der Reihenfolge, in der die Dateien im Ergebnis erscheinen, mit einer Erweiterung, die zur Datei passt, z. B. `output-1.png`.
+- **Tag**: `source:router-api`.
+- **Metadaten**: ein `router`-Objekt mit `model`, `request_id` und `output_index`, sodass Sie das Asset seiner Anfrage zuordnen können.
+
+Um die gespeicherten Dateien aufzulisten, filtern Sie die Assets des Workspace mit der Comfy Cloud Assets-API nach diesem Tag und verwenden Sie denselben API-Schlüssel:
+
+```bash
+curl "https://cloud.comfy.org/api/assets?include_tags=source:router-api" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Die Auflistung gibt standardmäßig 20 Assets pro Seite zurück, Neueste zuerst. Wenn die Antwort `has_more: true` enthält, fordern Sie die nächste Seite an, indem Sie `offset` hinzufügen (zum Beispiel `&offset=20`, dann `&offset=40`), bis `has_more` `false` ist. Sie können die Seitengröße mit `limit` erhöhen, bis zu 500. Offset-Seiten sind kein Schnappschuss: Wenn ein Asset gelöscht wird, während Sie durch die Seiten blättern, verschiebt sich eine spätere Seite und kann eines überspringen. Wenn Sie jedes Asset benötigen, listen Sie erneut von Anfang an auf. Die Auflistung enthält auch Dateien, die von früheren Anfragen gespeichert wurden, daher ordnen Sie jedes Asset dieser Anfrage über die `request_id` in seinen `router`-Metadaten zu.
+
+Router speichert höchstens 16 Dateien aus einer Anfrage, und jede Datei kann bis zu 512 MiB groß sein. Gespeicherte Assets haben kein Ablaufdatum, daher bleiben sie im Workspace, bis Sie sie löschen.
+
+Die Statusabfrage und das Ergebnis melden nicht, ob das Speichern erfolgreich war, und sie enthalten keine Asset-IDs. Um das Speichern zu bestätigen, listen Sie die Assets des Workspace auf. Das Speichern kann noch laufen, nachdem die Anfrage `COMPLETED` anzeigt, daher gilt: Wenn kein Asset direkt nach dem Abholen des Ergebnisses die `request_id` der Anfrage trägt, warten Sie und listen Sie erneut auf, bevor Sie davon ausgehen, dass das Speichern fehlgeschlagen ist. Ein Speichern, das fehlschlägt, ändert weder den Status der Anfrage noch ihre Abbuchung noch das Ergebnis, das Sie abholen; holen Sie das Ergebnis daher wie gewohnt ab und laden Sie die Dateien herunter, wenn sie im Workspace fehlen.
+
+## Ein abgelehntes Speichern behandeln
+
+Router prüft `persist_outputs=true`, bevor er die Anfrage in die Warteschlange stellt. Ein abgelehntes Absenden reiht daher nichts in die Warteschlange ein und berechnet nichts:
+
+- **`403` mit `persist_outputs_forbidden`**: Der Workspace hat Zero Data Retention aktiviert und kann daher keine Ausgänge speichern. Senden Sie erneut ohne `persist_outputs` ab, um die Anfrage ohne Speichern auszuführen, oder fragen Sie Ihren Workspace-Administrator nach der Aufbewahrungseinstellung des Workspace.
+- **`503` mit `service_unavailable`**: Router konnte die Aufbewahrungseinstellung des Workspace noch nicht bestätigen. Versuchen Sie das Absenden nach kurzer Wartezeit erneut.
+
+## Ergebnisse herunterladen, bevor ihre URLs ablaufen
+
+Die Datei-URLs eines Ergebnisses sind nicht so lange gültig wie das Ergebnis selbst. Router kopiert die Dateien einiger Modelle in den Comfy-Speicher und fügt eine signierte Comfy-URL in das Ergebnis ein. Diese URL ist höchstens 24 Stunden ab dem Zeitpunkt gültig, an dem Router sie signiert, und bei einigen Modellen, etwa `minimax/*`, 12 Stunden. Eine URL, die der Anbieter hostet, folgt dessen eigener Ablaufzeit, die deutlich kürzer sein kann.
+
+Bei einer Anfrage in der Warteschlange kann ein Ergebnis, das noch eine URL des Anbieters enthält, nur 5 Minuten nach Abschluss der Anfrage abgerufen werden. Danach antwortet der Abruf mit `410` und `result_expired`.
+
+Laden Sie jede Datei herunter, wenn Sie das Ergebnis abrufen, anstatt die URL zu speichern. [Ergebnis-Assets](/de/development/comfy-router/reference#result-assets) listet auf, welche Dateien von Modellen Router kopiert und wie lange jede URL gültig ist.
+
+## Was Comfy aufbewahrt
+
+Comfy speichert die Eingabe und das Ergebnis einer Anfrage in der Warteschlange nur so lange, wie es zum Ausführen der Anfrage und zur Rückgabe des Ergebnisses an Sie benötigt:
+
+- **Eingabe und Ergebnis**: Router speichert beides 24 Stunden nach Abschluss der Anfrage. Danach löscht er beide. Die Statusabfrage antwortet weiterhin, und der Abruf antwortet mit `410` und `result_expired`.
+- **Zero Data Retention**: Wenn Ihr Workspace Zero Data Retention aktiviert hat, löscht Router die Eingabe einer Anfrage in der Warteschlange, sobald die Anfrage abgeschlossen ist. Es löscht das Ergebnis 10 Minuten nachdem Sie es erstmals abgerufen haben, oder 1 Stunde nach Abschluss der Anfrage, wenn Sie es nie abgerufen haben. Speichern Sie das Ergebnis auf Ihrer Seite, sobald Sie es erstmals abrufen.
+- **Gespeicherte Assets**: Die Dateien, die Sie mit `persist_outputs` gespeichert haben, bleiben in Ihrem Workspace, bis Sie sie löschen.

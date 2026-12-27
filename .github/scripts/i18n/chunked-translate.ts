@@ -109,14 +109,15 @@ export function parseFrontmatterAndBody(content: string): { frontmatter: string;
   return { frontmatter: `${match[1]}\n`, body: match[2] };
 }
 
+// A rejected forced refresh keeps its label position but must not compare as current.
 function parseBlockHashEntry(
   line: string
 ): { label: string; hash: string } | null {
-  const quoted = line.match(/^\s{2}("(?:\\.|[^"\\])*"):\s*"?([a-f0-9]{8})"?\s*$/);
+  const quoted = line.match(/^\s{2}("(?:\\.|[^"\\])*"):\s*"?([a-f0-9]{8}|pending)"?\s*$/);
   if (quoted) {
     return { label: JSON.parse(quoted[1]!) as string, hash: quoted[2]! };
   }
-  const plain = line.match(/^\s{2}([^:]+):\s*"?([a-f0-9]{8})"?\s*$/);
+  const plain = line.match(/^\s{2}([^:]+):\s*"?([a-f0-9]{8}|pending)"?\s*$/);
   if (plain) {
     return { label: plain[1]!.trim(), hash: plain[2]! };
   }
