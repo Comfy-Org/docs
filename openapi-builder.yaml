@@ -1051,9 +1051,9 @@ paths:
       summary: Get a scoped upload URL for private content
       description: 'Private custom nodes and private models upload the same way: ask for a scoped upload URL, then PUT the bytes straight to GCS so the file never passes through Builder. The returned blobId is referenced from the definition.
 
-        A request with `reuse: true` may instead be answered with a blob the workspace already holds for these exact bytes and no upload URL; see BlobUpload.deduplicated. Without it every request mints a fresh upload, which is also how a client replaces a blob whose stored bytes turned out wrong: ask again without `reuse` and upload to the fresh address.
+        Builder tries to reuse an existing upload in the same workspace by default, even when the request omits `reuse` or uses a different filename. If `deduplicated` is true, use the returned blobId without transferring anything. Set `reuse: false` to force a fresh upload, for example to replace a blob whose stored bytes are wrong.
 
-        A request with `parts: true` is answered with one link per piece instead of one uploadUrl (see BlobUpload.parts). The client PUTs each piece, asks POST /v1/blobs/{id}/parts for fresh links to the pieces not landed when the first ones expire, and calls POST /v1/blobs/{id}/complete once every piece is in, which joins them into the one object a one-PUT upload leaves.
+        For a fresh upload with `parts: true`, the response carries one link per piece instead of one uploadUrl (see BlobUpload.parts). PUT each piece, use POST /v1/blobs/{id}/parts to refresh links for pieces not yet stored, then call POST /v1/blobs/{id}/complete once all pieces are stored. A deduplicated response has no parts and needs no completion call.
 
         '
       requestBody:
@@ -2724,14 +2724,14 @@ components:
             '
         reuse:
           type: boolean
-          default: false
-          description: 'True lets the answer be a blob the workspace already holds for these exact bytes, with `deduplicated: true` and no uploadUrl; a client that sends it must branch on `deduplicated`. Absent or false, the answer is always a fresh upload (one uploadUrl, or `parts` when parts is true), whatever the workspace holds, which is what a client written before this field expects and how a client replaces a held blob whose stored bytes are wrong.
+          default: true
+          description: 'Absent or true, Builder looks for an existing upload in the same workspace by kind, declared sha256 and sizeBytes, regardless of filename. For models, Builder checks that the stored object exists and has the expected size without rehashing it during lookup. A stored node_zip can be reused only if it is at most 256 MiB and its bytes match the expected digests, including any declared blake3. A match can return a separate blobId for the requested filename or blake3 that references the same stored object. False skips lookup and forces a fresh upload: one uploadUrl, or parts when parts is true.
 
             '
         parts:
           type: boolean
           default: false
-          description: 'True asks for the upload in pieces: the answer carries `parts`, one link per piece, and no uploadUrl. sizeBytes is split into at most 32 pieces of at least 64 MiB each (one piece below 128 MiB), and may be at most 128 GiB (137438953472 bytes); a larger one answers 400. Re-use applies first, as without it: a deduplicated answer has no pieces. Absent or false, the answer is one uploadUrl, as before this field.
+          description: 'For a fresh upload, true returns a parts list with one link per piece instead of one uploadUrl. sizeBytes is split into at most 32 pieces of at least 64 MiB each (one piece below 128 MiB), and may be at most 128 GiB (137438953472 bytes); a larger fresh multipart request answers 400. Absent or false, a fresh upload gets one uploadUrl. Reuse is checked first in either case: a deduplicated answer has no parts or uploadUrl.
 
             '
     BlobUpload:
@@ -2745,14 +2745,14 @@ components:
           description: Random, workspace-scoped id referenced from the definition.
         deduplicated:
           type: boolean
-          description: 'True when the request said `reuse: true` and this workspace already held these exact bytes (same kind, filename, sha256, size and blake3): blobId names the blob it already has, uploadUrl and expiresAt are absent, and the client must transfer nothing. False on every fresh mint, and always false for a request that did not ask to reuse. A fresh mint carries uploadUrl and expiresAt, or parts in their place when the request said `parts: true`.
+          description: 'True when Builder reuses an existing upload (see CreateBlobRequest.reuse). Use blobId without transferring anything; uploadUrl, expiresAt and parts are absent. False for a fresh upload, including all successful requests with reuse set to false. A fresh response carries uploadUrl and expiresAt, or a parts list with its own per-piece URLs and expiry times.
 
             Branch on this rather than on uploadUrl being absent. A presigned PUT is signed create-only, so replaying an old one against content that already exists fails rather than harmlessly re-uploading.
 
             '
         uploadUrl:
           type: string
-          description: 'Presigned PUT; size-locked and no-overwrite. The PUT must send the header `x-goog-if-generation-match: 0`. The link is signed with that header, so a PUT without it is refused. Present unless deduplicated is true, which only a request with `reuse: true` can get, or the request said `parts: true`.'
+          description: 'Presigned PUT; size-locked and no-overwrite. The PUT must send the header `x-goog-if-generation-match: 0`. The link is signed with that header, so a PUT without it is refused. Present unless deduplicated is true or the request said `parts: true`.'
         expiresAt:
           type: string
           format: date-time
