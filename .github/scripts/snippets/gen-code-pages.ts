@@ -1485,14 +1485,18 @@ const XAI_IMAGE_QUALITY_RETIREMENT = "xAI retired `grok-imagine-image-quality` o
  * router-schemas request descriptions state; the retired-model error names the
  * successor. Their pages render only request properties, so the notice lives here.
  */
-const tencent3dRetirement = (model: string, successor: string, page: string) =>
-  `Tencent retires \`${model}\` on January 3, 2027 at 16:00 UTC. From that time Comfy Router refuses every call to it. The successor is [${successor}](/${page}/code).`;
+const tencent3dRetirement = (model: string, successor: string, page?: string) =>
+  page
+    ? `Tencent retires \`${model}\` on January 3, 2027 at 16:00 UTC. From that time Comfy Router refuses every call to it. The successor is [${successor}](/${page}/code).`
+    : `Tencent retires \`${model}\` on January 3, 2027 at 16:00 UTC. From that time Comfy Router refuses every call to it. The successor is ${successor}.`;
 export const MODEL_NOTICES: Record<string, string> = {
   "xai/grok-imagine-image-pro": `xAI retired \`grok-imagine-image-pro\` on [May 15, 2026](https://docs.x.ai/developers/migration/may-15-retirement), and routed its requests to \`grok-imagine-image-quality\`. ${XAI_IMAGE_QUALITY_RETIREMENT}`,
   "xai/grok-imagine-image-quality": XAI_IMAGE_QUALITY_RETIREMENT,
   "tencent/hunyuan-3d-uv": tencent3dRetirement("tencent/hunyuan-3d-uv", "Hy 3D Uv 4.0", "development/comfy-router/models/tencent/hy-3d-uv-4-0"),
   "tencent/hunyuan-3d-smart-topology": tencent3dRetirement("tencent/hunyuan-3d-smart-topology", "Hy 3D Polygen Mesh 3.0", "development/comfy-router/models/tencent/hy-3d-polygen-mesh-3-0"),
-  "tencent/hunyuan-3d-texture-edit": tencent3dRetirement("tencent/hunyuan-3d-texture-edit", "Hy 3D 3.6", "development/comfy-router/models/tencent/hy-3d-3-6"),
+  // The successor is Hy3D Texture 3.6, which has no Router page; hy-3d-3.6 accepts only
+  // text or image inputs, not the 3d input texture editing needs.
+  "tencent/hunyuan-3d-texture-edit": tencent3dRetirement("tencent/hunyuan-3d-texture-edit", "Hy3D Texture 3.6"),
 };
 
 /** The notices for every model a page documents, each once, as `<Warning>` blocks. */
