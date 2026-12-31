@@ -8,7 +8,7 @@ openapi: 3.0.3
 info:
   title: Comfy API v2
   version: 2.0.0
-  description: "The official, versioned HTTP API for running ComfyUI workflows from\nexternal applications: upload inputs, submit a workflow, observe\nexecution, retrieve results.\n\nDesign principles:\n- **Poll-first.** Every capability is reachable via plain GET polling;\n  the SSE stream is a live enhancement, never the source of truth.\n- **Everything is resumable.** Submission is idempotent; job and output\n  records are retrievable by ID. `expires_at` marks when output content\n  may stop being served, not when the records go. Exception: where a\n  serverless deployment sweeps expired assets, an expired asset's record\n  is deleted with its content. Job records are never deleted at\n  `expires_at`.\n- **UUID identity, content-addressed dedup.** Assets are UUID-identified\n  records over blobs keyed by a server-computed blake3 hash. The hash is\n  nullable and may be computed lazily.\n- **Follow links, don't build URLs.** Responses embed follow-up URLs.\n\nAdditive changes only within v2; breaking changes require v3.\n"
+  description: "The official, versioned HTTP API for running ComfyUI workflows from\nexternal applications: upload inputs, submit a workflow, observe\nexecution, retrieve results.\n\nDesign principles:\n- **Poll-first.** Every capability is reachable via plain GET polling;\n  the SSE stream is a live enhancement, never the source of truth.\n- **Everything is resumable.** Submission is idempotent; job and output\n  records are retrievable by ID. `expires_at` marks when output content\n  may stop being served, not when the records go. Exception: where a\n  serverless deployment sweeps expired assets, an expired asset's record\n  is deleted with its content. Job records are never deleted at\n  `expires_at`.\n- **UUID identity, content-addressed dedup.** Assets are UUID-identified\n  records over blobs keyed by a server-computed blake3 hash. The hash is\n  nullable and may be computed lazily.\n- **Follow links, don't build URLs.** Responses embed follow-up URLs.\n\nAdditive changes only within v2; breaking changes require v3.\n\nIf the caller disconnects during managed-identity admission, the\nserverless gateway records status 499 with an empty body. This status\nhas no JSON error code; the departed caller cannot read the response.\n"
 servers:
 - url: http://127.0.0.1:8189
   description: Self-hosted (comfy-api-proxy)
@@ -751,9 +751,11 @@ paths:
         no `Idempotency-Replayed` header.
 
 
-        Reserved for post-MVP and rejected if present today: `webhook_url`,
+        Reserved for post-MVP and rejected if present today: `webhook_url`
 
-        `inputs`.
+        (`422` `webhook_url_not_supported`) and `inputs` (`422`
+
+        `inputs_not_supported`). `null` is the same as absent.
 
         '
       x-idempotency-key: recommended
@@ -835,7 +837,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '422':
-          description: '`invalid_workflow` (with per-node details), `workflow_format_ui`, `missing_asset`, `idempotency_key_reuse`, `metadata_invalid` (for a bad key or value, the message and `details.key` name the key; for more than 16 pairs, the message gives the count and there are no `details`), or `metadata_not_supported` (a surface that keeps no job labels yet). On a deployment, also `model_not_ready` (the workflow names a model file still being added to the deployment; send it again once the file shows Ready) or `model_failed` (the file was not added; remove it and add it again). A workflow whose running nodes load a library model the deployment''s Release model policy does not allow is `invalid_workflow`, with `model_not_allowed` node errors.'
+          description: '`invalid_workflow` (with per-node details), `workflow_format_ui`, `missing_asset`, `idempotency_key_reuse`, `metadata_invalid` (for a bad key or value, the message and `details.key` name the key; for more than 16 pairs, the message gives the count and there are no `details`), `metadata_not_supported` (a surface that keeps no job labels yet), or `webhook_url_not_supported` or `inputs_not_supported` (the body carries that reserved field). On a deployment, also `model_not_ready` (the workflow names a model file still being added to the deployment; send it again once the file shows Ready) or `model_failed` (the file was not added; remove it and add it again). A workflow whose running nodes load a library model the deployment''s Release model policy does not allow is `invalid_workflow`, with `model_not_allowed` node errors.'
           content:
             application/json:
               schema:
@@ -1156,7 +1158,7 @@ paths:
           description: Node- and step-level progress, throttled server-side (~2/s). Complete snapshot per event.
           schema: '#/components/schemas/Progress'
         preview:
-          description: In-progress preview image (JPEG, base64), throttled; server keeps only the most recent, pushed on connect.
+          description: In-progress preview image (base64), throttled; server keeps only the most recent, pushed on connect.
           schema: '#/components/schemas/PreviewEvent'
         output:
           description: 'Emitted the moment each output asset is committed, carrying the same `Output` object that appears on `job.outputs[]`. A latency optimization only: it lets a client render each result as it lands instead of waiting for the terminal `status` event. It is delivered best-effort over the live broadcast path — an output whose durable asset record is not yet resolvable when its node finishes may be delivered on a slightly later event or, failing that, only in the terminal `status` snapshot — so the authoritative, complete set of outputs is always `job.outputs[]` on `GET /api/v2/jobs/{id}` and on the terminal `status` event. A client must therefore treat these as additive hints and must not assume it receives one per output.'
@@ -1303,7 +1305,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
     Forbidden:
-      description: '`forbidden` — authenticated but not allowed. On a serverless deployment, also `sso_required` — the key is valid, but the account must sign in through its organization''s single sign-on, which does not accept this key; it can come back on any operation.'
+      description: '`forbidden` — authenticated but not allowed. On a serverless deployment, also `sso_required` — the key is valid, but the account must sign in through its organization''s single sign-on, which does not accept this key; it can come back on any operation. Also `managed_identity_refused` — the managed credential binding or lease admission was refused before the operation ran.'
       content:
         application/json:
           schema:
@@ -2164,11 +2166,15 @@ components:
 
         tag over the tag limits), `content_blocked` (451:
 
-        content moderation flagged the asset''s bytes) and `sso_required` (403:
+        content moderation flagged the asset''s bytes), `sso_required` (403:
 
         the key is valid, but the account must sign in through its
 
-        organization''s single sign-on, which does not accept this key).
+        organization''s single sign-on, which does not accept this key) and
+
+        `managed_identity_refused` (403: the managed credential binding or
+
+        lease admission was refused before the operation ran).
 
         Comfy Cloud''s asset upload adds `invalid_content_type` (422: the
 
@@ -2192,7 +2198,11 @@ components:
 
         this surface keeps no job labels yet), `invalid_metadata_filter` (400)
 
-        and `invalid_cursor` (400). A surface that does not list jobs yet
+        and `invalid_cursor` (400). A job submit that carries a reserved field
+
+        answers `webhook_url_not_supported` (422) or `inputs_not_supported`
+
+        (422). A surface that does not list jobs yet
 
         answers `not_implemented` (501). A 429 is disambiguated
 
@@ -2247,7 +2257,7 @@ components:
           nullable: true
     PreviewEvent:
       type: object
-      description: SSE `preview` event payload (JPEG, base64, throttled).
+      description: SSE `preview` event payload (base64 image, throttled).
       required:
       - node_id
       - content_type
@@ -2255,11 +2265,14 @@ components:
       properties:
         node_id:
           type: string
+          description: The workflow node the preview comes from; empty when ComfyUI does not name it.
         content_type:
           type: string
+          description: The image's type, `image/jpeg` or `image/png`.
           example: image/jpeg
         data_base64:
           type: string
+          description: The image file, base64-encoded.
     LogEvent:
       type: object
       description: SSE `log` event payload. Best-effort diagnostics.
