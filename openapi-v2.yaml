@@ -8,7 +8,7 @@ openapi: 3.0.3
 info:
   title: Comfy API v2
   version: 2.0.0
-  description: "The official, versioned HTTP API for running ComfyUI workflows from\nexternal applications: upload inputs, submit a workflow, observe\nexecution, retrieve results.\n\nDesign principles:\n- **Poll-first.** Every capability is reachable via plain GET polling;\n  the SSE stream is a live enhancement, never the source of truth.\n- **Everything is resumable.** Submission is idempotent; job and output\n  records are retrievable by ID. `expires_at` marks when output content\n  may stop being served, not when the records go. Exception: where a\n  serverless deployment sweeps expired assets, an expired asset's record\n  is deleted with its content. Job records are never deleted at\n  `expires_at`.\n- **UUID identity, content-addressed dedup.** Assets are UUID-identified\n  records over blobs keyed by a server-computed blake3 hash. The hash is\n  nullable and may be computed lazily.\n- **Follow links, don't build URLs.** Responses embed follow-up URLs.\n\nAdditive changes only within v2; breaking changes require v3.\n"
+  description: "The official, versioned HTTP API for running ComfyUI workflows from\nexternal applications: upload inputs, submit a workflow, observe\nexecution, retrieve results.\n\nDesign principles:\n- **Poll-first.** Every capability is reachable via plain GET polling;\n  the SSE stream is a live enhancement, never the source of truth.\n- **Everything is resumable.** Submission is idempotent; job and output\n  records are retrievable by ID. `expires_at` marks when output content\n  may stop being served, not when the records go. Exception: where a\n  serverless deployment sweeps expired assets, an expired asset's record\n  is deleted with its content. Job records are never deleted at\n  `expires_at`.\n- **UUID identity, content-addressed dedup.** Assets are UUID-identified\n  records over blobs keyed by a server-computed blake3 hash. The hash is\n  nullable and may be computed lazily.\n- **Follow links, don't build URLs.** Responses embed follow-up URLs.\n\nAdditive changes only within v2; breaking changes require v3.\n\nIf the caller disconnects during managed-identity admission, the\nserverless gateway records status 499 with an empty body. This status\nhas no JSON error code; the departed caller cannot read the response.\n"
 servers:
 - url: http://127.0.0.1:8189
   description: Self-hosted (comfy-api-proxy)
@@ -256,7 +256,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '413':
-          description: 'The upload is over a body limit, sent by the edge proxy or the server''s body limit. On Comfy Cloud (200 MB, 200,000,000 bytes) and on deployment-scoped surfaces (160 MB, 160,000,000 bytes) the server''s own body limit (the Echo layer) sends a plain 413 before the upload is handled when the request declared a `Content-Length` over it; a body without a declared length is not guaranteed this 413. An edge proxy in front of the surface can also refuse a large body — including a chunked one, whether or not a `Content-Length` is declared — with its own 413; in production a CDN edge in front of Comfy Cloud refuses a body over its upload cap before it reaches the server. This spec attaches no schema to the 413 response, so none of these bodies can be decoded from it: the server''s 413 is not an `ErrorEnvelope`, and while the self-hosted proxy refuses a file over its configured cap (100 MiB by default) with an `ErrorEnvelope` whose code is `payload_too_large`, that body is untyped here too. Because the server can refuse on the declared `Content-Length` (and the edge before the body is read), a client that writes the whole body before reading the response may see the connection reset and lose the 413. Check the body size before sending; `Expect: 100-continue` helps only when every hop in front of the server waits for the server''s answer instead of replying `100 Continue` itself.'
+          description: 'The upload is over a body limit, sent by the edge proxy or the server''s body limit. On Comfy Cloud (200 MB, 200,000,000 bytes) and on deployment-scoped surfaces (160 MB, 160,000,000 bytes) the server''s own body limit (the Echo layer) sends a plain 413 before the upload is handled when the request declared a `Content-Length` over it; a body without a declared length is not guaranteed this 413. An edge proxy in front of the surface can also refuse a large body — including a chunked one, whether or not a `Content-Length` is declared — with its own 413; in production a CDN edge in front of Comfy Cloud refuses a body over its upload cap before it reaches the server. This spec attaches no schema to the 413 response, so none of these bodies can be decoded from it: the server''s 413 is not an `ErrorEnvelope`, and while the self-hosted proxy refuses a file over its configured cap (100 MiB by default) with an `ErrorEnvelope` whose code is `payload_too_large`, that body is untyped here too. A deployment also answers 413 with that same untyped `ErrorEnvelope` when the platform''s asset storage refuses the stored file as too large after reading it. Because the server can refuse on the declared `Content-Length` (and the edge before the body is read), a client that writes the whole body before reading the response may see the connection reset and lose the 413. Check the body size before sending; `Expect: 100-continue` helps only when every hop in front of the server waits for the server''s answer instead of replying `100 Continue` itself.'
         '422':
           description: '`idempotency_key_reuse`, `input_blocked` (the bytes are already stored and flagged by content moderation, so `file_path` is not registered for them), `upload_timed_out` (the client stopped sending or sent too slowly; the server cannot recover the upload, so retry it from a faster connection), or validation failure — including a `tags` set over the limits above or a disallowed tag (`invalid_request` on a deployment or the self-hosted proxy; a deployment answers with a plain 500 a body whose Content-Type is missing, is neither `multipart/form-data` nor `multipart/mixed`, is otherwise unparseable as a media type (an unquoted empty `boundary=` among these; a quoted empty `boundary=""` parses and fails here with `invalid_request`), or carries no `boundary` parameter; a `multipart/mixed` body with a boundary is parsed like a form and either succeeds or fails here instead). On a deployment that includes a truncated `file` part: the body ends inside the part, before the delimiter that ends it. A body that stops right at that delimiter, without the final `--`, is not rejected: the part reads as complete and is stored. Comfy Cloud''s asset upload answers validation failure instead with `invalid_content_type` (the request is not `multipart/form-data` with a boundary), `invalid_body` (a malformed multipart body or upload field) or `validation_error` (the platform refused the upload, for example an image over the size cap or a disallowed tag). Cloud refuses a malformed multipart body with `invalid_body` when the fault is found before the `file` part. Cloud stops parsing at `file`, so parts after it are never read, and a body that ends inside the streamed file currently gets 500 `upstream_error` instead. The exception is an upload with `expected_hash`: if Cloud accepts the upload before the whole file is read, it reads the rest. A body that ends inside the `file` part, before its delimiter, then gets `invalid_body`, and a complete body gets 500 `upstream_error` instead of 201 or 409; in both cases the asset is already stored, holding only the part of the file read before the upload was accepted. `invalid_body` also covers `tags` parts over the 8 KiB combined cap described under `tags`, and a body sent without a declared length that is cut off at the body limit, as described for this operation. Cloud uses the same code for a missing `file`; a missing `content_type`, or one that breaks the rules under `content_type`; a missing `file_path`, or one that is absolute, starts with `.`, contains `..`, is not already in clean form (no `//`, no `.` segment such as `/./`, and no trailing `/`) or breaks the rules under `file_path`; a `content_type`, `file_path` or `expected_hash` part over 8 KiB; and a non-empty `expected_hash` that is not `blake3:` followed by 64 lowercase hex characters. A `content_type` or `file_path` sent only after `file` counts as missing (see the field-order rule above). Any Content-Type other than `multipart/form-data` with a `boundary` (including a missing or unparseable one) gets `invalid_content_type` on Cloud. On Comfy Cloud and on a deployment, an `expected_hash` part that is present but empty is a malformed field (`invalid_body` on Comfy Cloud, `invalid_request` on a deployment), not an omitted hash.'
           content:
@@ -751,9 +751,11 @@ paths:
         no `Idempotency-Replayed` header.
 
 
-        Reserved for post-MVP and rejected if present today: `webhook_url`,
+        Reserved for post-MVP and rejected if present today: `webhook_url`
 
-        `inputs`.
+        (`422` `webhook_url_not_supported`) and `inputs` (`422`
+
+        `inputs_not_supported`). `null` is the same as absent.
 
         '
       x-idempotency-key: recommended
@@ -835,7 +837,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '422':
-          description: '`invalid_workflow` (with per-node details), `workflow_format_ui`, `missing_asset`, `idempotency_key_reuse`, `metadata_invalid` (for a bad key or value, the message and `details.key` name the key; for more than 16 pairs, the message gives the count and there are no `details`), or `metadata_not_supported` (a surface that keeps no job labels yet). On a deployment, also `model_not_ready` (the workflow names a model file still being added to the deployment; send it again once the file shows Ready) or `model_failed` (the file was not added; remove it and add it again). A workflow whose running nodes load a library model the deployment''s Release model policy does not allow is `invalid_workflow`, with `model_not_allowed` node errors.'
+          description: '`invalid_workflow` (with per-node details), `workflow_format_ui`, `missing_asset`, `storage_location_denied` or `storage_location_removed` (an input file is in storage that refuses access to it or was removed), `idempotency_key_reuse`, `metadata_invalid` (for a bad key or value, the message and `details.key` name the key; for more than 16 pairs, the message gives the count and there are no `details`), `metadata_not_supported` (a surface that keeps no job labels yet), or `webhook_url_not_supported` or `inputs_not_supported` (the body carries that reserved field). On a deployment, also `model_not_ready` (the workflow names a model file still being added to the deployment; send it again once the file shows Ready) or `model_failed` (the file was not added; remove it and add it again). A workflow whose running nodes load a library model the deployment''s Release model policy does not allow is `invalid_workflow`, with `model_not_allowed` node errors.'
           content:
             application/json:
               schema:
@@ -1156,7 +1158,7 @@ paths:
           description: Node- and step-level progress, throttled server-side (~2/s). Complete snapshot per event.
           schema: '#/components/schemas/Progress'
         preview:
-          description: In-progress preview image (JPEG, base64), throttled; server keeps only the most recent, pushed on connect.
+          description: In-progress preview image (base64), throttled; server keeps only the most recent, pushed on connect.
           schema: '#/components/schemas/PreviewEvent'
         output:
           description: 'Emitted the moment each output asset is committed, carrying the same `Output` object that appears on `job.outputs[]`. A latency optimization only: it lets a client render each result as it lands instead of waiting for the terminal `status` event. It is delivered best-effort over the live broadcast path — an output whose durable asset record is not yet resolvable when its node finishes may be delivered on a slightly later event or, failing that, only in the terminal `status` snapshot — so the authoritative, complete set of outputs is always `job.outputs[]` on `GET /api/v2/jobs/{id}` and on the terminal `status` event. A client must therefore treat these as additive hints and must not assume it receives one per output.'
@@ -1303,7 +1305,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
     Forbidden:
-      description: '`forbidden` — authenticated but not allowed. On a serverless deployment, also `sso_required` — the key is valid, but the account must sign in through its organization''s single sign-on, which does not accept this key; it can come back on any operation.'
+      description: '`forbidden` — authenticated but not allowed. On a serverless deployment, also `sso_required` — the key is valid, but the account must sign in through its organization''s single sign-on, which does not accept this key; it can come back on any operation. Also `managed_identity_refused` — the managed credential binding or lease admission was refused before the operation ran.'
       content:
         application/json:
           schema:
@@ -1330,7 +1332,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
     DeploymentLookupUnavailable:
-      description: 'On deployment-scoped surfaces, `deployment_lookup_unavailable`: the deployment this address names could not be looked up just now. The request was refused before it did anything (nothing was created, read, changed or canceled), so the same request can be sent again after `Retry-After`. Every operation at a deployment''s address can answer this way. A job submit can also answer this 503 with `database_unavailable`: the job could not be saved just now and nothing was started, so the same request can be sent again after `Retry-After`. No other operation answers `database_unavailable`. On Comfy Cloud an asset upload can also answer this 503 with `upload_busy`: the server is busy with other uploads and nothing was stored, so the same upload can be sent again after `Retry-After`. Any operation can also answer this 503 with `auth_unavailable`: the credential could not be checked just now, so the same request can be sent again after `Retry-After`. A job status read can also answer it with `output_unavailable`: an output of the job could not be prepared just now, and the job is unchanged. A transient storage failure clears on a later read after `Retry-After`; an output whose stored address is broken answers it on every read until the platform repairs the output. A job submit also answers `deployment_lookup_unavailable` when a node the workflow would run loads a model from the workspace''s library and the model policy of the deployment''s Release could not be read just now: nothing was started, so the same request can be sent again after `Retry-After`.'
+      description: 'On deployment-scoped surfaces, `deployment_lookup_unavailable`: the deployment this address names could not be looked up just now. The request was refused before it did anything (nothing was created, read, changed or canceled), so the same request can be sent again after `Retry-After`. Every operation at a deployment''s address can answer this way. A job submit can also answer this 503 with `database_unavailable`: the job could not be saved just now and nothing was started, so the same request can be sent again after `Retry-After`. No other operation answers `database_unavailable`. A job submit can also answer this 503 with `storage_unavailable`: the storage holding the workflow''s input files could not be reached just now and nothing was started, so the same request can be sent again. On Comfy Cloud an asset upload can also answer this 503 with `upload_busy`: the server is busy with other uploads and nothing was stored, so the same upload can be sent again after `Retry-After`. Any operation can also answer this 503 with `auth_unavailable`: the credential could not be checked just now, so the same request can be sent again after `Retry-After`. A job status read can also answer it with `output_unavailable`: an output of the job could not be prepared just now, and the job is unchanged. A read that lists an output it cannot prepare with `unavailable_reason` answers it only where the job''s outputs could not be listed at all. On any other read, a transient storage failure clears on a later read after `Retry-After`; an output whose stored address is broken answers it on every read until the platform repairs the output. An asset delete can also answer it with `assets_unavailable`: the asset''s storage could not be reached just now. The delete may already have happened, so the same delete sent again after `Retry-After` may answer `404`. An asset upload at a deployment''s address can also answer it with `storage_unavailable`: the upload''s storage could not be reached just now, or did not answer in time. The upload may or may not have been registered; the same upload sent again after `Retry-After` answers `201` or `200` with one asset either way. A job submit also answers `deployment_lookup_unavailable` when a node the workflow would run loads a model from the workspace''s library and the model policy of the deployment''s Release could not be read just now: nothing was started, so the same request can be sent again after `Retry-After`.'
       headers:
         Retry-After:
           $ref: '#/components/headers/RetryAfter'
@@ -2006,9 +2008,14 @@ components:
         url:
           type: string
           format: uri
+          description: 'Where to download the content: a signed URL, or a content operation of the server that answered, which needs the caller''s credential. Where `unavailable_reason` is present, it is always the output''s content operation (GET /api/v2/assets/{id}/content) on the deployment the job was read through.'
         url_expires_at:
           type: string
           format: date-time
+          description: When `url` stops working. Where `unavailable_reason` is present, when the output's content may stop being served.
+        unavailable_reason:
+          type: string
+          description: 'Why the output could not be given a signed URL just now, present only then and absent on every output that has one: asset_not_found (the asset is gone), file_missing (its file was deleted from storage), storage_unavailable, storage_location_denied or storage_location_removed. Clients tolerate unknown values. `url` then names the output''s content operation, which needs the caller''s credential in the `Authorization` header, so it answers 401 without one. It answers 404 to a workspace member other than the one who sent the job, and for an older job''s output once the deployment serves a release from another build. Following it does not promise the content: for asset_not_found and file_missing the caller gets 404, from the operation or from storage after its redirect. Only serverless deployments set this field.'
         job_id:
           type: string
           nullable: true
@@ -2139,6 +2146,14 @@ components:
 
         keeps answering),
 
+        `assets_unavailable` (503 + Retry-After, on an asset delete: the
+
+        asset''s storage could not be reached just now, and the delete may
+
+        already have happened, so a retry after `Retry-After` may answer
+
+        `404`),
+
         `deployment_stopped` (422 — terminal deployment state; a retry
 
         cannot succeed without operator action), `invalid_request` (422:
@@ -2151,11 +2166,15 @@ components:
 
         tag over the tag limits), `content_blocked` (451:
 
-        content moderation flagged the asset''s bytes) and `sso_required` (403:
+        content moderation flagged the asset''s bytes), `sso_required` (403:
 
         the key is valid, but the account must sign in through its
 
-        organization''s single sign-on, which does not accept this key).
+        organization''s single sign-on, which does not accept this key) and
+
+        `managed_identity_refused` (403: the managed credential binding or
+
+        lease admission was refused before the operation ran).
 
         Comfy Cloud''s asset upload adds `invalid_content_type` (422: the
 
@@ -2179,7 +2198,11 @@ components:
 
         this surface keeps no job labels yet), `invalid_metadata_filter` (400)
 
-        and `invalid_cursor` (400). A surface that does not list jobs yet
+        and `invalid_cursor` (400). A job submit that carries a reserved field
+
+        answers `webhook_url_not_supported` (422) or `inputs_not_supported`
+
+        (422). A surface that does not list jobs yet
 
         answers `not_implemented` (501). A 429 is disambiguated
 
@@ -2234,7 +2257,7 @@ components:
           nullable: true
     PreviewEvent:
       type: object
-      description: SSE `preview` event payload (JPEG, base64, throttled).
+      description: SSE `preview` event payload (base64 image, throttled).
       required:
       - node_id
       - content_type
@@ -2242,11 +2265,14 @@ components:
       properties:
         node_id:
           type: string
+          description: The workflow node the preview comes from; empty when ComfyUI does not name it.
         content_type:
           type: string
+          description: The image's type, `image/jpeg` or `image/png`.
           example: image/jpeg
         data_base64:
           type: string
+          description: The image file, base64-encoded.
     LogEvent:
       type: object
       description: SSE `log` event payload. Best-effort diagnostics.
