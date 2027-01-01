@@ -1,16 +1,18 @@
 ---
 title: "Guardar las salidas de Comfy Router en tu espacio de trabajo"
 sidebarTitle: "Guardar salidas"
-description: "Conserva las salidas de Comfy Router con persist_outputs en ejecuciones en cola y averigua cuánto duran las URL y qué guarda Comfy de entradas y salidas."
-translationSourceHash: e32b0f91
+description: "Conserva las salidas de Comfy Router con persist_outputs en ejecuciones en cola, recupera un resultado sin un segundo cargo y mira qué guarda Comfy y cuánto."
+translationSourceHash: fc8e8120
 translationFrom: development/comfy-router/save-outputs.mdx
 translationBlockHashes:
   "_intro": 9cc2b875
   "Save a run's outputs to your workspace": 5d7c910d
-  "Find saved outputs in your workspace": 8586f53e
+  "Find saved outputs in your workspace": 84298dd4
+  "Check whether the save worked": 4bcfbaab
+  "Get a result again": 741859ef
   "Handle a refused save": 7ed6a2a8
   "Download results before their URLs expire": 3913e42f
-  "Know what Comfy keeps": 1e236a4f
+  "Know what Comfy keeps": 8cf1e8ce
 ---
 
 Cuando ejecutas un modelo a través de Comfy Router, el resultado suele incluir enlaces a los archivos generados en lugar de contenerlos, y esos enlaces caducan. El resultado de una [solicitud en cola](/es/development/comfy-router/queue) permanece legible durante 24 horas después de que la solicitud termina, y un enlace a un archivo puede caducar antes. Para conservar los archivos, descárgalos cuando recojas el resultado, o pide a Router que los guarde en tu espacio de trabajo de Comfy Cloud cuando envíes la ejecución.
@@ -64,7 +66,140 @@ El listado devuelve 20 recursos por página de forma predeterminada, más recien
 
 Router guarda como máximo 16 archivos de una solicitud, y cada archivo puede tener hasta 512 MiB. Los recursos guardados no tienen fecha de vencimiento, así que permanecen en el espacio de trabajo hasta que los elimines.
 
-La lectura de estado y el resultado no reportan si la operación de guardado se completó, y no incluyen ID de recursos. Para confirmar el guardado, lista los recursos del espacio de trabajo. El guardado aún puede estar en curso después de que la solicitud indique `COMPLETED`, así que, si ningún recurso contiene el `request_id` de la solicitud justo después de que recojas el resultado, espera y vuelve a listar antes de asumir que hubo un error al guardar. Un guardado fallido no cambia el estado de la solicitud, su cargo ni el resultado que recoges, así que recoge el resultado como de costumbre y descarga los archivos si faltan en el espacio de trabajo.
+## Comprobar si el guardado funcionó
+
+La lectura de estado informa sobre el guardado de una solicitud que enviaste con `persist_outputs=true`:
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/status" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+```json
+{
+  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+  "status": "COMPLETED",
+  "asset_save_status": "saved",
+  "asset_outputs": [
+    { "output_index": 0, "status": "saved", "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7" }
+  ],
+  "assets": [{ "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7" }],
+  "status_url": "...",
+  "response_url": "...",
+  "cancel_url": "..."
+}
+```
+
+`asset_save_status` es uno de estos valores:
+
+| `asset_save_status` | Significado |
+| --- | --- |
+| `pending` | El guardado no ha comenzado. |
+| `saving` | El guardado está en curso. |
+| `saved` | Se guardaron todas las salidas. |
+| `partial` | Algunas salidas se guardaron y otras no. |
+| `failed` | No se guardó ninguna salida. |
+| `not_applicable` | No había nada que guardar, por ejemplo porque la ejecución falló o se canceló. |
+
+`asset_outputs` tiene una entrada por cada salida, con un `reason` cuando esa salida no se guardó. `assets` enumera solo los ID de los recursos guardados. Ambos pueden estar ausentes hasta que el guardado haya revisado las salidas. El guardado aún puede estar en curso después de que la solicitud indique `COMPLETED`, así que, mientras `asset_save_status` sea `pending` o `saving`, espera y vuelve a leer el estado. No esperes al guardado para recoger el resultado: recógelo y descarga sus archivos en cuanto termine la solicitud, porque algunos resultados solo se pueden recoger durante 5 minutos.
+
+Cuando recoges el resultado, el cuerpo del `200` es la salida del propio modelo, así que los mismos detalles llegan como encabezados:
+
+- **`X-Comfy-Asset-Save-Status`**: el valor de `asset_save_status`.
+- **`X-Comfy-Asset-Outputs`**: `asset_outputs` como cadena JSON.
+- **`X-Comfy-Assets`**: `assets` como cadena JSON.
+
+La lectura de estado sigue informando sobre el guardado después de que el resultado en sí deja de conservarse. Un guardado fallido no cambia el estado de la solicitud, su cargo ni el resultado que recoges. Si el guardado es `partial` o `failed`, usa los archivos que descargaste del resultado, o vuelve a recogerlo mientras todavía se conserve.
+
+## Obtener un resultado de nuevo
+
+Si perdiste un resultado, un archivo o un `request_id`, busca la solicitud original en lugar de ejecutar el modelo otra vez. Encontrar una solicitud y volver a recoger su resultado es gratis.
+
+<Warning>
+  No reenvíes una solicitud para recuperar su resultado. Una `Idempotency-Key` te protege durante 24 horas después del primer envío. Después de eso, la misma clave puede iniciar una nueva ejecución, y una nueva ejecución es un nuevo cargo. Un envío con una clave nueva siempre es una nueva ejecución.
+</Warning>
+
+<Note>
+  `scope=all` y la ruta de recuperación todavía no están habilitados en todas partes. Donde alguno no lo está, responde `403` con `not_enabled`. Aun así, puedes usar la lista de historial predeterminada para las solicitudes que pidieron guardar, y el `request_id` que almacenaste para leer el estado y recoger el resultado.
+</Note>
+
+### Encontrar la solicitud
+
+Lista las solicitudes en cola que enviaste, más recientes primero:
+
+```bash
+curl "https://api.comfy.org/v2/models/requests?scope=all" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+`scope=all` lista todas las solicitudes en cola. Sin esa opción, la lista contiene solo las solicitudes que enviaste con `persist_outputs=true`. En ambos casos se listan solo tus propias solicitudes en el espacio de trabajo asociado a tu clave, no las de otros miembros del equipo.
+
+Cada entrada de `requests` tiene el `request_id`, el `model_id`, el `status`, las horas y las URL de la solicitud, pero nunca su entrada ni su resultado. Donde la ruta de recuperación está habilitada, la entrada de una solicitud en cola también tiene una `recovery_url`. Una entrada permanece en la lista después de que su resultado deja de conservarse.
+
+Una página contiene 20 solicitudes de forma predeterminada, y `limit` permite aumentarlas hasta un máximo de 100. Cuando la respuesta tenga un `next_cursor`, envíalo de vuelta como `cursor`, manteniendo `scope=all` si lo usaste (`?scope=all&cursor=...`), para obtener la página siguiente. El cursor solo contiene la posición, así que omitir `scope=all` te devuelve a la lista que contiene solo las solicitudes que pidieron guardar. La última página no tiene `next_cursor`.
+
+### Preguntar qué puedes obtener todavía
+
+Envía un `GET` a la `recovery_url` de la entrada, o construye la URL a partir del ID del modelo y el `request_id`:
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/recovery" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Esto solo lee. Nunca ejecuta el modelo y nunca te cobra:
+
+```json
+{
+  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+  "status": "COMPLETED",
+  "status_url": "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21/status",
+  "recovery": "available",
+  "result": {
+    "url": "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+    "expires_at": "2026-12-24T09:30:00Z"
+  },
+  "assets": [
+    {
+      "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7",
+      "output_index": 0,
+      "content_url": "https://cloud.comfy.org/api/assets/a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7/content"
+    }
+  ]
+}
+```
+
+`recovery` te indica qué hacer a continuación:
+
+| `recovery` | Significado | Qué hacer |
+| --- | --- | --- |
+| `in_progress` | La solicitud no ha terminado. | Sigue consultando `status_url`. |
+| `available` | Se puede obtener el resultado, los recursos guardados o ambos. | Recoge `result.url`, o descarga la `content_url` de cada recurso. Un recurso que eliminaste sigue apareciendo en la lista, pero no se puede descargar. |
+| `awaiting_late_result` | La solicitud agotó el tiempo de espera hace menos de 24 horas y no ha llegado ningún resultado tardío. La mayoría de los modelos nunca entregan uno. | Comprueba de nuevo antes de reenviar, porque una nueva solicitud puede cobrarse por segunda vez. No cuentes con un resultado tardío. |
+| `failed` | La solicitud terminó sin un resultado que obtener, o su resultado tardío ya no se conserva. | Lee `error_type` y luego sigue [Manejar una solicitud que no tuvo éxito](/es/development/comfy-router/queue#manejar-una-solicitud-que-no-tuvo-éxito). En casos poco frecuentes, una solicitud cobrada recibe su resultado poco después de terminar y entonces indica `available`, así que comprueba de nuevo antes de reenviar. |
+| `expired` | La solicitud tuvo éxito, pero su resultado ya no se conserva y ninguna salida consta como guardada. | Si enviaste `persist_outputs=true`, lee primero `asset_save_status` en la lectura de estado. Mientras sea `pending` o `saving`, espera y pregunta de nuevo, porque el guardado aún puede terminar. De lo contrario, el resultado no se puede recuperar: envía una nueva solicitud, que es un nuevo cargo, solo si todavía necesitas la salida. |
+
+Solo el usuario que envió una solicitud puede leer su recuperación. La solicitud de otro miembro del equipo responde `404` con `request_not_found`, y lo mismo ocurre con un ID de modelo que no corresponde a la solicitud.
+
+### Obtener el resultado o los recursos
+
+Lo que puedes obtener depende de lo que acompañe a `available`:
+
+- **`result`**: recoge `result.url` con tu clave. Puedes recogerlo tantas veces como necesites mientras se conserve el resultado, sin cargo. `expires_at` es la hora hasta la que, como mínimo, se conserva el resultado. Cuando está ausente, recógelo de inmediato, porque no se promete ningún plazo. Si la recogida responde `410` con `result_expired`, el resultado ya no existe. Los enlaces a archivos dentro del resultado pueden caducar antes que el resultado.
+- **`assets`**: descarga cada `content_url` con tu clave. Redirige a un enlace de descarga de corta duración, así que sigue las redirecciones y no almacenes ese enlace.
+
+```bash
+curl --fail -L -o output-1.png \
+  -H "Authorization: Bearer $COMFY_API_KEY" \
+  "https://cloud.comfy.org/api/assets/a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7/content"
+```
+
+Este ejemplo envía la clave como token bearer porque `curl` no pasa ese encabezado al host al que se le redirige. No envíes la clave como `X-API-Key` para esta descarga: `curl` y clientes comunes como `requests` de Python pasan `X-API-Key` al host de almacenamiento de la redirección, y solo eliminan `Authorization` y `Cookie`.
+
+Dos casos limitan lo que puedes recuperar:
+
+- **Recursos eliminados**: un recurso guardado que eliminaste no se puede recuperar. La respuesta de recuperación aún puede incluirlo en la lista, pero su `content_url` responde `404`. Si el resultado todavía se conserva, recógelo en su lugar.
+- **Retención cero de datos**: el historial muestra solo los metadatos de la solicitud, y no se guarda nada en el espacio de trabajo. El resultado se borra poco después de que lo recoges por primera vez, como describe [Saber qué conserva Comfy](#saber-qué-conserva-comfy), así que almacénalo en esa primera recogida.
 
 ## Manejar un guardado rechazado
 
@@ -86,5 +221,6 @@ Descarga cada archivo cuando recojas el resultado, en lugar de guardar la URL. [
 Comfy conserva la entrada y el resultado de una solicitud en cola solo durante el tiempo que necesita para ejecutar la solicitud y devolverte el resultado:
 
 - **Entrada y resultado**: Router los conserva durante 24 horas después de que finaliza la solicitud. Después de eso, borra ambos. La lectura de estado sigue respondiendo y la operación de recogida responde `410` con `result_expired`.
+- **Historial de solicitudes**: los metadatos de una solicitud, como su ID, modelo, estado, horas y resultado del guardado, permanecen en la lista después de que se borran su entrada y su resultado.
 - **Retención cero de datos**: si tu espacio de trabajo tiene la retención cero de datos habilitada, Router borra la entrada de una solicitud en cola cuando la solicitud finaliza. Borra el resultado a partir de los 10 minutos posteriores a la primera vez que lo recojas, o a partir de 1 hora después de que finalice la solicitud si nunca lo recoges. Guarda el resultado de tu lado cuando lo recojas por primera vez.
 - **Recursos guardados**: los archivos que guardaste con `persist_outputs` permanecen en tu espacio de trabajo hasta que los elimines.
