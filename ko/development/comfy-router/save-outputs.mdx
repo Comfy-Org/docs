@@ -1,16 +1,18 @@
 ---
 title: "Comfy Router 출력을 워크스페이스에 저장"
 sidebarTitle: "출력 저장"
-description: "대기 중인 실행에서 persist_outputs로 Comfy Router 출력을 보관하고, 결과 URL이 얼마나 오래 유지되는지와 Comfy가 입력과 출력 중 무엇을 보관하는지 확인하세요."
-translationSourceHash: e32b0f91
+description: "대기 중인 실행에서 persist_outputs로 Comfy Router 출력을 보관하고, 완료된 결과를 추가 요금 없이 다시 가져오는 방법과 Comfy가 무엇을 얼마나 오래 보관하는지 확인하세요."
+translationSourceHash: fc8e8120
 translationFrom: development/comfy-router/save-outputs.mdx
 translationBlockHashes:
   "_intro": 9cc2b875
   "Save a run's outputs to your workspace": 5d7c910d
-  "Find saved outputs in your workspace": 8586f53e
+  "Find saved outputs in your workspace": 84298dd4
+  "Check whether the save worked": 4bcfbaab
+  "Get a result again": 741859ef
   "Handle a refused save": 7ed6a2a8
   "Download results before their URLs expire": 3913e42f
-  "Know what Comfy keeps": 1e236a4f
+  "Know what Comfy keeps": 8cf1e8ce
 ---
 
 Comfy Router로 모델을 실행하면 결과는 생성된 파일 자체를 담는 대신 보통 해당 파일에 대한 링크를 반환하며, 그 링크는 만료됩니다. [대기 중 요청](/ko/development/comfy-router/queue)의 결과는 요청이 완료된 후 24시간 동안 읽을 수 있지만, 파일 링크는 더 일찍 만료될 수 있습니다. 파일을 보관하려면 결과를 수집할 때 파일을 다운로드하거나, 실행을 제출할 때 Router가 Comfy Cloud 워크스페이스에 파일을 저장하도록 요청하세요.
@@ -64,7 +66,140 @@ curl "https://cloud.comfy.org/api/assets?include_tags=source:router-api" \
 
 Router는 한 요청에서 최대 16개의 파일을 저장하며, 각 파일은 최대 512 MiB입니다. 저장된 에셋에는 만료 날짜가 없으므로 삭제할 때까지 워크스페이스에 남아 있습니다.
 
-상태 조회와 결과는 저장이 제대로 되었는지 알려주지 않으며, 에셋 ID도 포함하지 않습니다. 저장을 확인하려면 워크스페이스의 에셋 목록을 조회하세요. 요청 상태가 `COMPLETED`로 표시된 후에도 저장이 계속 실행 중일 수 있으므로, 결과를 수집한 직후에 요청의 `request_id`를 가진 에셋이 없으면 저장 실패로 단정하기 전에 기다렸다가 다시 목록을 조회하세요. 저장에 실패해도 요청의 상태, 요금, 수집한 결과는 바뀌지 않으므로, 평소처럼 결과를 수집하고 워크스페이스에 파일이 누락되어 있으면 다운로드하세요.
+## 저장 성공 여부 확인
+
+`persist_outputs=true`로 보낸 요청은 상태 조회에서 저장 상황을 알려줍니다:
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/status" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+```json
+{
+  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+  "status": "COMPLETED",
+  "asset_save_status": "saved",
+  "asset_outputs": [
+    { "output_index": 0, "status": "saved", "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7" }
+  ],
+  "assets": [{ "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7" }],
+  "status_url": "...",
+  "response_url": "...",
+  "cancel_url": "..."
+}
+```
+
+`asset_save_status`는 다음 값 중 하나입니다:
+
+| `asset_save_status` | 의미 |
+| --- | --- |
+| `pending` | 저장이 아직 시작되지 않았습니다. |
+| `saving` | 저장이 실행 중입니다. |
+| `saved` | 모든 출력이 저장되었습니다. |
+| `partial` | 일부 출력은 저장되고 일부는 저장되지 않았습니다. |
+| `failed` | 저장된 출력이 없습니다. |
+| `not_applicable` | 저장할 항목이 없었습니다. 예를 들어 실행이 실패했거나 취소된 경우입니다. |
+
+`asset_outputs`에는 출력마다 항목이 하나씩 있으며, 해당 출력이 저장되지 않은 경우 `reason`이 포함됩니다. `assets`에는 저장된 에셋의 ID만 나열됩니다. 저장 작업이 출력을 확인하기 전까지는 둘 다 없을 수 있습니다. 요청 상태가 `COMPLETED`로 표시된 후에도 저장이 계속 실행 중일 수 있으므로, `asset_save_status`가 `pending` 또는 `saving`인 동안에는 기다렸다가 상태를 다시 조회하세요. 저장이 끝날 때까지 결과 수집을 미루지 마세요. 일부 결과는 5분 동안만 수집할 수 있으므로, 요청이 완료되는 즉시 결과를 수집하고 파일을 다운로드하세요.
+
+결과를 수집할 때 `200` 본문은 모델 자체의 출력이므로, 같은 세부 정보가 헤더로 전달됩니다:
+
+- **`X-Comfy-Asset-Save-Status`**: `asset_save_status` 값.
+- **`X-Comfy-Asset-Outputs`**: JSON 문자열 형식의 `asset_outputs`.
+- **`X-Comfy-Assets`**: JSON 문자열 형식의 `assets`.
+
+결과 자체가 더 이상 보관되지 않아도 상태 조회는 저장 상황을 계속 알려줍니다. 저장에 실패해도 요청의 상태, 요금, 수집하는 결과는 바뀌지 않습니다. 저장이 `partial` 또는 `failed`이면 결과에서 다운로드한 파일을 사용하거나, 결과가 아직 보관되어 있는 동안 다시 수집하세요.
+
+## 결과 다시 가져오기
+
+결과, 파일 또는 `request_id`를 잃어버렸다면 모델을 다시 실행하지 말고 원본 요청을 찾으세요. 요청을 찾고 그 결과를 다시 수집하는 것은 무료입니다.
+
+<Warning>
+  결과를 복구하려고 요청을 다시 제출하지 마세요. `Idempotency-Key`는 첫 제출 후 24시간 동안만 보호해 줍니다. 그 이후에는 같은 키로도 새 실행이 시작될 수 있으며, 새 실행에는 새 요금이 부과됩니다. 새 키로 제출하면 항상 새 실행이 됩니다.
+</Warning>
+
+<Note>
+  `scope=all`과 복구 경로는 아직 모든 곳에서 활성화되어 있지 않습니다. 활성화되지 않은 곳에서는 `403`과 `not_enabled`로 응답합니다. 이 경우에도 저장을 요청한 요청에는 기본 기록 목록을 사용할 수 있고, 보관해 둔 `request_id`로 상태를 조회하고 결과를 수집할 수 있습니다.
+</Note>
+
+### 요청 찾기
+
+제출한 대기 중 요청을 최신순으로 나열하세요:
+
+```bash
+curl "https://api.comfy.org/v2/models/requests?scope=all" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+`scope=all`은 대기열에 제출한 모든 요청을 나열합니다. 이를 생략하면 목록에는 `persist_outputs=true`로 보낸 요청만 포함됩니다. 두 경우 모두 키에 연결된 워크스페이스에서 본인이 보낸 요청만 나열하며, 팀원의 요청은 나열하지 않습니다.
+
+`requests`의 각 항목에는 `request_id`, `model_id`, `status`, 시간 정보, 요청의 URL이 있지만 입력이나 결과는 절대 포함되지 않습니다. 복구 경로가 활성화된 곳에서는 대기열에 제출한 요청의 항목에 `recovery_url`도 있습니다. 결과가 더 이상 보관되지 않아도 항목은 목록에 남아 있습니다.
+
+한 페이지에는 기본적으로 20개의 요청이 있으며, `limit`으로 최대 100개까지 늘릴 수 있습니다. 응답에 `next_cursor`가 있으면 이를 `cursor`로 다시 보내 다음 페이지를 가져오세요. `scope=all`을 사용했다면 그대로 유지하세요(`?scope=all&cursor=...`). 커서는 위치 정보만 담고 있으므로, `scope=all`을 생략하면 저장을 요청한 요청만 있는 목록으로 돌아갑니다. 마지막 페이지에는 `next_cursor`가 없습니다.
+
+### 아직 가져올 수 있는 항목 확인
+
+항목의 `recovery_url`로 `GET`을 보내거나, 모델 ID와 `request_id`로 URL을 구성하세요:
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/recovery" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+이 호출은 읽기만 합니다. 모델을 실행하지 않으며 요금도 부과하지 않습니다:
+
+```json
+{
+  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+  "status": "COMPLETED",
+  "status_url": "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21/status",
+  "recovery": "available",
+  "result": {
+    "url": "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+    "expires_at": "2026-12-24T09:30:00Z"
+  },
+  "assets": [
+    {
+      "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7",
+      "output_index": 0,
+      "content_url": "https://cloud.comfy.org/api/assets/a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7/content"
+    }
+  ]
+}
+```
+
+`recovery`는 다음에 할 일을 알려줍니다:
+
+| `recovery` | 의미 | 해야 할 일 |
+| --- | --- | --- |
+| `in_progress` | 요청이 아직 완료되지 않았습니다. | `status_url`을 계속 폴링하세요. |
+| `available` | 결과, 저장된 에셋 또는 둘 다 가져올 수 있습니다. | `result.url`을 수집하거나 각 에셋의 `content_url`을 다운로드하세요. 삭제한 에셋은 목록에 계속 표시되지만 다운로드할 수 없습니다. |
+| `awaiting_late_result` | 요청이 시간 초과된 지 24시간이 지나지 않았고, 늦은 결과가 아직 도착하지 않았습니다. 대부분의 모델은 늦은 결과를 전달하지 않습니다. | 새 요청에는 요금이 두 번째로 부과될 수 있으므로 다시 제출하기 전에 다시 확인하세요. 늦은 결과가 올 것으로 기대하지 마세요. |
+| `failed` | 요청이 가져올 결과 없이 종료되었거나, 늦은 결과가 더 이상 보관되지 않습니다. | `error_type`을 읽은 다음 [성공하지 못한 요청 처리](/ko/development/comfy-router/queue#성공하지-못한-요청-처리)를 따르세요. 드물게 요금이 부과된 요청이 종료 직후 결과를 받아 `available`로 표시되는 경우가 있으므로, 다시 제출하기 전에 다시 확인하세요. |
+| `expired` | 요청은 성공했지만 결과가 더 이상 보관되지 않으며, 저장된 것으로 기록된 출력도 없습니다. | `persist_outputs=true`를 보냈다면 먼저 상태 조회에서 `asset_save_status`를 확인하세요. `pending` 또는 `saving`인 동안에는 저장이 아직 완료될 수 있으므로 기다렸다가 다시 확인하세요. 그렇지 않으면 결과를 복구할 수 없습니다. 출력이 여전히 필요한 경우에만 새 요청을 제출하세요. 새 요청에는 새 요금이 부과됩니다. |
+
+요청을 제출한 사용자만 해당 요청의 복구 정보를 읽을 수 있습니다. 팀원의 요청은 `404`와 `request_not_found`로 응답하며, 요청과 일치하지 않는 모델 ID도 마찬가지입니다.
+
+### 결과 또는 에셋 가져오기
+
+가져올 수 있는 항목은 `available`과 함께 무엇이 반환되었는지에 따라 다릅니다:
+
+- **`result`**: 키를 사용해 `result.url`을 수집하세요. 결과가 보관되는 동안에는 필요한 만큼 몇 번이든 무료로 수집할 수 있습니다. `expires_at`은 결과가 최소한 그때까지 보관되는 시간입니다. 이 값이 없으면 보장되는 시간이 없으므로 즉시 수집하세요. 수집 시 `410`과 `result_expired`로 응답하면 결과가 사라진 것입니다. 결과 안의 파일 링크는 결과보다 먼저 만료될 수 있습니다.
+- **`assets`**: 키를 사용해 각 `content_url`을 다운로드하세요. 유효 기간이 짧은 다운로드 링크로 리디렉션되므로, 리디렉션을 따라가고 그 링크는 저장하지 마세요.
+
+```bash
+curl --fail -L -o output-1.png \
+  -H "Authorization: Bearer $COMFY_API_KEY" \
+  "https://cloud.comfy.org/api/assets/a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7/content"
+```
+
+이 예제는 키를 베어러 토큰으로 보냅니다. `curl`은 리디렉션된 호스트로 해당 헤더를 전달하지 않기 때문입니다. 이 다운로드에서는 키를 `X-API-Key`로 보내지 마세요. `curl`과 Python `requests` 같은 일반적인 클라이언트는 `X-API-Key`를 리디렉션된 스토리지 호스트로 전달하며, `Authorization`과 `Cookie`만 제거합니다.
+
+다음 두 경우에는 되찾을 수 있는 항목이 제한됩니다:
+
+- **삭제된 에셋**: 삭제한 저장 에셋은 복구할 수 없습니다. 복구 응답에 계속 나열될 수 있지만 `content_url`은 `404`로 응답합니다. 결과가 아직 보관되어 있다면 대신 결과를 수집하세요.
+- **제로 데이터 보존**: 기록에는 요청의 메타데이터만 표시되며, 워크스페이스에는 아무것도 저장되지 않습니다. [Comfy가 보관하는 항목 알아보기](#comfy가-보관하는-항목-알아보기)에서 설명하는 대로 결과는 처음 수집한 후 곧 삭제되므로, 처음 수집할 때 저장하세요.
 
 ## 거부된 저장 처리
 
@@ -86,5 +221,6 @@ URL을 저장하는 대신 결과를 수집할 때 각 파일을 다운로드하
 Comfy는 대기 중인 요청의 입력과 결과를 해당 요청을 실행하고 결과를 반환하는 데 필요한 기간 동안만 보관합니다.
 
 - **입력 및 결과**: Router는 요청이 완료된 후 24시간 동안 이를 보관합니다. 그 이후에는 둘 다 삭제합니다. 상태 조회는 계속 응답하며, collect 호출은 `410`과 `result_expired`로 응답합니다.
+- **요청 기록**: ID, 모델, 상태, 시간 정보, 저장 결과와 같은 요청의 메타데이터는 입력과 결과가 삭제된 후에도 목록에 남아 있습니다.
 - **제로 데이터 보존**: 워크스페이스에서 제로 데이터 보존이 활성화된 경우, Router는 대기 중인 요청이 완료될 때 해당 요청의 입력을 삭제합니다. 처음 수집한 후 10분이 지나면 결과를 삭제하고, 한 번도 수집하지 않은 경우에는 요청이 완료된 후 1시간이 지나면 삭제합니다. 처음 수집할 때 결과를 사용자 측에 저장하세요.
 - **저장된 에셋**: `persist_outputs`로 저장한 파일은 삭제할 때까지 워크스페이스에 남아 있습니다.
