@@ -1,7 +1,7 @@
 ---
 title: "Save Comfy Router outputs to your workspace"
 sidebarTitle: "Save outputs"
-description: "Keep Comfy Router outputs with persist_outputs on queued runs, and see how long result URLs last and what Comfy keeps of inputs and outputs."
+description: "Keep Comfy Router outputs with persist_outputs on queued runs, get a finished result again without a second charge, and see what Comfy keeps and for how long."
 ---
 
 When you run a model through Comfy Router, the result often links to the generated files instead of carrying them, and those links expire. A [queued request](/development/comfy-router/queue)'s result stays readable for 24 hours after the request finishes, and a file link can expire sooner. To keep the files, download them when you collect the result, or ask Router to save them to your Comfy Cloud workspace when you submit the run.
@@ -55,7 +55,140 @@ The listing returns 20 assets per page by default, newest first. When the respon
 
 Router saves at most 16 files from one request, and each file can be up to 512 MiB. Saved assets have no expiry date, so they stay in the workspace until you delete them.
 
-The status read and the result don't report whether the save worked, and they don't include asset IDs. To confirm the save, list the workspace's assets. The save can still be running after the request reads `COMPLETED`, so if no asset carries the request's `request_id` right after you collect the result, wait and list again before you assume the save failed. A save that fails doesn't change the request's status, its charge, or the result you collect, so collect the result as usual and download the files if they're missing from the workspace.
+## Check whether the save worked
+
+The status read reports the save of a request you sent with `persist_outputs=true`:
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/status" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+```json
+{
+  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+  "status": "COMPLETED",
+  "asset_save_status": "saved",
+  "asset_outputs": [
+    { "output_index": 0, "status": "saved", "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7" }
+  ],
+  "assets": [{ "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7" }],
+  "status_url": "...",
+  "response_url": "...",
+  "cancel_url": "..."
+}
+```
+
+`asset_save_status` is one of these values:
+
+| `asset_save_status` | Meaning |
+| --- | --- |
+| `pending` | The save hasn't started. |
+| `saving` | The save is running. |
+| `saved` | Every output was saved. |
+| `partial` | Some outputs were saved and some weren't. |
+| `failed` | No output was saved. |
+| `not_applicable` | There was nothing to save, for example because the run failed or was cancelled. |
+
+`asset_outputs` has one entry for each output, with a `reason` when that output wasn't saved. `assets` lists only the IDs of the saved assets. Both can be absent until the save has looked at the outputs. The save can still be running after the request reads `COMPLETED`, so while `asset_save_status` is `pending` or `saving`, wait and read the status again. Don't wait for the save before you collect: collect the result and download its files as soon as the request finishes, because some results can be collected for only 5 minutes.
+
+When you collect the result, the `200` body is the model's own output, so the same details arrive as headers:
+
+- **`X-Comfy-Asset-Save-Status`**: the `asset_save_status` value.
+- **`X-Comfy-Asset-Outputs`**: `asset_outputs` as a JSON string.
+- **`X-Comfy-Assets`**: `assets` as a JSON string.
+
+The status read keeps reporting the save after the result itself is no longer held. A save that fails doesn't change the request's status, its charge, or the result you collect. If the save is `partial` or `failed`, use the files you downloaded from the result, or collect it again while it's still held.
+
+## Get a result again
+
+If you lost a result, a file, or a `request_id`, look for the original request instead of running the model again. Finding a request and collecting its result again are free.
+
+<Warning>
+  Don't resubmit a request to recover its result. An `Idempotency-Key` protects you for 24 hours after the first submit. After that, the same key can start a new run, and a new run is a new charge. A submit with a new key is always a new run.
+</Warning>
+
+<Note>
+  `scope=all` and the recovery route aren't turned on everywhere yet. Where one isn't, it answers `403` with `not_enabled`. You can still use the default history list for requests that asked to save, and the `request_id` you stored to read the status and collect the result.
+</Note>
+
+### Find the request
+
+List the queued requests you submitted, newest first:
+
+```bash
+curl "https://api.comfy.org/v2/models/requests?scope=all" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+`scope=all` lists every queued request. Without it, the list holds only requests you sent with `persist_outputs=true`. Both list only your own requests in the workspace behind your key, not a teammate's.
+
+Each entry in `requests` has the `request_id`, the `model_id`, the `status`, the times, and the request's URLs, but never its input or its result. Where the recovery route is turned on, a queued request's entry also has a `recovery_url`. An entry stays in the list after its result is no longer held.
+
+A page holds 20 requests by default, and `limit` raises that to at most 100. When the response has a `next_cursor`, send it back as `cursor`, keeping `scope=all` if you used it (`?scope=all&cursor=...`), to get the next page. The cursor carries only the position, so leaving out `scope=all` returns to the saved-only list. The last page has no `next_cursor`.
+
+### Ask what you can still fetch
+
+Send a `GET` to the entry's `recovery_url`, or build the URL from the model ID and the `request_id`:
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/recovery" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+This only reads. It never runs the model, and it never charges you:
+
+```json
+{
+  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+  "status": "COMPLETED",
+  "status_url": "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21/status",
+  "recovery": "available",
+  "result": {
+    "url": "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+    "expires_at": "2026-12-24T09:30:00Z"
+  },
+  "assets": [
+    {
+      "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7",
+      "output_index": 0,
+      "content_url": "https://cloud.comfy.org/api/assets/a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7/content"
+    }
+  ]
+}
+```
+
+`recovery` tells you what to do next:
+
+| `recovery` | Meaning | What to do |
+| --- | --- | --- |
+| `in_progress` | The request hasn't finished. | Keep polling `status_url`. |
+| `available` | The result, saved assets, or both can be fetched. | Collect `result.url`, or download each asset's `content_url`. An asset you deleted is still listed but can't be downloaded. |
+| `awaiting_late_result` | The request timed out less than 24 hours ago, and no late result has arrived. Most models never deliver one. | Check again before you resubmit, because a new request can be charged a second time. Don't count on a late result. |
+| `failed` | The request ended without a result to fetch, or its late result is no longer held. | Read `error_type`, then follow [Handle a request that didn't succeed](/development/comfy-router/queue#handle-a-request-that-didnt-succeed). In rare cases a charged request receives its result shortly after it ended and then reads `available`, so check again before you resubmit. |
+| `expired` | The request succeeded, but its result is no longer held and no output is recorded as saved. | If you sent `persist_outputs=true`, read `asset_save_status` on the status read first. While it's `pending` or `saving`, wait and ask again, because the save can still finish. Otherwise the result can't be recovered: submit a new request, which is a new charge, only if you still need the output. |
+
+Only the user who submitted a request can read its recovery. A teammate's request answers `404` with `request_not_found`, and so does a model ID that doesn't match the request.
+
+### Fetch it
+
+What you can fetch depends on what `available` came with:
+
+- **`result`**: collect `result.url` with your key. You can collect as many times as you need while the result is held, at no charge. `expires_at` is the time the result is kept until at least. When it's absent, collect at once, because no time is promised. If the collect answers `410` with `result_expired`, the result is gone. File links inside the result can expire before the result does.
+- **`assets`**: download each `content_url` with your key. It redirects to a short-lived download link, so follow redirects and don't store that link.
+
+```bash
+curl --fail -L -o output-1.png \
+  -H "Authorization: Bearer $COMFY_API_KEY" \
+  "https://cloud.comfy.org/api/assets/a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7/content"
+```
+
+This example sends the key as a bearer token because `curl` doesn't pass that header on to the host it's redirected to. Don't send the key as `X-API-Key` for this download: `curl` and common clients such as Python `requests` pass `X-API-Key` on to the redirected storage host, and only strip `Authorization` and `Cookie`.
+
+Two cases limit what you can get back:
+
+- **Deleted assets**: a saved asset you deleted can't be recovered. The recovery response can still list it, but its `content_url` answers `404`. If the result is still held, collect that instead.
+- **Zero data retention**: history shows only the request's metadata, and nothing is saved to the workspace. The result is cleared soon after you first collect it, as [Know what Comfy keeps](#know-what-comfy-keeps) describes, so store it on that first collect.
 
 ## Handle a refused save
 
@@ -77,5 +210,6 @@ Download each file when you collect the result, instead of storing the URL. [Res
 Comfy keeps a queued request's input and result only for as long as it needs to run the request and return the result to you:
 
 - **Input and result**: Router keeps them for 24 hours after the request finishes. After that, it clears both. The status read still answers, and the collect answers `410` with `result_expired`.
+- **Request history**: a request's metadata, such as its ID, model, status, times, and save outcome, stays listed after its input and result are cleared.
 - **Zero data retention**: if your workspace has zero data retention enabled, Router clears a queued request's input when the request finishes. It clears the result from 10 minutes after you first collect it, or from 1 hour after the request finishes if you never collect it. Store the result on your side when you first collect it.
 - **Saved assets**: the files you saved with `persist_outputs` stay in your workspace until you delete them.
