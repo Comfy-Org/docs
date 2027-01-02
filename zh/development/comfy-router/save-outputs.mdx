@@ -1,16 +1,18 @@
 ---
 title: "将 Comfy Router 输出保存到工作区"
 sidebarTitle: "保存输出"
-description: "在排队运行中使用 persist_outputs 保留 Comfy Router 输出，并了解结果 URL 的有效期以及 Comfy 会保留哪些输入和输出。"
-translationSourceHash: e32b0f91
+description: "在排队运行中使用 persist_outputs 保留 Comfy Router 输出，再次获取已完成的结果而无需二次付费，并了解 Comfy 会保留哪些内容以及保留多久。"
+translationSourceHash: fc8e8120
 translationFrom: development/comfy-router/save-outputs.mdx
 translationBlockHashes:
   "_intro": 9cc2b875
   "Save a run's outputs to your workspace": 5d7c910d
-  "Find saved outputs in your workspace": 8586f53e
+  "Find saved outputs in your workspace": 84298dd4
+  "Check whether the save worked": 4bcfbaab
+  "Get a result again": 741859ef
   "Handle a refused save": 7ed6a2a8
   "Download results before their URLs expire": 3913e42f
-  "Know what Comfy keeps": 1e236a4f
+  "Know what Comfy keeps": 8cf1e8ce
 ---
 
 当你通过 Comfy Router 运行模型时，结果通常只是链接到已生成的文件，而不是直接携带文件本身，而且这些链接会过期。[排队请求](/zh/development/comfy-router/queue) 的结果在请求完成之后 24 小时内保持可读，而文件链接可能更早过期。要保留这些文件，请在收集结果时下载它们，或者在提交运行时让 Router 将其保存到你的 Comfy Cloud 工作区。
@@ -64,7 +66,140 @@ curl "https://cloud.comfy.org/api/assets?include_tags=source:router-api" \
 
 Router 一次请求最多保存 16 个文件，每个文件最大可达 512 MiB。已保存的资产没有过期日期，因此它们会保留在工作区中，直到你删除它们。
 
-状态读取和结果不会反馈保存是否成功，也不包含资产 ID。要确认保存，请列出工作区的资产。在请求显示为 `COMPLETED` 之后，保存仍可能正在进行，因此如果你在收集结果后立即没有资产携带该请求的 `request_id`，请等待并再次列出，然后再认定保存失败。保存失败不会改变请求的状态、费用或你收集到的结果，因此请照常收集结果，如果文件在工作区中缺失，则下载这些文件。
+## 检查保存是否成功
+
+对于使用 `persist_outputs=true` 发送的请求，状态读取会报告其保存情况：
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/status" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+```json
+{
+  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+  "status": "COMPLETED",
+  "asset_save_status": "saved",
+  "asset_outputs": [
+    { "output_index": 0, "status": "saved", "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7" }
+  ],
+  "assets": [{ "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7" }],
+  "status_url": "...",
+  "response_url": "...",
+  "cancel_url": "..."
+}
+```
+
+`asset_save_status` 是以下值之一：
+
+| `asset_save_status` | 含义 |
+| --- | --- |
+| `pending` | 保存尚未开始。 |
+| `saving` | 保存正在进行。 |
+| `saved` | 所有输出均已保存。 |
+| `partial` | 部分输出已保存，部分未保存。 |
+| `failed` | 没有输出被保存。 |
+| `not_applicable` | 没有可保存的内容，例如运行失败或已被取消。 |
+
+`asset_outputs` 为每个输出提供一个条目，如果该输出未保存，则带有 `reason`。`assets` 仅列出已保存资产的 ID。在保存流程检查输出之前，两者都可能不存在。在请求显示为 `COMPLETED` 之后，保存仍可能正在进行，因此当 `asset_save_status` 为 `pending` 或 `saving` 时，请等待并再次读取状态。不要等保存完成后才收集结果：请在请求完成后立即收集结果并下载其中的文件，因为有些结果只能在 5 分钟内收集。
+
+收集结果时，`200` 响应体是模型自身的输出，因此同样的详情会以响应头的形式返回：
+
+- **`X-Comfy-Asset-Save-Status`**：`asset_save_status` 的值。
+- **`X-Comfy-Asset-Outputs`**：JSON 字符串形式的 `asset_outputs`。
+- **`X-Comfy-Assets`**：JSON 字符串形式的 `assets`。
+
+即使结果本身不再保留，状态读取仍会继续报告保存情况。保存失败不会改变请求的状态、费用或你收集到的结果。如果保存为 `partial` 或 `failed`，请使用你从结果中下载的文件，或在结果仍被保留时再次收集。
+
+## 再次获取结果
+
+如果你丢失了结果、文件或 `request_id`，请查找原始请求，而不是再次运行模型。查找请求和再次收集其结果都是免费的。
+
+<Warning>
+  不要通过重新提交请求来找回结果。`Idempotency-Key` 仅在首次提交后的 24 小时内为你提供保护。此后，相同的键可能会启动新的运行，而新的运行会产生新的费用。使用新键提交始终是一次新的运行。
+</Warning>
+
+<Note>
+  `scope=all` 和恢复路由尚未在所有环境中开启。未开启时，会返回 `403` 和 `not_enabled`。你仍然可以使用默认的历史列表查看要求保存的请求，并使用你存储的 `request_id` 读取状态和收集结果。
+</Note>
+
+### 查找请求
+
+列出你提交的排队请求，最新优先：
+
+```bash
+curl "https://api.comfy.org/v2/models/requests?scope=all" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+`scope=all` 会列出每个排队请求。不加该参数时，列表仅包含你使用 `persist_outputs=true` 发送的请求。两种方式都只列出你自己在密钥所对应工作区中的请求，不包含团队成员的请求。
+
+`requests` 中的每个条目都包含 `request_id`、`model_id`、`status`、各项时间以及该请求的 URL，但绝不包含其输入或结果。在已开启恢复路由的环境中，排队请求的条目还包含 `recovery_url`。结果不再保留后，条目仍会留在列表中。
+
+每页默认包含 20 个请求，可使用 `limit` 提高，最多 100 个。当响应中包含 `next_cursor` 时，将其作为 `cursor` 发回即可获取下一页；如果你使用了 `scope=all`，请继续保留它（`?scope=all&cursor=...`）。游标只携带位置信息，因此省略 `scope=all` 会回到仅包含要求保存的请求的列表。最后一页没有 `next_cursor`。
+
+### 查询仍可获取的内容
+
+向条目的 `recovery_url` 发送 `GET` 请求，或使用模型 ID 和 `request_id` 构造该 URL：
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/recovery" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+此操作只进行读取。它绝不会运行模型，也绝不会向你收费：
+
+```json
+{
+  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+  "status": "COMPLETED",
+  "status_url": "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21/status",
+  "recovery": "available",
+  "result": {
+    "url": "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+    "expires_at": "2026-12-24T09:30:00Z"
+  },
+  "assets": [
+    {
+      "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7",
+      "output_index": 0,
+      "content_url": "https://cloud.comfy.org/api/assets/a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7/content"
+    }
+  ]
+}
+```
+
+`recovery` 会告诉你下一步该做什么：
+
+| `recovery` | 含义 | 处理方式 |
+| --- | --- | --- |
+| `in_progress` | 请求尚未完成。 | 继续轮询 `status_url`。 |
+| `available` | 可以获取结果、已保存的资产，或两者皆可。 | 收集 `result.url`，或下载每个资产的 `content_url`。你已删除的资产仍会列出，但无法下载。 |
+| `awaiting_late_result` | 请求超时还不到 24 小时，且没有迟到的结果到达。大多数模型永远不会送达迟到的结果。 | 重新提交之前请再次查询，因为新请求可能会被第二次收费。不要指望会有迟到的结果。 |
+| `failed` | 请求已结束但没有可获取的结果，或其迟到的结果已不再保留。 | 读取 `error_type`，然后按照[处理未成功的请求](/zh/development/comfy-router/queue#处理未成功的请求)操作。在极少数情况下，已收费的请求会在结束后不久收到结果，随后显示为 `available`，因此请在重新提交之前再次查询。 |
+| `expired` | 请求已成功，但其结果不再保留，且没有输出被记录为已保存。 | 如果你发送了 `persist_outputs=true`，请先在状态读取中查看 `asset_save_status`。当它为 `pending` 或 `saving` 时，请等待并再次查询，因为保存仍可能完成。否则结果无法恢复：仅当你仍需要该输出时才提交新请求，这会产生新的费用。 |
+
+只有提交请求的用户才能读取其恢复信息。查询团队成员的请求会返回 `404` 和 `request_not_found`，模型 ID 与请求不匹配时也是如此。
+
+### 获取结果或资产
+
+你能获取的内容取决于 `available` 附带了什么：
+
+- **`result`**：使用你的密钥收集 `result.url`。在结果保留期间，你可以根据需要收集任意多次，无需付费。`expires_at` 表示结果至少会保留到的时间。如果没有该字段，请立即收集，因为不保证任何保留时间。如果收集操作返回 `410` 和 `result_expired`，则结果已不存在。结果中的文件链接可能比结果本身更早过期。
+- **`assets`**：使用你的密钥下载每个 `content_url`。它会重定向到一个短期有效的下载链接，因此请跟随重定向，并且不要存储该链接。
+
+```bash
+curl --fail -L -o output-1.png \
+  -H "Authorization: Bearer $COMFY_API_KEY" \
+  "https://cloud.comfy.org/api/assets/a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7/content"
+```
+
+此示例将密钥作为 Bearer 令牌发送，因为 `curl` 不会把该请求头传递给重定向到的主机。进行此下载时，不要以 `X-API-Key` 发送密钥：`curl` 和 Python `requests` 等常见客户端会将 `X-API-Key` 传递给重定向到的存储主机，只会去除 `Authorization` 和 `Cookie`。
+
+以下两种情况会限制你能找回的内容：
+
+- **已删除的资产**：你删除的已保存资产无法恢复。恢复响应仍可能列出它，但其 `content_url` 会返回 `404`。如果结果仍被保留，请改为收集结果。
+- **零数据保留**：历史记录仅显示请求的元数据，不会有任何内容保存到工作区。如[了解 Comfy 保留哪些内容](#了解-comfy-保留哪些内容)所述，结果会在你首次收集后很快被清除，因此请在首次收集时将其存储下来。
 
 ## 处理被拒绝的保存
 
@@ -86,5 +221,6 @@ Router 在将请求加入队列之前会检查 `persist_outputs=true`，因此�
 Comfy 仅在运行请求并将结果返回给你所需的时间内，保留排队请求的输入和结果：
 
 - **输入和结果**：Router 会在请求完成后保留 24 小时。之后，它会清除两者。状态读取仍会返回应答，而 collect 会返回 `410` 和 `result_expired`。
+- **请求历史**：请求的元数据（例如其 ID、模型、状态、各项时间和保存结果）在输入和结果被清除后仍会保留在列表中。
 - **零数据保留**：如果你的工作区启用了零数据保留，Router 会在请求完成时清除排队请求的输入。它会在你首次收集结果后 10 分钟清除结果；如果你从未收集，则在请求完成 1 小时后清除。请在首次收集结果时将其保存到你这一侧。
 - **已保存的资产**：你使用 `persist_outputs` 保存的文件会留在你的工作区中，直到你将其删除。

@@ -1,16 +1,18 @@
 ---
 title: "Comfy Router-Ausgänge in Ihrem Workspace speichern"
 sidebarTitle: "Ausgänge speichern"
-description: "Comfy Router-Ausgänge mit persist_outputs in der Warteschlange behalten: wie lange Ergebnis-URLs gelten und was Comfy von Eingängen und Ausgängen behält."
-translationSourceHash: e32b0f91
+description: "Comfy Router-Ausgänge mit persist_outputs behalten, ein fertiges Ergebnis ohne zweite Abbuchung erneut abrufen und sehen, was Comfy wie lange aufbewahrt."
+translationSourceHash: fc8e8120
 translationFrom: development/comfy-router/save-outputs.mdx
 translationBlockHashes:
   "_intro": 9cc2b875
   "Save a run's outputs to your workspace": 5d7c910d
-  "Find saved outputs in your workspace": 8586f53e
+  "Find saved outputs in your workspace": 84298dd4
+  "Check whether the save worked": 4bcfbaab
+  "Get a result again": 741859ef
   "Handle a refused save": 7ed6a2a8
   "Download results before their URLs expire": 3913e42f
-  "Know what Comfy keeps": 1e236a4f
+  "Know what Comfy keeps": 8cf1e8ce
 ---
 
 Wenn Sie ein Modell über Comfy Router ausführen, verweist das Ergebnis häufig per Link auf die generierten Dateien, anstatt sie mitzuliefern, und diese Links laufen ab. Das Ergebnis einer [Anfrage in der Warteschlange](/de/development/comfy-router/queue) bleibt 24 Stunden nach Abschluss der Anfrage lesbar, und ein Dateilink kann früher ablaufen. Um die Dateien zu behalten, laden Sie sie herunter, wenn Sie das Ergebnis abrufen, oder weisen Sie Router beim Absenden des Laufs an, sie in Ihrem Comfy Cloud Workspace zu speichern.
@@ -64,7 +66,140 @@ Die Auflistung gibt standardmäßig 20 Assets pro Seite zurück, Neueste zuerst.
 
 Router speichert höchstens 16 Dateien aus einer Anfrage, und jede Datei kann bis zu 512 MiB groß sein. Gespeicherte Assets haben kein Ablaufdatum, daher bleiben sie im Workspace, bis Sie sie löschen.
 
-Die Statusabfrage und das Ergebnis melden nicht, ob das Speichern erfolgreich war, und sie enthalten keine Asset-IDs. Um das Speichern zu bestätigen, listen Sie die Assets des Workspace auf. Das Speichern kann noch laufen, nachdem die Anfrage `COMPLETED` anzeigt, daher gilt: Wenn kein Asset direkt nach dem Abholen des Ergebnisses die `request_id` der Anfrage trägt, warten Sie und listen Sie erneut auf, bevor Sie davon ausgehen, dass das Speichern fehlgeschlagen ist. Ein Speichern, das fehlschlägt, ändert weder den Status der Anfrage noch ihre Abbuchung noch das Ergebnis, das Sie abholen; holen Sie das Ergebnis daher wie gewohnt ab und laden Sie die Dateien herunter, wenn sie im Workspace fehlen.
+## Prüfen, ob das Speichern erfolgreich war
+
+Die Statusabfrage meldet den Stand des Speicherns für eine Anfrage, die Sie mit `persist_outputs=true` gesendet haben:
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/status" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+```json
+{
+  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+  "status": "COMPLETED",
+  "asset_save_status": "saved",
+  "asset_outputs": [
+    { "output_index": 0, "status": "saved", "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7" }
+  ],
+  "assets": [{ "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7" }],
+  "status_url": "...",
+  "response_url": "...",
+  "cancel_url": "..."
+}
+```
+
+`asset_save_status` hat einen dieser Werte:
+
+| `asset_save_status` | Bedeutung |
+| --- | --- |
+| `pending` | Das Speichern hat noch nicht begonnen. |
+| `saving` | Das Speichern läuft. |
+| `saved` | Alle Ausgaben wurden gespeichert. |
+| `partial` | Einige Ausgaben wurden gespeichert, andere nicht. |
+| `failed` | Es wurde keine Ausgabe gespeichert. |
+| `not_applicable` | Es gab nichts zu speichern, zum Beispiel weil der Lauf fehlgeschlagen ist oder abgebrochen wurde. |
+
+`asset_outputs` enthält einen Eintrag für jede Ausgabe, mit einem `reason`, wenn diese Ausgabe nicht gespeichert wurde. `assets` listet nur die IDs der gespeicherten Assets auf. Beide können fehlen, bis der Speichervorgang die Ausgaben geprüft hat. Das Speichern kann noch laufen, nachdem die Anfrage `COMPLETED` anzeigt. Solange `asset_save_status` `pending` oder `saving` ist, warten Sie daher und fragen Sie den Status erneut ab. Warten Sie mit dem Abrufen nicht auf das Speichern: Rufen Sie das Ergebnis ab und laden Sie seine Dateien herunter, sobald die Anfrage abgeschlossen ist, denn manche Ergebnisse können nur 5 Minuten lang abgerufen werden.
+
+Wenn Sie das Ergebnis abrufen, ist der Body der `200`-Antwort die eigene Ausgabe des Modells. Dieselben Angaben kommen daher als Header an:
+
+- **`X-Comfy-Asset-Save-Status`**: der Wert von `asset_save_status`.
+- **`X-Comfy-Asset-Outputs`**: `asset_outputs` als JSON-String.
+- **`X-Comfy-Assets`**: `assets` als JSON-String.
+
+Die Statusabfrage meldet den Stand des Speicherns auch dann noch, wenn das Ergebnis selbst nicht mehr vorgehalten wird. Ein Speichern, das fehlschlägt, ändert weder den Status der Anfrage noch ihre Abbuchung noch das Ergebnis, das Sie abrufen. Wenn das Speichern `partial` oder `failed` ist, verwenden Sie die Dateien, die Sie aus dem Ergebnis heruntergeladen haben, oder rufen Sie es erneut ab, solange es noch vorgehalten wird.
+
+## Ein Ergebnis erneut abrufen
+
+Wenn Sie ein Ergebnis, eine Datei oder eine `request_id` verloren haben, suchen Sie die ursprüngliche Anfrage, anstatt das Modell erneut auszuführen. Das Finden einer Anfrage und das erneute Abrufen ihres Ergebnisses sind kostenlos.
+
+<Warning>
+  Senden Sie eine Anfrage nicht erneut ab, um ihr Ergebnis wiederherzustellen. Ein `Idempotency-Key` schützt Sie 24 Stunden lang nach dem ersten Absenden. Danach kann derselbe Schlüssel einen neuen Lauf starten, und ein neuer Lauf ist eine neue Abbuchung. Ein Absenden mit einem neuen Schlüssel ist immer ein neuer Lauf.
+</Warning>
+
+<Note>
+  `scope=all` und die Wiederherstellungsroute sind noch nicht überall aktiviert. Wo eines davon nicht aktiviert ist, lautet die Antwort `403` mit `not_enabled`. Sie können weiterhin die Standard-Verlaufsliste für Anfragen verwenden, bei denen das Speichern angefordert wurde, sowie die von Ihnen gespeicherte `request_id`, um den Status abzufragen und das Ergebnis abzurufen.
+</Note>
+
+### Die Anfrage finden
+
+Listen Sie die Anfragen auf, die Sie in die Warteschlange gesendet haben, neueste zuerst:
+
+```bash
+curl "https://api.comfy.org/v2/models/requests?scope=all" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+`scope=all` listet jede Anfrage in der Warteschlange auf. Ohne diese Angabe enthält die Liste nur Anfragen, die Sie mit `persist_outputs=true` gesendet haben. Beide Varianten listen nur Ihre eigenen Anfragen in dem Workspace auf, der hinter Ihrem Schlüssel steht, nicht die eines Teammitglieds.
+
+Jeder Eintrag in `requests` enthält die `request_id`, die `model_id`, den `status`, die Zeitangaben und die URLs der Anfrage, aber niemals ihre Eingabe oder ihr Ergebnis. Wo die Wiederherstellungsroute aktiviert ist, enthält der Eintrag einer Anfrage in der Warteschlange außerdem eine `recovery_url`. Ein Eintrag bleibt in der Liste, auch wenn sein Ergebnis nicht mehr vorgehalten wird.
+
+Eine Seite enthält standardmäßig 20 Anfragen, und mit `limit` können Sie dies auf höchstens 100 erhöhen. Wenn die Antwort einen `next_cursor` enthält, senden Sie ihn als `cursor` zurück, um die nächste Seite zu erhalten. Behalten Sie dabei `scope=all` bei, falls Sie es verwendet haben (`?scope=all&cursor=...`). Der Cursor enthält nur die Position. Wenn Sie `scope=all` weglassen, kehren Sie daher zu der Liste zurück, die nur Anfragen mit angefordertem Speichern enthält. Die letzte Seite hat keinen `next_cursor`.
+
+### Abfragen, was noch abrufbar ist
+
+Senden Sie ein `GET` an die `recovery_url` des Eintrags, oder bilden Sie die URL aus der Modell-ID und der `request_id`:
+
+```bash
+curl "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/$REQUEST_ID/recovery" \
+  -H "X-API-Key: $COMFY_API_KEY"
+```
+
+Dies ist ein reiner Lesevorgang. Er führt das Modell nie aus und berechnet Ihnen nie etwas:
+
+```json
+{
+  "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+  "status": "COMPLETED",
+  "status_url": "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21/status",
+  "recovery": "available",
+  "result": {
+    "url": "https://api.comfy.org/v2/models/bfl/flux-2-pro/requests/6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+    "expires_at": "2026-12-24T09:30:00Z"
+  },
+  "assets": [
+    {
+      "asset_id": "a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7",
+      "output_index": 0,
+      "content_url": "https://cloud.comfy.org/api/assets/a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7/content"
+    }
+  ]
+}
+```
+
+`recovery` sagt Ihnen, was als Nächstes zu tun ist:
+
+| `recovery` | Bedeutung | Was zu tun ist |
+| --- | --- | --- |
+| `in_progress` | Die Anfrage ist noch nicht abgeschlossen. | Fragen Sie `status_url` weiter ab. |
+| `available` | Das Ergebnis, gespeicherte Assets oder beides können abgerufen werden. | Rufen Sie `result.url` ab, oder laden Sie die `content_url` jedes Assets herunter. Ein Asset, das Sie gelöscht haben, wird weiterhin aufgelistet, kann aber nicht heruntergeladen werden. |
+| `awaiting_late_result` | Die Zeitüberschreitung der Anfrage liegt weniger als 24 Stunden zurück, und es ist kein verspätetes Ergebnis eingetroffen. Die meisten Modelle liefern nie eines. | Prüfen Sie erneut, bevor Sie die Anfrage noch einmal absenden, denn eine neue Anfrage kann ein zweites Mal berechnet werden. Verlassen Sie sich nicht auf ein verspätetes Ergebnis. |
+| `failed` | Die Anfrage endete ohne ein abrufbares Ergebnis, oder ihr verspätetes Ergebnis wird nicht mehr vorgehalten. | Lesen Sie `error_type` und folgen Sie dann [Nicht erfolgreiche Anfrage behandeln](/de/development/comfy-router/queue#nicht-erfolgreiche-anfrage-behandeln). In seltenen Fällen erhält eine berechnete Anfrage ihr Ergebnis kurz nach ihrem Ende und zeigt dann `available` an. Prüfen Sie daher erneut, bevor Sie sie noch einmal absenden. |
+| `expired` | Die Anfrage war erfolgreich, aber ihr Ergebnis wird nicht mehr vorgehalten, und es ist keine Ausgabe als gespeichert verzeichnet. | Wenn Sie `persist_outputs=true` gesendet haben, lesen Sie zuerst `asset_save_status` in der Statusabfrage. Solange der Wert `pending` oder `saving` ist, warten Sie und fragen Sie erneut ab, denn das Speichern kann noch abgeschlossen werden. Andernfalls kann das Ergebnis nicht wiederhergestellt werden: Senden Sie nur dann eine neue Anfrage ab, die eine neue Abbuchung ist, wenn Sie die Ausgabe noch benötigen. |
+
+Nur der Benutzer, der eine Anfrage abgesendet hat, kann ihre Wiederherstellungsinformationen lesen. Die Anfrage eines Teammitglieds antwortet mit `404` und `request_not_found`, ebenso eine Modell-ID, die nicht zur Anfrage passt.
+
+### Ergebnis oder Assets abrufen
+
+Was Sie abrufen können, hängt davon ab, was zusammen mit `available` geliefert wurde:
+
+- **`result`**: Rufen Sie `result.url` mit Ihrem Schlüssel ab. Solange das Ergebnis vorgehalten wird, können Sie es beliebig oft und kostenlos abrufen. `expires_at` ist der Zeitpunkt, bis zu dem das Ergebnis mindestens aufbewahrt wird. Fehlt die Angabe, rufen Sie das Ergebnis sofort ab, da kein Zeitraum zugesichert wird. Wenn der Abruf mit `410` und `result_expired` antwortet, ist das Ergebnis nicht mehr vorhanden. Dateilinks im Ergebnis können früher ablaufen als das Ergebnis selbst.
+- **`assets`**: Laden Sie jede `content_url` mit Ihrem Schlüssel herunter. Sie leitet zu einem kurzlebigen Download-Link weiter. Folgen Sie daher Weiterleitungen und speichern Sie diesen Link nicht.
+
+```bash
+curl --fail -L -o output-1.png \
+  -H "Authorization: Bearer $COMFY_API_KEY" \
+  "https://cloud.comfy.org/api/assets/a1b2c3d4-e5f6-4789-a0b1-c2d3e4f5a6b7/content"
+```
+
+Dieses Beispiel sendet den Schlüssel als Bearer-Token, weil `curl` diesen Header nicht an den Host weitergibt, zu dem es weitergeleitet wird. Senden Sie den Schlüssel für diesen Download nicht als `X-API-Key`: `curl` und gängige Clients wie Python `requests` geben `X-API-Key` an den Speicher-Host weiter, zu dem sie weitergeleitet werden, und entfernen nur `Authorization` und `Cookie`.
+
+Zwei Fälle schränken ein, was Sie zurückerhalten können:
+
+- **Gelöschte Assets**: Ein gespeichertes Asset, das Sie gelöscht haben, kann nicht wiederhergestellt werden. Die Wiederherstellungsantwort kann es weiterhin auflisten, aber seine `content_url` antwortet mit `404`. Wenn das Ergebnis noch vorgehalten wird, rufen Sie stattdessen dieses ab.
+- **Zero Data Retention**: Der Verlauf zeigt nur die Metadaten der Anfrage, und im Workspace wird nichts gespeichert. Das Ergebnis wird kurz nach Ihrem ersten Abruf gelöscht, wie unter [Was Comfy aufbewahrt](#was-comfy-aufbewahrt) beschrieben. Speichern Sie es daher bei diesem ersten Abruf.
 
 ## Ein abgelehntes Speichern behandeln
 
@@ -86,5 +221,6 @@ Laden Sie jede Datei herunter, wenn Sie das Ergebnis abrufen, anstatt die URL zu
 Comfy speichert die Eingabe und das Ergebnis einer Anfrage in der Warteschlange nur so lange, wie es zum Ausführen der Anfrage und zur Rückgabe des Ergebnisses an Sie benötigt:
 
 - **Eingabe und Ergebnis**: Router speichert beides 24 Stunden nach Abschluss der Anfrage. Danach löscht er beide. Die Statusabfrage antwortet weiterhin, und der Abruf antwortet mit `410` und `result_expired`.
+- **Anfrageverlauf**: Die Metadaten einer Anfrage, etwa ihre ID, ihr Modell, ihr Status, ihre Zeitangaben und der Ausgang des Speicherns, bleiben aufgelistet, nachdem ihre Eingabe und ihr Ergebnis gelöscht wurden.
 - **Zero Data Retention**: Wenn Ihr Workspace Zero Data Retention aktiviert hat, löscht Router die Eingabe einer Anfrage in der Warteschlange, sobald die Anfrage abgeschlossen ist. Es löscht das Ergebnis 10 Minuten nachdem Sie es erstmals abgerufen haben, oder 1 Stunde nach Abschluss der Anfrage, wenn Sie es nie abgerufen haben. Speichern Sie das Ergebnis auf Ihrer Seite, sobald Sie es erstmals abrufen.
 - **Gespeicherte Assets**: Die Dateien, die Sie mit `persist_outputs` gespeichert haben, bleiben in Ihrem Workspace, bis Sie sie löschen.
